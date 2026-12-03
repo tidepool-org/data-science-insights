@@ -39,6 +39,8 @@ def run(
         ON o._userId = c._userId
         AND c.cbg_timestamp >= o.override_time
         AND c.cbg_timestamp <= o.override_time + o.duration * INTERVAL '1' SECOND + INTERVAL '2' HOUR
+        -- plausible readings only, as in every population (2026-12-03)
+        AND c.is_plausible
     ;
     """)
 

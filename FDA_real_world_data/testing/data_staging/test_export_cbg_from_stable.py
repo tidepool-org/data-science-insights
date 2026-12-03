@@ -70,6 +70,12 @@ cbg_rows = [
     },
 ]
 
+# Every reading above is plausible; the staging reads plausible readings only (2026-12-03).
+for _row in cbg_rows:
+    _row["is_plausible"] = True
+# Row 5: within the segment but outside the plausible range — excluded
+cbg_rows.append({"_userId": "user_a", "cbg_timestamp": datetime(2025, 1, 6, 12, 0), "cbg_mg_dl": 20.0, "is_plausible": False})
+
 # --- Run test ---
 try:
     setup_test_table(spark, SEGMENTS_TABLE, segments_rows)
@@ -84,8 +90,8 @@ try:
 
     result = read_test_output(spark, OUTPUT_TABLE)
 
-    # 1. Only 1 row: within-segment CBG for user_a
-    assert_row_count(result, 1, "CBG readings within stable segment")
+    # 1. Only 1 row: the plausible within-segment CBG for user_a (the implausible one is left out)
+    assert_row_count(result, 1, "plausible CBG readings within stable segment")
 
     # 2. Correct values
     row = result.iloc[0]

@@ -134,7 +134,7 @@ def transition_stages(primary_gate=False):
               every_row),
         Stage("Glycemic endpoints computed",
               "Segments with glycemic endpoints computed for ≥1 of the two 14-day periods "
-              "(≥1 CGM reading in the period)",
+              "(≥1 plausible CGM reading in the period)",
               lambda f: f["has_endpoints_seg1"] | f["has_endpoints_seg2"]),
         Stage("Analysis cohort gate",
               "Known Loop version below 3.4.0, or unknown version and segment ending before "
@@ -147,7 +147,7 @@ def transition_stages(primary_gate=False):
                             lambda f: f["is_primary_diagnosis"]))
     stages += [
         Stage("CGM coverage filter",
-              "≥ 70% of expected 5-minute CGM samples in the 14-day period (≥ 2,822 readings); "
+              "≥ 70% of expected 5-minute CGM samples in the 14-day period (≥ 2,822 plausible readings); "
               "segments keep counting here while ≥1 period survives",
               lambda f: (f["has_endpoints_seg1"] & f["passes_cgm_coverage_seg1"])
               | (f["has_endpoints_seg2"] & f["passes_cgm_coverage_seg2"])),
@@ -191,7 +191,7 @@ def activation_stages(ab_segment="seg2"):
               f"The activation falls in the temp-basal period or the {ab_segment} autobolus period",
               lambda f: f["is_in_period_seg1"] | f[f"is_in_period_{ab_segment}"]),
         Stage("Starting glucose in range",
-              "A CGM reading within 30 minutes before activation between 70 and 180 mg/dL",
+              "A plausible CGM reading within 30 minutes before activation between 70 and 180 mg/dL",
               lambda f: f["is_starting_glucose_in_range"]),
         Stage("Preset valid by name in both periods",
               f"At least two activations of the preset name in the temp-basal period and in the "
@@ -214,10 +214,10 @@ def stable_stages(with_guardrail=False):
               "ending before 2024-07-13",
               lambda f: f["passes_loop_version_gate"]),
         Stage("Glycemic endpoints computed",
-              "A glycemic-endpoints row for the segment (≥1 CGM reading)",
+              "A glycemic-endpoints row for the segment (≥1 plausible CGM reading)",
               lambda f: f["has_endpoints"]),
         Stage("CGM coverage filter",
-              "≥ 70% of expected 5-minute CGM samples in the 14-day segment (≥ 2,822 readings)",
+              "≥ 70% of expected 5-minute CGM samples in the 14-day segment (≥ 2,822 plausible readings)",
               lambda f: f["passes_cgm_coverage"]),
         Stage("Age gate",
               "Age ≥ 6 y at segment start or unknown",
@@ -267,7 +267,7 @@ def extreme_preset_stages():
               "At least one plausible CGM reading in the period",
               lambda f: f["has_cgm"]),
         Stage("CGM coverage filter",
-              "≥ 70% of expected 5-minute CGM samples in the 14-day period (≥ 2,822 readings)",
+              "≥ 70% of expected 5-minute CGM samples in the 14-day period (≥ 2,822 plausible readings)",
               lambda f: f["passes_cgm_coverage"]),
     ]
 

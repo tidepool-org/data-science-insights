@@ -20,12 +20,27 @@ segment join. Divergences from overrides_by_segment:
 """
 
 import argparse
+import os
+import sys
+
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    # Databricks notebook-view of a .py file doesn't define __file__.
+    _HERE = os.path.join(
+        os.environ.get(
+            "FDA_RWD_ROOT",
+            "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data",
+        ),
+        "data_staging",
+    )
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from cohort_constants import MMOL_TO_MGDL  # noqa: E402
 
 
 CATALOG = "dev.fda_510k_rwd"
-
-# mmol/L -> mg/dL conversion (staging-layer convention).
-MMOL_TO_MGDL = 18.018
 
 # Per-day version/date eligibility (PLN IR-1002 §7.1). Mirrors
 # MAX_LOOP_VERSION_INT / MAX_SEG2_END_DATE in analysis/utils/data_loading.py.

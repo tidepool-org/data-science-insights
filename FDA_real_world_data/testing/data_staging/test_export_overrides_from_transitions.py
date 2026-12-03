@@ -146,6 +146,14 @@ loop_cbg_rows = [
     {"_userId": "user_a", "cbg_timestamp": datetime(2025, 2, 2, 9, 50), "cbg_mg_dl": 100.0},
 ]
 
+# Every reading above is plausible; the staging reads plausible readings only (2026-12-03).
+for _row in loop_cbg_rows:
+    _row["is_plausible"] = True
+# Jan 3 10:00 Exercise activation — a later reading at 09:58 outside the plausible range: the
+# starting glucose stays the plausible 09:55 reading (120 mg/dL).
+loop_cbg_rows.append({"_userId": "user_a", "cbg_timestamp": datetime(2025, 1, 3, 9, 58), "cbg_mg_dl": 600.0,
+                      "is_plausible": False})
+
 # --- Run test ---
 try:
     setup_test_table(spark, SEGMENTS_TABLE, segments_rows)
@@ -204,7 +212,9 @@ try:
     by_time = {r["override_time"]: r for _, r in result.iterrows()}
 
     jan3 = by_time[pd.Timestamp(2025, 1, 3, 10, 0)]
-    assert float(jan3["starting_glucose"]) == 120.0, f"Jan 3 starting_glucose: {jan3['starting_glucose']}"
+    assert float(jan3["starting_glucose"]) == 120.0, (
+        f"Jan 3 starting_glucose is the latest plausible reading, got {jan3['starting_glucose']}"
+    )
     assert bool(jan3["is_starting_glucose_in_range"]), "Jan 3 should be in-range (120)"
 
     jan5 = by_time[pd.Timestamp(2025, 1, 5, 10, 0)]

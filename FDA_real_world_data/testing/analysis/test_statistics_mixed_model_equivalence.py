@@ -66,7 +66,13 @@ def _statsmodels(formula, frame):
     for method in STATSMODELS_METHODS:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            result = model.fit(reml=True, method=method)
+            try:
+                result = model.fit(reml=True, method=method)
+            except np.linalg.LinAlgError:
+                # statsmodels itself could not fit by this method (a singular matrix on the
+                # Databricks runtime, 2026-12-03, in the case with no user variance); that is
+                # no usable fit, like a fit that did not converge, so the next method is tried
+                continue
         if getattr(result, "converged", True) and np.isfinite(np.asarray(result.bse_fe, dtype=float)).all():
             break
     else:

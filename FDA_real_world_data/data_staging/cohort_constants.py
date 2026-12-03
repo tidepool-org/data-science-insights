@@ -13,6 +13,22 @@ path itself.
 
 import math
 
+# --- Glucose units ----------------------------------------------------------------
+# The extract stores glucose in mmol/L. Every staging script converts a glucose
+# reading, a preset's target, a correction range, and a pump setting to mg/dL
+# with this one factor (2026-12-03). Until then the pump-settings guardrail
+# check used 18.016 and everything else 18.018. 18.018 is kept: every glucose
+# value staged so far was converted with it, so none moves, and the guardrail
+# check rounds to one decimal, so its verdicts do not turn on the fourth digit.
+MMOL_TO_MGDL = 18.018
+
+# --- Glucose readings -------------------------------------------------------------
+# A reading is plausible from 38 to 500 mg/dL (export_cbg_from_loop.py marks
+# each reading, and keeps them all). Every population's endpoints, coverage
+# count, and starting glucose read the plausible readings only (MC,
+# 2026-12-03: "All analyses should update to leave those recordings out");
+# until then the 14-day periods and the preset activations read every reading.
+
 # --- The transition window ----------------------------------------------------
 # A window is two 14-day periods (PLN-1001 §7, the temporary-basal period
 # then the automated-bolus period).
@@ -21,7 +37,8 @@ SEGMENT_DAYS = 14
 SAMPLES_PER_DAY = 288
 # A period needs 70% of the readings a full 14 days would hold (PLN-1001
 # §7.4; MC, 2026-10-30: "The only thing fixed at 70 is CGM coverage"). The
-# count truncates, as the loader always did (2,822 readings).
+# count truncates, as the loader always did (2,822 readings). The readings
+# counted are the plausible ones (2026-12-03).
 MIN_CGM_COVERAGE = 0.70
 MIN_CBG_COUNT = int(SEGMENT_DAYS * SAMPLES_PER_DAY * MIN_CGM_COVERAGE)
 # A single day's coverage floor, in readings, truncated the same way (201).

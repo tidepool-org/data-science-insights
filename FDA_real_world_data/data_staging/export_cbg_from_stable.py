@@ -22,6 +22,8 @@ def run(
     FROM {loop_cbg_table} c
     INNER JOIN {stable_segments_table} s ON c._userId = s._userId
     WHERE CAST(c.cbg_timestamp AS DATE) BETWEEN s.segment_start AND s.segment_end
+      -- plausible readings only, as in every population (2026-12-03)
+      AND c.is_plausible
     ;
     """)
 

@@ -12,6 +12,7 @@ Run locally:
 
 import math
 import os
+import re
 import sys
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -116,6 +117,37 @@ def test_jaeb_link_is_one_to_one():
     print("PASS: JAEB link SQL")
 
 
+def _staging_scripts():
+    """(name, code without comments) for every staging script but cohort_constants.py itself."""
+    staging = os.path.join(_HERE, "..", "..", "data_staging")
+    for name in sorted(os.listdir(staging)):
+        if not name.endswith(".py") or name == "cohort_constants.py":
+            continue
+        with open(os.path.join(staging, name), encoding="utf-8") as handle:
+            source = handle.read()
+        yield name, "\n".join(re.sub(r"(#|--).*$", "", line) for line in source.splitlines())
+
+
+def test_one_glucose_conversion_factor():
+    """The factor is cohort_constants.MMOL_TO_MGDL and no staging script types another (2026-12-03)."""
+    assert c.MMOL_TO_MGDL == 18.018
+    for name, code in _staging_scripts():
+        typed = re.findall(r"\b18\.0[0-9]+\b", code)
+        assert not typed, f"{name} types a glucose conversion factor {typed}; import cohort_constants.MMOL_TO_MGDL"
+    print("PASS: one glucose conversion factor, defined once")
+
+
+def test_every_reader_of_the_glucose_table_takes_plausible_readings():
+    """Every staging script that reads the cleaned glucose table filters on is_plausible
+    (MC, 2026-12-03); export_cbg_from_loop.py is the script that writes the flag."""
+    readers = [name for name, code in _staging_scripts() if "loop_cbg" in code and name != "export_cbg_from_loop.py"]
+    assert len(readers) >= 8, f"expected the eight known readers of the glucose table, found {readers}"
+    for name, code in _staging_scripts():
+        if name in readers:
+            assert "is_plausible" in code, f"{name} reads the glucose table without the plausibility filter"
+    print(f"PASS: all {len(readers)} readers of the glucose table take plausible readings only")
+
+
 if __name__ == "__main__":
     test_thresholds_are_pln_1001()
     test_diagnosis_groups_cover_and_nest()
@@ -124,4 +156,6 @@ if __name__ == "__main__":
     test_is_lada_sql_reads_patients_then_seagull()
     test_version_gate_sql_both_rules()
     test_jaeb_link_is_one_to_one()
+    test_one_glucose_conversion_factor()
+    test_every_reader_of_the_glucose_table_takes_plausible_readings()
     print("\nAll cohort_constants offline tests passed.")

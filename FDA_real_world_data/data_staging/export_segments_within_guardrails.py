@@ -17,7 +17,27 @@ from pyspark.sql.types import (
 # GUARDRAILS (FDA-confirmed values; workout range confirmed separately by team)
 # =============================================================================
 
-MMOL_TO_MGDL = 18.016
+# The glucose unit-conversion factor is the staging's one factor
+# (cohort_constants.MMOL_TO_MGDL; until 2026-12-03 this script used 18.016).
+# Converted settings are rounded to one decimal before the comparison.
+import os
+import sys
+
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    # Databricks notebook-view of a .py file doesn't define __file__.
+    _HERE = os.path.join(
+        os.environ.get(
+            "FDA_RWD_ROOT",
+            "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data",
+        ),
+        "data_staging",
+    )
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from cohort_constants import MMOL_TO_MGDL  # noqa: E402
 
 GUARDRAILS = {
     # Correction Range

@@ -233,6 +233,7 @@ DEFAULT_JOBS = [
     # ("time_zone_offset_coverage.sql", "none"),  # how complete the per-record time zone offsets are, before the rule for a local day is written (MC, 2026-12-03); aggregates only (ran and filed 2026-12-03)
     # ("time_zone_offset_by_cohort.sql", "none"),  # how far each analysed day is from a day with an offset, by population and Loop version, and how often a carried offset would be wrong (2026-12-03); aggregates only; not run, on hold with the day-boundary test (NMA decision D29)
     ("data_overview.sql", "none"),  # the dates and sizes a report states about its data: the day table, the glucose readings, the records by type, and each population's span (MC, 2026-12-03); run after a staging run; aggregates only
+    ("glucose_boundary_readings.sql", "none"),  # readings at the range bounds: whether the unit conversion puts a device's 180 or 250 mg/dL above the bound, and how many readings that concerns (2026-12-03); aggregates only
 ]
 
 

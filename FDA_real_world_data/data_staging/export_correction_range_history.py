@@ -30,7 +30,7 @@ slot):
   else the first non-empty schedule (name-sorted for determinism), else the
   singular flat `bgTarget` array — the export_single_user_day.py
   `_all_segments` heuristic.
-- Targets convert mmol/L -> mg/dL (x 18.018). Slots missing `start` or `low`
+- Targets convert mmol/L -> mg/dL (x cohort_constants.MMOL_TO_MGDL). Slots missing `start` or `low`
   are dropped (`low` is the quantity the mitigation check needs);
   `target_high_mgdl` is kept nullable — unlike the simulation exporter, a
   missing high does not drop the slot.
@@ -45,12 +45,27 @@ access NULL-safe under ANSI mode.
 """
 
 import argparse
+import os
+import sys
+
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    # Databricks notebook-view of a .py file doesn't define __file__.
+    _HERE = os.path.join(
+        os.environ.get(
+            "FDA_RWD_ROOT",
+            "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data",
+        ),
+        "data_staging",
+    )
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from cohort_constants import MMOL_TO_MGDL  # noqa: E402
 
 
 CATALOG = "dev.fda_510k_rwd"
-
-# mmol/L -> mg/dL conversion (staging-layer convention).
-MMOL_TO_MGDL = 18.018
 
 # Named schedule preferred inside the plural bgTargets dict.
 PREFERRED_SCHEDULE = "Default"

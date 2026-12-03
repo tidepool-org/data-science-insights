@@ -115,6 +115,12 @@ cbg_rows = [
     },
 ]
 
+# Every reading above is plausible; the staging reads plausible readings only (2026-12-03).
+for _row in cbg_rows:
+    _row["is_plausible"] = True
+# Row 7: within the Exercise window (11:30) but outside the plausible range — excluded
+cbg_rows.append({"_userId": "user_a", "cbg_timestamp": datetime(2025, 1, 5, 11, 30), "cbg_mg_dl": 600.0, "is_plausible": False})
+
 # --- Run test ---
 try:
     setup_test_table(spark, OVERRIDES_TABLE, overrides_rows)
@@ -149,7 +155,7 @@ try:
     # 4. Correct CBG values
     cbg_values = sorted(result["cbg_mg_dl"].astype(float).tolist())
     assert cbg_values == [135.0, 140.0, 150.0], f"expected [135.0, 140.0, 150.0], got {cbg_values}"
-    print("PASS: correct CBG values")
+    print("PASS: correct CBG values, the reading outside the plausible range left out")
 
     # 5. is_starting_glucose_in_range carried through from the overrides table.
     exercise_rows = result[result["overridePreset"] == "Exercise"]

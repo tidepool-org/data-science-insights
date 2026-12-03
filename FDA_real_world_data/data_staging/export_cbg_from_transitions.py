@@ -1,3 +1,12 @@
+"""The glucose readings of each transition window, labelled by period.
+
+Plausible readings only (loop_cbg.is_plausible, 38 to 500 mg/dL), since
+2026-12-03 (MC: "All analyses should update to leave those recordings out").
+Everything computed from this table follows: the periods' glycemic endpoints,
+their hypoglycemic events, and the reading count the coverage criterion tests.
+"""
+
+
 def run(
     spark,
     output_table="dev.fda_510k_rwd.valid_transition_cbg",
@@ -27,6 +36,7 @@ SELECT
 FROM {loop_cbg_table} c
 INNER JOIN {transition_segments_table} t ON c._userId = t._userId
 WHERE CAST(c.cbg_timestamp AS DATE) BETWEEN t.tb_to_ab_seg1_start AND t.tb_to_ab_seg3_end
+  AND c.is_plausible
   AND CASE
         WHEN CAST(c.cbg_timestamp AS DATE) BETWEEN t.tb_to_ab_seg1_start AND t.tb_to_ab_seg1_end THEN 'tb_to_ab_seg1'
         WHEN CAST(c.cbg_timestamp AS DATE) BETWEEN t.tb_to_ab_seg2_start AND t.tb_to_ab_seg2_end THEN 'tb_to_ab_seg2'

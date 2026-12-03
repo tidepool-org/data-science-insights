@@ -1,3 +1,23 @@
+import os
+import sys
+
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    # Databricks notebook-view of a .py file doesn't define __file__.
+    _HERE = os.path.join(
+        os.environ.get(
+            "FDA_RWD_ROOT",
+            "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data",
+        ),
+        "data_staging",
+    )
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from cohort_constants import MMOL_TO_MGDL  # noqa: E402
+
+
 def run(
     spark,
     input_table="dev.default.bddp_sample_all_2",
@@ -18,7 +38,7 @@ cbg_raw AS (
   SELECT
     s._userId,
     TRY_CAST(s.time_string AS TIMESTAMP) AS cbg_timestamp,
-    (s.value * 18.018) AS cbg_mg_dl,
+    (s.value * {MMOL_TO_MGDL}) AS cbg_mg_dl,
     s.created_timestamp
   FROM {input_table} s
   INNER JOIN loop_users u ON s._userId = u._userId

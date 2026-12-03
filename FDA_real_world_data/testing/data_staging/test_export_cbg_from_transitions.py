@@ -87,6 +87,12 @@ cbg_rows = [
     },
 ]
 
+# Every reading above is plausible; the staging reads plausible readings only (2026-12-03).
+for _row in cbg_rows:
+    _row["is_plausible"] = True
+# Row 7: in seg1 but outside the plausible range — excluded
+cbg_rows.append({"_userId": "user_a", "cbg_timestamp": datetime(2025, 1, 6, 12, 0), "cbg_mg_dl": 600.0, "is_plausible": False})
+
 
 # --- Run test ---
 try:
@@ -104,6 +110,7 @@ try:
 
     # 1. Only 3 rows: the seg1, seg2, and seg3 readings of user_a
     assert_row_count(result, 3, "CBG rows within the three periods")
+    assert 600.0 not in result["cbg_mg_dl"].astype(float).tolist(), "a reading outside the plausible range is left out"
 
     # 2. Correct segment labels
     assert_column_values(

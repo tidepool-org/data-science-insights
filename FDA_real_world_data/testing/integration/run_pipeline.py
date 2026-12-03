@@ -699,13 +699,41 @@ PROD_TO_TEST = {
 }
 
 
+class RedirectingCatalog:
+    """The wrapped session's catalog, asked about a table under its test name.
+
+    An analysis that reads "every variant that exists" asks the catalog first
+    (analysis_6-3a's durability flow over the coverage builds). Unwrapped, the
+    question went to the production schema, so the test read the production
+    coverage variants, which no test builds; it showed on 2026-12-03, when
+    those tables lacked a column the staging had just gained. A table of the
+    analysis schema with no test copy is reported absent; any other question
+    passes through.
+    """
+
+    def __init__(self, real_catalog, redirects):
+        self._catalog = real_catalog
+        self._redirects = redirects
+
+    def tableExists(self, name, *args, **kwargs):  # noqa: N802  (Spark's name)
+        if name in self._redirects:
+            return self._catalog.tableExists(self._redirects[name], *args, **kwargs)
+        if name.startswith(f"{SCHEMA}.") and not name.startswith(P):
+            return False
+        return self._catalog.tableExists(name, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self._catalog, name)
+
+
 class RedirectingSpark:
     """Wraps a SparkSession so analysis modules read test tables instead of prod.
 
     Intercepts `.table(name)` and `.sql(query)`: looks up `name` in the prod →
     test map, and rewrites every prod table reference inside `query` via plain
-    text substitution. Every other attribute (`.createDataFrame`, `.read`,
-    `.catalog`, etc.) passes through to the wrapped session.
+    text substitution. `.catalog` answers for the test names
+    (RedirectingCatalog). Every other attribute (`.createDataFrame`, `.read`,
+    etc.) passes through to the wrapped session.
 
     Avoids touching production analysis code at the cost of a thin shim.
     Substitution is naive; safe here because the prod table names are unique,
@@ -715,6 +743,10 @@ class RedirectingSpark:
     def __init__(self, real_spark, redirects=None):
         self._spark = real_spark
         self._redirects = redirects if redirects is not None else PROD_TO_TEST
+
+    @property
+    def catalog(self):
+        return RedirectingCatalog(self._spark.catalog, self._redirects)
 
     def table(self, name):
         return self._spark.table(self._redirects.get(name, name))

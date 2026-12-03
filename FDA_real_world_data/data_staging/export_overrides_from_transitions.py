@@ -1,4 +1,22 @@
 import argparse
+import os
+import sys
+
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    # Databricks notebook-view of a .py file doesn't define __file__.
+    _HERE = os.path.join(
+        os.environ.get(
+            "FDA_RWD_ROOT",
+            "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data",
+        ),
+        "data_staging",
+    )
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from cohort_constants import MMOL_TO_MGDL  # noqa: E402
 
 
 CATALOG = "dev.fda_510k_rwd"
@@ -37,8 +55,8 @@ def run(
         CAST(TRY_CAST(time_string AS TIMESTAMP) AS DATE) AS override_day,
         overridePreset,
         basalRateScaleFactor,
-        bgTarget:low * 18.018 AS bg_target_low,
-        bgTarget:high * 18.018 AS bg_target_high,
+        bgTarget:low * {MMOL_TO_MGDL} AS bg_target_low,
+        bgTarget:high * {MMOL_TO_MGDL} AS bg_target_high,
         carbRatioScaleFactor,
         insulinSensitivityScaleFactor,
         TRY_CAST(duration AS BIGINT) AS duration,
@@ -228,9 +246,10 @@ def run(
         , brsf, btl, bth, crsf, issf
     ),
 
-    -- Starting glucose: the CBG reading closest to (but at or before) the
-    -- override activation, within a fixed lookback window. Activations with
-    -- no CBG in the window get starting_glucose = NULL and fail the
+    -- Starting glucose: the plausible CBG reading closest to (but at or
+    -- before) the override activation, within a fixed lookback window
+    -- (plausible readings only since 2026-12-03). Activations with no such
+    -- reading in the window get starting_glucose = NULL and fail the
     -- in-range check (treated as failed inclusion).
     starting_cbg_ranked AS (
       SELECT
@@ -247,6 +266,7 @@ def run(
        AND c.cbg_timestamp BETWEEN
              o.override_time - INTERVAL '{STARTING_GLUCOSE_LOOKBACK_MINUTES}' MINUTE
              AND o.override_time
+       AND c.is_plausible
     ),
 
     starting_cbg AS (
