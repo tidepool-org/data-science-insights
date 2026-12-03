@@ -339,9 +339,10 @@ def build_data_root(document, sections, outputs, target, primary_suffix="", vint
     for section in sections:
         derived = os.path.join(section_folder(document, section), "derived.py")
         if os.path.isfile(derived):
-            # The script lives with the sources, outside the repository, so the report tools are put on its path here.
+            # The script lives with the sources, outside the repository, so the report tools and this
+            # folder (method_constants.py, which reads a methods text's numbers from the code) are put on its path here.
             tools = os.path.join(REPOSITORY, "tools")
-            environment = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [tools, os.environ.get("PYTHONPATH")])),
+            environment = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [tools, HERE, os.environ.get("PYTHONPATH")])),
                                PYTHONDONTWRITEBYTECODE="1")
             subprocess.run([sys.executable, derived, target], check=True, env=environment)
     return rows

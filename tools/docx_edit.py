@@ -486,10 +486,31 @@ def comment_paragraphs(text, used_para_ids):
     return "".join(pieces)
 
 
+W14_NAMESPACE = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
+
+
+def open_comments_root(comments_xml):
+    """The comments part with a root a comment can be appended to. A document rendered with no
+    comments carries the part as one self-closing element (pandoc writes it so), and its root
+    does not declare the namespace of the paragraph ids a comment's paragraphs carry; the root
+    is opened and the namespace declared. A part that already holds comments is returned as is
+    apart from the declaration."""
+    root = re.search(r"<w:comments\b[^>]*>", comments_xml)
+    if root is None:
+        raise ValueError("word/comments.xml has no w:comments root")
+    tag = root.group(0)
+    self_closing = tag.endswith("/>")
+    opened = (tag[:-2].rstrip() + ">") if self_closing else tag
+    if "xmlns:w14=" not in opened:
+        opened = opened[:-1] + " " + W14_NAMESPACE + ">"
+    return comments_xml[:root.start()] + opened + ("</w:comments>" if self_closing else "") + comments_xml[root.end():]
+
+
 def register_comment(parts, comment_id, paragraphs, author, initials, date, parent_para_id, used_durable_ids):
     """Append one comment to the four comment parts (threaded when parent_para_id is given)."""
     last_para_id = re.findall(r'w14:paraId="([0-9A-Fa-f]{8})"', paragraphs)[-1]
     durable_id = new_hex_id(used_durable_ids)
+    parts["word/comments.xml"] = open_comments_root(parts["word/comments.xml"])
     parts["word/comments.xml"] = parts["word/comments.xml"].replace(
         "</w:comments>", '<w:comment w:id="%s" w:author="%s" w:date="%s" w:initials="%s">%s</w:comment></w:comments>' % (
             comment_id, html.escape(author, quote=True), date, html.escape(initials, quote=True), paragraphs))
