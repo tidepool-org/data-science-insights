@@ -147,23 +147,29 @@ def test_other_populations_run_on_their_columns():
     assert flow.widen_flow(long3, value="n_activations").set_index("stage").loc["Preset valid by name in both periods", "all"] == 0
 
     stable = pd.DataFrame([
-        {"_userId": "a", "diagnosis_group": "type1", "has_endpoints": True, "passes_cgm_coverage": True,
-         "passes_age_gate": True, "no_guardrail_violation": False, "is_jaeb_linked": True},
-        {"_userId": "b", "diagnosis_group": "type1", "has_endpoints": True, "passes_cgm_coverage": False,
-         "passes_age_gate": True, "no_guardrail_violation": True, "is_jaeb_linked": True},
+        {"_userId": "a", "diagnosis_group": "type1", "passes_loop_version_gate": True, "has_endpoints": True,
+         "passes_cgm_coverage": True, "passes_age_gate": True, "no_guardrail_violation": False, "is_jaeb_linked": True},
+        {"_userId": "b", "diagnosis_group": "type1", "passes_loop_version_gate": True, "has_endpoints": True,
+         "passes_cgm_coverage": False, "passes_age_gate": True, "no_guardrail_violation": True, "is_jaeb_linked": True},
+        {"_userId": "c", "diagnosis_group": "type1", "passes_loop_version_gate": False, "has_endpoints": True,
+         "passes_cgm_coverage": True, "passes_age_gate": True, "no_guardrail_violation": True, "is_jaeb_linked": True},
     ])
     wide = flow.widen_flow(flow.count_flow(stable, flow.stable_stages(), unit="segments")).set_index("stage")
+    assert wide.loc["Loop version gate", "all"] == 2, "the segment on a version at or above the limit leaves first"
     assert wide.loc["JAEB study linkage", "all"] == 1
     wide_g = flow.widen_flow(flow.count_flow(stable, flow.stable_stages(with_guardrail=True), unit="segments")).set_index("stage")
     assert wide_g.loc["JAEB study linkage", "all"] == 0, "the guardrail check would remove user a"
 
     durability = pd.DataFrame([
-        {"_userId": "a", "diagnosis_group": "type1", "is_adopted": True, "has_min_followup": True,
-         "has_final_coverage": True, "is_age_eligible": True, "is_jaeb_linked": False},
-        {"_userId": "b", "diagnosis_group": "type2", "is_adopted": True, "has_min_followup": False,
-         "has_final_coverage": True, "is_age_eligible": True, "is_jaeb_linked": True},
+        {"_userId": "a", "diagnosis_group": "type1", "has_version_eligible_days": True, "is_adopted": True,
+         "has_min_followup": True, "has_final_coverage": True, "is_age_eligible": True, "is_jaeb_linked": False},
+        {"_userId": "b", "diagnosis_group": "type2", "has_version_eligible_days": True, "is_adopted": True,
+         "has_min_followup": False, "has_final_coverage": True, "is_age_eligible": True, "is_jaeb_linked": True},
+        {"_userId": "c", "diagnosis_group": "type1", "has_version_eligible_days": False, "is_adopted": False,
+         "has_min_followup": None, "has_final_coverage": None, "is_age_eligible": True, "is_jaeb_linked": False},
     ])
     wide = flow.widen_flow(flow.count_flow(durability, flow.durability_stages(), unit="users")).set_index("stage")
+    assert wide.loc["Days below the Loop version limit", "all"] == 2, "a user with no day under the limit leaves first"
     assert wide.loc["Minimum follow-up", "all"] == 1 and wide.loc["JAEB study linkage", "all"] == 0
     print("PASS: activation, stable, durability stages")
 

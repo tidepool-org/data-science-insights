@@ -820,8 +820,15 @@ def parity(master_docx, rendered_docx, document, sections, emit=print):
 # ---------------------------------------------------------------- check
 
 
-def render(source_path, data_root, vintage, publish_to, compare_to=None, output_suffix=None, checks_log=None):
+def render(source_path, data_root, vintage, publish_to, compare_to=None, output_suffix=None, checks_log=None,
+           author=None, initials=None):
+    """`author` and `initials` name whoever made the draft; the render driver needs them when a
+    source marks changed text (`Changed<N>`, `Deleted<N>`), and has no default for them."""
     command = [sys.executable, RENDER_DRIVER, source_path, "--data-root", data_root, "--vintage", vintage, "--publish-to", publish_to]
+    if author:
+        command += ["--author", author]
+    if initials:
+        command += ["--initials", initials]
     if compare_to:
         command += ["--compare-to", compare_to]
     if output_suffix:
@@ -834,7 +841,8 @@ def render(source_path, data_root, vintage, publish_to, compare_to=None, output_
     return done.returncode, done.stdout + done.stderr
 
 
-def refresh(document, sections, outputs, vintage, compare_to, publish_to, work, primary_suffix="", output_suffix=None):
+def refresh(document, sections, outputs, vintage, compare_to, publish_to, work, primary_suffix="", output_suffix=None,
+            author=None, initials=None):
     """Render the sections on another vintage against a previous render record; the draft, its
     render record, and checks_not_holding.json are published to `publish_to`."""
     work, publish_to = outside_repository(work), outside_repository(publish_to)
@@ -854,7 +862,7 @@ def refresh(document, sections, outputs, vintage, compare_to, publish_to, work, 
     os.makedirs(publish_to, exist_ok=True)
     checks_log = os.path.join(run, "checks_not_holding.json")
     code, log = render(source_path, data_root, vintage, publish_to, compare_to=compare_to, output_suffix=output_suffix,
-                       checks_log=checks_log)
+                       checks_log=checks_log, author=author, initials=initials)
     print(log.rstrip()[-3500:])
     broken_log = os.path.join(run, "references_not_in_this_vintage.json")
     if os.path.exists(checks_log):
@@ -919,6 +927,8 @@ if __name__ == "__main__":
             sub.add_argument("--publish-to", required=True)
             sub.add_argument("--output-suffix", default=None)
             sub.add_argument("--work", required=True)
+            sub.add_argument("--author", default=None, help="who made the draft; needed when the source marks changed text")
+            sub.add_argument("--initials", default=None)
         else:
             sub.add_argument("--work", required=True, help="a scratch folder outside the repository")
     arguments = parser.parse_args()
@@ -937,6 +947,7 @@ if __name__ == "__main__":
                 folder, _, suffix = where.partition(":")
                 chosen[owner] = (folder, suffix)
         sys.exit(refresh(arguments.document, names, chosen, arguments.vintage, arguments.compare_to,
-                         arguments.publish_to, arguments.work, arguments.primary_suffix, arguments.output_suffix))
+                         arguments.publish_to, arguments.work, arguments.primary_suffix, arguments.output_suffix,
+                         author=arguments.author, initials=arguments.initials))
     else:
         sys.exit(check(arguments.document, names, arguments.work))

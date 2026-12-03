@@ -2,8 +2,10 @@
 
 One stable segment per case: clean and JAEB-linked, thin CGM, no endpoints
 row, under age, a guardrail violation (carried, not applied), no partner
-identifier, absent from the diagnosis lookup, and a type-2 user. Every
-criterion and both predicates are checked row by row.
+identifier, absent from the diagnosis lookup, a type-2 user, a segment on
+the Loop version at the limit, and two segments with no Loop version, one
+ending before the date rule's cutoff and one on it. Every criterion and both
+predicates are checked row by row.
 
 Run on Databricks.
 """
@@ -20,7 +22,7 @@ except NameError:
     _here = "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/testing/data_staging"
 sys.path.insert(0, os.path.join(_here, "..", "..", "data_staging"))
 sys.path.insert(0, os.path.join(_here, ".."))
-from cohort_constants import MIN_CBG_COUNT  # type: ignore # noqa: E402
+from cohort_constants import MAX_LOOP_VERSION_INT, MIN_CBG_COUNT  # type: ignore # noqa: E402
 from export_stable_cohort import run  # type: ignore # noqa: E402
 from staging_test_helpers import TEST_SCHEMA, read_test_output, setup_test_table, teardown_test_tables  # noqa: E402
 
@@ -36,11 +38,20 @@ OUTPUT_TABLE = f"{TEST_SCHEMA}._test_sc_output"
 ALL_TABLES = [SEGMENTS_TABLE, ENDPOINTS_TABLE, GUARDRAILS_TABLE, DIAGNOSIS_TABLE, JAEB_TABLE, BDDP_TABLE, OUTPUT_TABLE]
 
 START, END = date(2024, 7, 1), date(2024, 7, 14)
-USERS = ("clean", "thin_cgm", "no_endpoints", "young", "guardrail", "no_jaeb", "not_in_lookup", "type2")
+# A version below the limit for every case that is not about the version gate.
+VERSION_BELOW_LIMIT = MAX_LOOP_VERSION_INT - 2_000
+# The date rule keeps a segment with no version when it ends before 2024-07-13 (MAX_SEG2_END_DATE).
+EARLY_START, EARLY_END = date(2024, 6, 29), date(2024, 7, 12)
+LATE_START, LATE_END = date(2024, 6, 30), date(2024, 7, 13)
+USERS = ("clean", "thin_cgm", "no_endpoints", "young", "guardrail", "no_jaeb", "not_in_lookup", "type2",
+         "version_at_limit", "no_version_early", "no_version_late")
+SEGMENT_VERSION = {"version_at_limit": MAX_LOOP_VERSION_INT, "no_version_early": None, "no_version_late": None}
+SEGMENT_DATES = {"no_version_early": (EARLY_START, EARLY_END), "no_version_late": (LATE_START, LATE_END)}
 
 SEGMENT_SCHEMA = ("_userId STRING, segment_start DATE, segment_end DATE, first_ab_day DATE, days_since_first_ab INT, "
-                  "gender STRING, age_years DOUBLE, years_lwd DOUBLE")
-segment_rows = [(u, START, END, date(2024, 6, 1), 30, "M", 5.0 if u == "young" else 40.0, 10.0) for u in USERS]
+                  "gender STRING, age_years DOUBLE, years_lwd DOUBLE, max_loop_version_int INT")
+segment_rows = [(u, *SEGMENT_DATES.get(u, (START, END)), date(2024, 6, 1), 30, "M", 5.0 if u == "young" else 40.0, 10.0,
+                 SEGMENT_VERSION.get(u, VERSION_BELOW_LIMIT)) for u in USERS]
 endpoint_rows = [(u, "stable_autobolus", MIN_CBG_COUNT - 1 if u == "thin_cgm" else MIN_CBG_COUNT)
                  for u in USERS if u != "no_endpoints"]
 guardrail_rows = [{"_userId": "guardrail", "segment_start": str(START), "violation_count": "1"}]
@@ -83,6 +94,15 @@ try:
     assert by_user.loc["not_in_lookup"]["diagnosis_group"] == "unknown"
     assert by_user.loc["type2"]["diagnosis_group"] == "type2" and by_user.loc["type2"]["in_stable_cohort"], \
         "the diagnosis group is a column, never a filter"
+    assert clean["passes_loop_version_gate"], "a known version below the limit passes"
+    at_limit = by_user.loc["version_at_limit"]
+    assert not at_limit["passes_loop_version_gate"] and not at_limit["in_stable_cohort"] and not at_limit["in_jaeb_cohort"], \
+        "a segment whose highest version is the limit itself fails the gate"
+    early, late = by_user.loc["no_version_early"], by_user.loc["no_version_late"]
+    assert early["passes_loop_version_gate"] and early["in_stable_cohort"], \
+        "no version and ending before the cutoff: kept by the date rule"
+    assert not late["passes_loop_version_gate"] and not late["in_stable_cohort"], \
+        "no version and ending on the cutoff: not kept"
     print("PASS: stable cohort criteria and predicates")
 
     print("\nAll export_stable_cohort tests passed.")

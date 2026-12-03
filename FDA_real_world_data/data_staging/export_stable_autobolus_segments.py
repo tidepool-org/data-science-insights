@@ -19,6 +19,13 @@ CATALOG = "dev.fda_510k_rwd"
 # window passed when every day that had dosing data was an autobolus day,
 # however few such days there were, and it could start 28 days after the
 # first autobolus day.
+#
+# The segment carries the highest Loop version of its 14 days
+# (max_loop_version_int; NULL when no day's version parses), which
+# export_stable_cohort.py judges with the Loop version gate (2026-12-03;
+# until then this population had no version criterion). The earliest segment
+# is still the one kept: a later segment of the same user cannot be on a
+# lower version or an earlier date.
 SEGMENT_DAYS = 14
 MIN_DAYS_AFTER_FIRST_AUTOBOLUS = 30
 
@@ -40,7 +47,8 @@ def run(
         _userId,
         day,
         -- the day class of export_loop_recommendations.py
-        is_autobolus_day AS is_autobolus
+        is_autobolus_day AS is_autobolus,
+        version_int
       FROM {loop_recommendations_table}
     ),
 
@@ -61,7 +69,8 @@ def run(
         fa.first_ab_day,
 
         SUM(df.is_autobolus) OVER w AS autobolus_days,
-        COUNT(*) OVER w AS days_with_data
+        COUNT(*) OVER w AS days_with_data,
+        MAX(df.version_int) OVER w AS max_loop_version_int
 
       FROM daily_flags df
       LEFT JOIN first_autobolus fa ON df._userId = fa._userId
@@ -80,6 +89,7 @@ def run(
         s.first_ab_day,
         s.autobolus_days,
         s.days_with_data,
+        s.max_loop_version_int,
         ROUND(s.days_with_data * 1.0 / {SEGMENT_DAYS}, 3) AS coverage,
         ROUND(s.autobolus_days * 1.0 / s.days_with_data, 4) AS autobolus_pct,
         DATEDIFF(s.segment_start, s.first_ab_day) AS days_since_first_ab
@@ -96,6 +106,7 @@ def run(
       sc.coverage,
       sc.autobolus_pct,
       sc.days_with_data,
+      sc.max_loop_version_int,
 
       d.dob,
       d.diagnosis_date,

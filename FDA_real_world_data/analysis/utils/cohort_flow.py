@@ -209,6 +209,10 @@ def stable_stages(with_guardrail=False):
               "The earliest 14-day window of autobolus days starting at least 30 days after the "
               "user's first autobolus day",
               every_row),
+        Stage("Loop version gate",
+              "Highest Loop version of the segment known and < 3.4.0, or unknown and the segment "
+              "ending before 2024-07-13",
+              lambda f: f["passes_loop_version_gate"]),
         Stage("Glycemic endpoints computed",
               "A glycemic-endpoints row for the segment (≥1 CGM reading)",
               lambda f: f["has_endpoints"]),
@@ -303,6 +307,10 @@ def durability_stages():
         Stage("Loop users with dosing data",
               "Every user with a day in the day table",
               every_row),
+        Stage("Days below the Loop version limit",
+              "At least one day with a known Loop version < 3.4.0, or an unknown version before "
+              "2024-07-13; only these days are read below",
+              lambda f: f["has_version_eligible_days"]),
         Stage("Adopted autobolus",
               "A 3-day window with ≥ 80% autobolus days",
               lambda f: f["is_adopted"]),

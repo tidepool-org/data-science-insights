@@ -217,12 +217,12 @@ def assert_activation_predicates(frame, label="activation cohort"):
 
 
 def stable_predicates(frame):
-    endpoints, coverage, age, jaeb = _flags(
-        frame, "has_endpoints", "passes_cgm_coverage", "passes_age_gate", "is_jaeb_linked",
+    version, endpoints, coverage, age, jaeb = _flags(
+        frame, "passes_loop_version_gate", "has_endpoints", "passes_cgm_coverage", "passes_age_gate", "is_jaeb_linked",
     )
     return pd.DataFrame({
-        "in_stable_cohort": endpoints & coverage & age,
-        "in_jaeb_cohort": endpoints & coverage & age & jaeb,
+        "in_stable_cohort": version & endpoints & coverage & age,
+        "in_jaeb_cohort": version & endpoints & coverage & age & jaeb,
     })
 
 

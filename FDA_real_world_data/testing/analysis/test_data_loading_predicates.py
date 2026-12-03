@@ -85,13 +85,18 @@ def test_activation_predicates():
 
 def test_stable_and_durability_predicates():
     stable = pd.DataFrame([
-        {"_userId": "a", "has_endpoints": True, "passes_cgm_coverage": True, "passes_age_gate": True, "is_jaeb_linked": True},
-        {"_userId": "b", "has_endpoints": True, "passes_cgm_coverage": True, "passes_age_gate": False, "is_jaeb_linked": True},
-        {"_userId": "c", "has_endpoints": False, "passes_cgm_coverage": False, "passes_age_gate": True, "is_jaeb_linked": False},
+        {"_userId": "a", "passes_loop_version_gate": True, "has_endpoints": True, "passes_cgm_coverage": True,
+         "passes_age_gate": True, "is_jaeb_linked": True},
+        {"_userId": "b", "passes_loop_version_gate": True, "has_endpoints": True, "passes_cgm_coverage": True,
+         "passes_age_gate": False, "is_jaeb_linked": True},
+        {"_userId": "c", "passes_loop_version_gate": True, "has_endpoints": False, "passes_cgm_coverage": False,
+         "passes_age_gate": True, "is_jaeb_linked": False},
+        {"_userId": "d", "passes_loop_version_gate": False, "has_endpoints": True, "passes_cgm_coverage": True,
+         "passes_age_gate": True, "is_jaeb_linked": True},
     ])
     got = dl.stable_predicates(stable)
-    assert got["in_stable_cohort"].tolist() == [True, False, False]
-    assert got["in_jaeb_cohort"].tolist() == [True, False, False]
+    assert got["in_stable_cohort"].tolist() == [True, False, False, False], "the Loop version gate is one of the criteria"
+    assert got["in_jaeb_cohort"].tolist() == [True, False, False, False]
     dl.assert_stable_predicates(pd.concat([stable, got], axis=1))
 
     durability = pd.DataFrame([

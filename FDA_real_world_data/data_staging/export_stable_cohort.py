@@ -7,6 +7,11 @@ guardrail check it does not apply (carried so the flow can show what it would
 remove; docs/pipeline_map.md section 8 item 6), the diagnosis group, and the
 JAEB study linkage the socioeconomic hand-off needs.
 
+  passes_loop_version_gate   cohort_constants.loop_version_gate_sql on the
+                             highest Loop version of the segment's 14 days
+                             and, when none parses, on the segment's end
+                             date (2026-12-03; until then this population
+                             had no version criterion)
   has_endpoints              a glycemic-endpoints row for the segment
   passes_cgm_coverage        cbg_count >= MIN_CBG_COUNT
   passes_age_gate            cohort_constants.age_gate_sql on the age at the
@@ -16,7 +21,8 @@ JAEB study linkage the socioeconomic hand-off needs.
   is_jaeb_linked             the user has a partner identifier
                              (cohort_constants.jaeb_link_sql)
 
-  in_stable_cohort           has_endpoints, coverage, age (8-6's gates)
+  in_stable_cohort           version, has_endpoints, coverage, age (8-6's
+                             gates)
   in_jaeb_cohort             in_stable_cohort AND is_jaeb_linked (the rows
                              the hand-off exports)
 
@@ -48,6 +54,7 @@ from cohort_constants import (  # noqa: E402
     diagnosis_group_sql,
     is_lada_sql,
     jaeb_link_sql,
+    loop_version_gate_sql,
 )
 
 CATALOG = "dev.fda_510k_rwd"
@@ -82,6 +89,8 @@ def run(
         s.gender,
         s.age_years,
         s.years_lwd,
+        s.max_loop_version_int,
+        {loop_version_gate_sql("s.max_loop_version_int", "s.segment_end")} AS passes_loop_version_gate,
         {age_gate_sql("s.age_years")} AS passes_age_gate
       FROM {segments_table} s
     ),
@@ -129,8 +138,9 @@ def run(
 
     SELECT
       *,
-      has_endpoints AND passes_cgm_coverage AND passes_age_gate AS in_stable_cohort,
-      has_endpoints AND passes_cgm_coverage AND passes_age_gate AND is_jaeb_linked AS in_jaeb_cohort
+      passes_loop_version_gate AND has_endpoints AND passes_cgm_coverage AND passes_age_gate AS in_stable_cohort,
+      passes_loop_version_gate AND has_endpoints AND passes_cgm_coverage AND passes_age_gate
+        AND is_jaeb_linked AS in_jaeb_cohort
     FROM criteria
     ;
     """)

@@ -79,6 +79,13 @@ recs_rows = (
     + make_loop_recs("user_dropoff_disc", date(2025, 1, 1), n_days=3, dosing_mode="autobolus")
     + make_loop_recs("user_dropoff_disc", date(2025, 1, 4), n_days=57, dosing_mode="temp_basal")
     + make_loop_recs("user_dropoff_disc", date(2025, 4, 10), n_days=1, dosing_mode="temp_basal")
+    # The Loop version gate (2026-12-03): only days that pass it are read.
+    # user_new_version: 60 AB days, all on Loop 3.4.0 → no day is read; the row stays, nothing is adopted.
+    + make_loop_recs("user_new_version", date(2025, 1, 1), n_days=60, dosing_mode="autobolus", loop_version="3.4.0")
+    # user_upgrades: 60 AB days on 3.2.0, then 40 temp-basal days on 3.4.0 → the user's data ends at the
+    # upgrade, so the final period is the last 28 AB days and the user is sustained, not discontinued.
+    + make_loop_recs("user_upgrades", date(2025, 1, 1), n_days=60, dosing_mode="autobolus")
+    + make_loop_recs("user_upgrades", date(2025, 3, 2), n_days=40, dosing_mode="temp_basal", loop_version="3.4.0")
 )
 
 # Coverage switch users (own table; the dates and gender tables are reused,
@@ -193,6 +200,18 @@ try:
     assert by_user.loc["user_child", "jaeb_pt_id"] == "pt_2", "the lower user id keeps a shared PtID"
     assert not bool(by_user.loc["user_discontinues", "is_jaeb_linked"]), "its PtID went to the lower user id"
     assert not bool(by_user.loc["user_short_followup", "is_jaeb_linked"]), "an upload id with no PtID"
+    # --- The Loop version gate on the days read (2026-12-03) ---
+    new_version = by_user.loc["user_new_version"]
+    assert not bool(new_version["has_version_eligible_days"]), "every day is on the limit version: none is read"
+    assert not bool(new_version["is_adopted"]) and not bool(new_version["in_durability_cohort"])
+    upgrades = by_user.loc["user_upgrades"]
+    assert bool(upgrades["has_version_eligible_days"]) and bool(upgrades["is_adopted"])
+    assert str(upgrades["last_day"]) == "2025-03-01", f"the data ends at the upgrade, got {upgrades['last_day']}"
+    assert int(upgrades["is_discontinued"]) == 0, "the temp-basal days after the upgrade are not read"
+    assert bool(upgrades["in_durability_cohort"])
+    assert bool(by_user.loc["user_continues", "has_version_eligible_days"])
+    print("PASS: only days that pass the Loop version gate are read")
+
     for user, row in by_user.iterrows():
         expected = bool(row["is_adopted"] and row["has_min_followup"] and row["has_final_coverage"] and row["is_age_eligible"])
         assert bool(row["in_durability_cohort"]) == expected, (user, "in_durability_cohort")
@@ -201,8 +220,8 @@ try:
             assert row["days_to_adoption"] == (row["adoption_date"] - row["first_day"]).days, (user, "days_to_adoption")
     print("PASS: diagnosis group, JAEB linkage, days to adoption, and the cohort predicates")
 
-    # 1. All 7 users appear
-    assert_row_count(result, 7, "all users in output")
+    # 1. All 9 users appear (a user with no day under the version limit keeps a row)
+    assert_row_count(result, 9, "all users in output")
     user_ids = set(result["_userId"].tolist())
     assert user_ids == {
         "user_continues",
@@ -212,8 +231,10 @@ try:
         "user_age_six",
         "user_dropoff_sustained",
         "user_dropoff_disc",
-    }, f"expected all 7 users, got {user_ids}"
-    print("PASS: all 7 users in output")
+        "user_new_version",
+        "user_upgrades",
+    }, f"expected all 9 users, got {user_ids}"
+    print("PASS: all 9 users in output")
 
     # 2. user_continues: adopted, sufficient followup, not discontinued
     cont = result[result["_userId"] == "user_continues"].iloc[0]

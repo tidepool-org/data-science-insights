@@ -74,6 +74,10 @@ recs_rows = (
     + make_loop_recs("user_partial_ab", date(2025, 1, 1), n_days=1, dosing_mode="autobolus")
     + make_loop_recs("user_partial_ab", date(2025, 1, 2), n_days=44, dosing_mode="temp_basal")
     + make_loop_recs("user_no_ab", date(2025, 1, 1), n_days=45, dosing_mode="temp_basal")
+    # user_upgrades: 35 AB days on Loop 3.2.0 then 10 on 3.4.0 → the earliest full window
+    # (days 30-43) holds days of both, and carries the higher version.
+    + make_loop_recs("user_upgrades", date(2025, 1, 1), n_days=35, dosing_mode="autobolus")
+    + make_loop_recs("user_upgrades", date(2025, 2, 5), n_days=10, dosing_mode="autobolus", loop_version="3.4.0")
 )
 
 dates_rows = [
@@ -114,13 +118,13 @@ try:
 
     # 1. Only the two users with a full window starting ≥30 days after first AB survive.
     user_ids = set(result["_userId"].tolist())
-    assert user_ids == {"user_qualifies", "user_gap_then_window"}, (
-        f"expected user_qualifies and user_gap_then_window, got {user_ids}"
+    assert user_ids == {"user_qualifies", "user_gap_then_window", "user_upgrades"}, (
+        f"expected user_qualifies, user_gap_then_window, and user_upgrades, got {user_ids}"
     )
-    print(f"PASS: only the two qualifying users after filters ({len(result)} row(s))")
+    print(f"PASS: only the three qualifying users after filters ({len(result)} row(s))")
 
     # 2. Exactly one row per user (QUALIFY picks earliest qualifying segment).
-    for user in ("user_qualifies", "user_gap_then_window"):
+    for user in ("user_qualifies", "user_gap_then_window", "user_upgrades"):
         n_rows = int((result["_userId"] == user).sum())
         assert n_rows == 1, f"expected 1 row for {user}, got {n_rows}"
     print("PASS: one row per user")
@@ -154,6 +158,15 @@ try:
         assert float(row["autobolus_pct"]) == 1.0, f"{user}: autobolus_pct {row['autobolus_pct']} != 1.0"
     print("PASS: days_with_data=14, coverage=1.0, autobolus_pct=1.0")
     row = result[result["_userId"] == "user_qualifies"].iloc[0]
+
+    # 4b. The segment carries the highest Loop version of its 14 days; the cohort table judges it.
+    assert int(row["max_loop_version_int"]) == 3_002_000, f"user_qualifies: {row['max_loop_version_int']}"
+    upgraded = result[result["_userId"] == "user_upgrades"].iloc[0]
+    assert str(upgraded["segment_start"]) == "2025-01-31", "the earliest full window is kept whatever its version"
+    assert int(upgraded["max_loop_version_int"]) == 3_004_000, (
+        f"user_upgrades: a window holding days of two versions carries the higher, got {upgraded['max_loop_version_int']}"
+    )
+    print("PASS: max_loop_version_int is the highest version of the segment's days")
 
     # 5. Demographics joined correctly.
     assert row["gender"] == "F", f"expected gender F, got {row['gender']}"

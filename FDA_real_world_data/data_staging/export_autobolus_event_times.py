@@ -1,4 +1,22 @@
 import argparse
+import os
+import sys
+
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    # Databricks notebook-view of a .py file doesn't define __file__.
+    _HERE = os.path.join(
+        os.environ.get(
+            "FDA_RWD_ROOT",
+            "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data",
+        ),
+        "data_staging",
+    )
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from cohort_constants import loop_version_gate_sql  # noqa: E402
 
 
 CATALOG = "dev.fda_510k_rwd"
@@ -10,6 +28,9 @@ def run(
     durability_table=f"{CATALOG}.autobolus_durability",
     loop_recommendations_table=f"{CATALOG}.loop_recommendations",
 ):
+    # The weeks are built from the days the durability table reads: those that
+    # pass the Loop version gate on the day (2026-12-03).
+    version_gate = loop_version_gate_sql("version_int", "day")
     spark.sql(f"""
     --begin-sql
     CREATE OR REPLACE TABLE {output_table} AS
@@ -28,6 +49,7 @@ def run(
         -- the day class of export_loop_recommendations.py
         is_autobolus_day AS is_autobolus
       FROM {loop_recommendations_table}
+      WHERE {version_gate}
     ),
 
     weekly_usage AS (

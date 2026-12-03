@@ -79,6 +79,16 @@ durability_rows = [
         "effective_last_day": date(2025, 3, 1),
         "is_discontinued": 0,
     },
+    # user_upgrade_evt: the same days as user_event, but the temp-basal days are on Loop 3.4.0.
+    # Only days that pass the Loop version gate are read (2026-12-03), so the user's weeks end
+    # at the upgrade and no event is found.
+    {
+        "_userId": "user_upgrade_evt",
+        "adoption_date": date(2025, 1, 1),
+        "had_terminal_dropoff": False,
+        "effective_last_day": None,
+        "is_discontinued": 0,
+    },
 ]
 
 # user_event: 6 weeks AB (42 days) then 7 weeks TB (49 days) = 91 days total.
@@ -102,6 +112,8 @@ recs_rows = (
     # is_discontinued=False, so the dropoff path must NOT emit an event.
     + make_loop_recs("user_dropoff_sustained_evt", date(2025, 1, 1), n_days=60, dosing_mode="autobolus")
     + make_loop_recs("user_dropoff_sustained_evt", date(2025, 4, 10), n_days=1, dosing_mode="autobolus")
+    + make_loop_recs("user_upgrade_evt", date(2025, 1, 1), n_days=42, dosing_mode="autobolus")
+    + make_loop_recs("user_upgrade_evt", date(2025, 2, 12), n_days=49, dosing_mode="temp_basal", loop_version="3.4.0")
 )
 
 # --- Run test ---
@@ -118,16 +130,26 @@ try:
 
     result = read_test_output(spark, OUTPUT_TABLE)
 
+    # The Loop version gate: the weeks of user_upgrade_evt stop at the upgrade, with no event.
+    upgrade = result[result["_userId"] == "user_upgrade_evt"]
+    assert int(upgrade["week_post_adoption"].max()) == 5, (
+        f"user_upgrade_evt: weeks should end at the upgrade (week 5), got {upgrade['week_post_adoption'].max()}"
+    )
+    assert not bool(upgrade["has_discontinuation"].any()), "the temp-basal days on the limit version are not read"
+    print("PASS: only days that pass the Loop version gate build the weeks")
+
     # 1. Row counts: user_event + user_censored = 13 weeks each (91 / 7).
     #    user_dropoff_disc_evt + user_dropoff_sustained_evt each have data
-    #    in weeks 0-8 and week 14 = 10 weeks. Total: 13 + 13 + 10 + 10 = 46.
-    assert len(result) == 46, f"expected 46 weekly rows, got {len(result)}"
+    #    in weeks 0-8 and week 14 = 10 weeks. user_upgrade_evt has the 6 weeks
+    #    before its upgrade. Total: 13 + 13 + 10 + 10 + 6 = 52.
+    assert len(result) == 52, f"expected 52 weekly rows, got {len(result)}"
     users = set(result["_userId"].tolist())
     assert users == {
         "user_event",
         "user_censored",
         "user_dropoff_disc_evt",
         "user_dropoff_sustained_evt",
+        "user_upgrade_evt",
     }, f"expected all 4 users, got {users}"
     print(f"PASS: {len(result)} weekly rows for {len(users)} users")
 

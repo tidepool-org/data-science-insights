@@ -24,6 +24,7 @@ from cohort_constants import (  # noqa: E402
     jaeb_link_sql,
     age_gate_sql,
     age_years_sql,
+    loop_version_gate_sql,
 )
 
 
@@ -53,7 +54,18 @@ def run(
     """One row per Loop user with the adoption-durability facts and, since
     2026-11-05, the cohort criteria as columns (execution plan Step 3: this
     table is the §8-7 population's cohort table), the diagnosis group, and
-    the JAEB study linkage the partner hand-off needs."""
+    the JAEB study linkage the partner hand-off needs.
+
+    The days read are those that pass the Loop version gate on the day
+    (cohort_constants.loop_version_gate_sql on the day's version and date;
+    2026-12-03, until then every day of the day table was read). A user is
+    therefore followed while on a Loop version below the limit: adoption,
+    follow-up, the final period, and a terminal drop-off are all found among
+    those days, and a user's first day on a later version ends the user's
+    data for this population. Every user of the day table still has a row;
+    has_version_eligible_days is FALSE for a user with no such day, whose
+    other facts are NULL."""
+    version_gate = loop_version_gate_sql("version_int", "day")
     primary_groups = ", ".join(f"'{g}'" for g in PRIMARY_DIAGNOSIS_GROUPS)
     diagnosis_group = diagnosis_group_sql(
         "d.diagnosis_type", is_lada_sql("d.diagnosis_patients", "d.diagnosis_seagull")
@@ -75,6 +87,14 @@ def run(
         {min_coverage} AS min_coverage
     ),
 
+    -- Every user of the day table, so a user with no day under the version
+    -- limit keeps a row and the flow can count them.
+    all_users AS (
+      SELECT DISTINCT _userId
+      FROM {loop_recommendations_table}
+    ),
+
+    -- The days read: those that pass the Loop version gate on the day.
     daily_flags AS (
       SELECT
         _userId,
@@ -82,6 +102,7 @@ def run(
         -- the day class of export_loop_recommendations.py
         is_autobolus_day AS is_autobolus
       FROM {loop_recommendations_table}
+      WHERE {version_gate}
     ),
 
     user_bounds AS (
@@ -206,7 +227,8 @@ def run(
 
     durability AS (
     SELECT
-      u._userId,
+      au._userId,
+      u._userId IS NOT NULL AS has_version_eligible_days,
       u.first_day,
       u.last_day,
 
@@ -288,17 +310,18 @@ def run(
       j.jaeb_pt_id,
       j.jaeb_pt_id IS NOT NULL AS is_jaeb_linked
 
-    FROM user_bounds u
+    FROM all_users au
     CROSS JOIN params p
-    LEFT JOIN adoption a ON u._userId = a._userId
-    LEFT JOIN post_adoption_usage pau ON u._userId = pau._userId
-    LEFT JOIN final_period f ON u._userId = f._userId
-    LEFT JOIN effective_bounds eb ON u._userId = eb._userId
-    LEFT JOIN pre_dropoff_period pdp ON u._userId = pdp._userId
-    LEFT JOIN {user_dates_table} dd ON u._userId = dd.userid
-    LEFT JOIN {user_gender_table} g ON u._userId = g.userid
-    LEFT JOIN diagnosis dg ON u._userId = dg._userId
-    LEFT JOIN jaeb j ON u._userId = j._userId
+    LEFT JOIN user_bounds u ON au._userId = u._userId
+    LEFT JOIN adoption a ON au._userId = a._userId
+    LEFT JOIN post_adoption_usage pau ON au._userId = pau._userId
+    LEFT JOIN final_period f ON au._userId = f._userId
+    LEFT JOIN effective_bounds eb ON au._userId = eb._userId
+    LEFT JOIN pre_dropoff_period pdp ON au._userId = pdp._userId
+    LEFT JOIN {user_dates_table} dd ON au._userId = dd.userid
+    LEFT JOIN {user_gender_table} g ON au._userId = g.userid
+    LEFT JOIN diagnosis dg ON au._userId = dg._userId
+    LEFT JOIN jaeb j ON au._userId = j._userId
     )
 
     -- The §8-7 cohort predicate, asserted by the loader: adopted, followed
