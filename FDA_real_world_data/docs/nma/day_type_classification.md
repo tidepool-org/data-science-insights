@@ -14,8 +14,9 @@ Defines the four day-type arms used throughout PLN-1008 (§7.2). Implemented in
 - **CE** (`carb_entry_count`) — `food` records with a non-null `nutrition.carbohydrate.net`,
   deduped on `(user, round-to-nearest-minute(time_string), carb_grams)` and counted.
 - **`carb_grams_total`** — sum of net carbs across the deduped food records.
-- **Eligibility:** `day_eligible` (≥70 % CGM coverage per §7.1) and `user_eligible`
-  (≥10 eligible days, computed as a per-user window count).
+- **Eligibility:** `day_eligible` (≥70 % CGM coverage per §7.1). The minimum days per user
+  (`user_eligible`) is counted in the analysis-ready step, after the Loop version and age
+  criteria (decision D39).
 
 ## Arm membership flags
 

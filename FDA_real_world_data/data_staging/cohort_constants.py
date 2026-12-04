@@ -16,11 +16,60 @@ import math
 # --- Glucose units ----------------------------------------------------------------
 # The extract stores glucose in mmol/L. Every staging script converts a glucose
 # reading, a preset's target, a correction range, and a pump setting to mg/dL
-# with this one factor (2026-12-03). Until then the pump-settings guardrail
-# check used 18.016 and everything else 18.018. 18.018 is kept: every glucose
-# value staged so far was converted with it, so none moves, and the guardrail
-# check rounds to one decimal, so its verdicts do not turn on the fourth digit.
-MMOL_TO_MGDL = 18.018
+# with this one factor, the molar mass of glucose in mg per mmol, divided by
+# ten for the decilitre (MC, 2026-12-03). Until then the factor was 18.018
+# (and 18.016 in the pump-settings guardrail check before that), which staged
+# a device reading of exactly 180 or 250 mg/dL a few hundredths above the
+# bound, on the wrong side of the time-in-range and time-above-250 tests
+# (exploratory/glucose_boundary_readings.sql).
+MMOL_TO_MGDL = 18.01559
+# A glucose reading is rounded to the whole mg/dL, the unit the sensors report
+# in, so a reading at a range bound is staged at the bound. A target, a
+# correction range, and a pump setting are rounded to one decimal: a user who
+# works in mmol/L enters values between whole mg/dL, and one decimal keeps
+# them apart while removing the floating-point remainder of the conversion,
+# so a value entered at a guardrail limit compares as equal to it.
+READING_DECIMALS = 0
+SETTING_DECIMALS = 1
+
+
+def reading_mgdl_sql(mmol_expression):
+    """SQL for a glucose reading in mg/dL from an expression in mmol/L."""
+    return f"ROUND(({mmol_expression}) * {MMOL_TO_MGDL}, {READING_DECIMALS})"
+
+
+def setting_mgdl_sql(mmol_expression):
+    """SQL for a target, a correction range bound, or a pump setting in mg/dL
+    from an expression in mmol/L."""
+    return f"ROUND(({mmol_expression}) * {MMOL_TO_MGDL}, {SETTING_DECIMALS})"
+
+
+def setting_mgdl(mmol_value):
+    """The same conversion for a value already in Python; None stays None."""
+    return round(mmol_value * MMOL_TO_MGDL, SETTING_DECIMALS) if mmol_value is not None else None
+
+# --- A preset's insulin needs -------------------------------------------------------
+# Loop records a preset's one "overall insulin needs" setting as three linked
+# scale factors: the basal rate factor f, and the carbohydrate ratio and
+# insulin sensitivity factors, both 1/f. The three move together, so one is
+# read: the basal rate scale factor. A preset that records no factor changes
+# the glucose target only and leaves insulin needs at 100%, so its needs are 1
+# (MC, 2026-12-03: "It's really one scale factor for insulin needs"; "only one
+# needs to be read they move together"). Until then the dose-response and
+# extreme-preset stagings fell back to 1/CR, then 1/ISF, and left the needs
+# missing when no factor was recorded, while the guardrail check read the
+# basal factor alone.
+PRESET_NEEDS_WITH_NO_FACTOR = 1.0
+
+
+def preset_insulin_needs_sql(basal_rate_scale_factor_expression):
+    """SQL for a preset's insulin needs as a fraction of scheduled therapy:
+    the basal rate scale factor when one is recorded, PRESET_NEEDS_WITH_NO_FACTOR
+    otherwise. A factor of zero or below is not a recorded factor and is ignored
+    (MC, 2026-12-04; no such value was in the data when the rule was made)."""
+    factor = basal_rate_scale_factor_expression
+    return f"COALESCE(CASE WHEN {factor} > 0 THEN {factor} END, {PRESET_NEEDS_WITH_NO_FACTOR})"
+
 
 # --- Glucose readings -------------------------------------------------------------
 # A reading is plausible from 38 to 500 mg/dL (export_cbg_from_loop.py marks
@@ -41,6 +90,15 @@ SAMPLES_PER_DAY = 288
 # counted are the plausible ones (2026-12-03).
 MIN_CGM_COVERAGE = 0.70
 MIN_CBG_COUNT = int(SEGMENT_DAYS * SAMPLES_PER_DAY * MIN_CGM_COVERAGE)
+# The outcome window of a preset activation runs from the activation to this
+# many hours after its end (export_cbg_from_overrides.py). Glycemic outcomes
+# are computed for an activation only when the window holds MIN_CGM_COVERAGE
+# of the readings its length would hold at one per five minutes (MC,
+# 2026-12-03: "Glucose coverage also needs to be applied if we're doing
+# glycemic outcomes"); until then an activation needed only a starting
+# glucose, and its outcomes could rest on a few readings.
+ACTIVATION_TAIL_HOURS = 2
+CGM_SAMPLE_SECONDS = 300
 # A single day's coverage floor, in readings, truncated the same way (201).
 # The autobolus-day cohort table carries it for every Loop user's day, and
 # PLN-1008 reads that table since 2026-11-17 (its own copy rounded up to
@@ -73,6 +131,27 @@ MAX_PLAUSIBLE_AGE_YEARS = 120
 PEDIATRIC_AGE_CUTOFF_YEARS = 18
 # PLN-1008 §7.1: a user contributes at least this many eligible days.
 MIN_USER_ELIGIBLE_DAYS = 10
+
+# Hypoglycemic-event detection (compute_glycemic_endpoints.py): two readings
+# more than this many minutes apart are not consecutive, so a run of readings
+# does not continue across a sensor dropout and an open event is closed at
+# one. In every population since 2026-12-04 (MC: "The limit should apply
+# everywhere"; NMA decision D43); until then only the outcomes by guardrail
+# group and the dose-response episodes applied it.
+HYPOGLYCEMIC_EVENT_MAX_GAP_MINUTES = 15
+
+# The day boundary sensitivity analysis of the user-days with and without meal
+# announcement (MC, 2026-12-04; NMA decision D45): a day is the UTC date
+# (decision D29), and the analysis is repeated with the day beginning this
+# many hours after midnight UTC. Each shift has its own tables, named with
+# day_shift_suffix.
+DAY_BOUNDARY_SHIFT_HOURS = (3, 6)
+
+# A preset is matched across two periods when each holds at least this many of
+# the user's covered activations of it: by name for the primary comparison of
+# outcomes during activation (export_overrides_from_transitions.py), by name
+# and parameters for its sensitivity (analysis/utils/data_loading.py).
+MATCHED_PRESET_MINIMUM_ACTIVATIONS = 2
 
 # --- Carbohydrate entries (analysis 8-8) ------------------------------------
 # A food record is a carbohydrate entry when its net grams are plausible: at
@@ -209,13 +288,36 @@ def age_gate_sql(age_years):
 
 
 def age_years_sql(day, dob):
-    """The age in years on `day` from `dob` as a SQL expression, to one decimal;
-    NULL when the date of birth is unknown or gives a negative age or one above
-    MAX_PLAUSIBLE_AGE_YEARS. Every staging script that computes an age uses it."""
+    """The age in years on `day` from `dob` as a SQL expression, cut to one
+    decimal (never rounded up); NULL when the date of birth is unknown or gives
+    a negative age or one above MAX_PLAUSIBLE_AGE_YEARS. Every staging script
+    that computes an age uses it.
+
+    The age is cut and not rounded (2026-12-04, NMA decision D39) so that a
+    comparison of the stored age with a whole number of years gives the answer
+    the unrounded age gives: a user is at least MIN_AGE_YEARS on the stored age
+    exactly when the user is on the unrounded age, and likewise below
+    PEDIATRIC_AGE_CUTOFF_YEARS. Rounding passed a user up to 18 days short of
+    the minimum age. The stored age keeps one decimal, so the date of birth
+    cannot be recovered from it and the day."""
     raw = f"(DATEDIFF({day}, {dob}) / 365.25)"
     return (f"(CASE WHEN {dob} IS NULL THEN NULL "
             f"WHEN {raw} < 0 OR {raw} > {MAX_PLAUSIBLE_AGE_YEARS} THEN NULL "
-            f"ELSE ROUND({raw}, 1) END)")
+            f"ELSE FLOOR({raw} * 10) / 10 END)")
+
+
+def years_with_diabetes_sql(day, diagnosis_date):
+    """The years from `diagnosis_date` to `day` as a SQL expression, cut to one
+    decimal like the age (age_years_sql); NULL when the date of diagnosis is
+    unknown or gives a negative duration or one above MAX_PLAUSIBLE_AGE_YEARS.
+    Every staging script that computes years with diabetes uses it (MC,
+    2026-12-04: "Add a plausibility rule"; NMA decision D41). Until then a
+    date of diagnosis after the day gave a negative value, which the subgroup
+    analysis placed in its lowest band."""
+    raw = f"(DATEDIFF({day}, {diagnosis_date}) / 365.25)"
+    return (f"(CASE WHEN {diagnosis_date} IS NULL THEN NULL "
+            f"WHEN {raw} < 0 OR {raw} > {MAX_PLAUSIBLE_AGE_YEARS} THEN NULL "
+            f"ELSE FLOOR({raw} * 10) / 10 END)")
 
 
 def carb_entries_sql(bddp_table):
@@ -283,3 +385,41 @@ def alias_sql(column, prefix="u"):
     of the salted hash, NULL for a NULL. 'u' marks a user, 'p' a partner's participant id."""
     return (f"CASE WHEN {column} IS NULL THEN NULL ELSE concat('{prefix}', substr(sha2(concat(CAST({column} AS STRING), "
             f"'{USERID_SALT}'), 256), 1, {ALIAS_HEX_LENGTH})) END")
+
+
+# --- The day a record falls on ------------------------------------------------
+def _checked_day_shift(day_shift_hours):
+    """The shift as a whole number of hours from 0 to 23; anything else raises."""
+    if isinstance(day_shift_hours, bool) or not isinstance(day_shift_hours, int) or not 0 <= day_shift_hours <= 23:
+        raise ValueError(f"the day shift is a whole number of hours from 0 to 23, not {day_shift_hours!r}")
+    return day_shift_hours
+
+
+def day_shift_suffix(day_shift_hours):
+    """The table-name suffix of a day-shifted build: '' for the primary (no
+    shift), '_dayshift3h' for a day that begins 3 hours after midnight UTC."""
+    hours = _checked_day_shift(day_shift_hours)
+    return f"_dayshift{hours}h" if hours else ""
+
+
+def day_of_time_sql(time, day_shift_hours=0):
+    """The day a timestamp falls on, as a SQL expression: its UTC date, or with
+    a shift the UTC date of the time less the shift, so that the day begins
+    `day_shift_hours` after midnight UTC (a record at 02:00 UTC belongs to the
+    previous day under a shift of 3)."""
+    hours = _checked_day_shift(day_shift_hours)
+    if hours == 0:
+        return f"CAST({time} AS DATE)"
+    return f"CAST({time} - INTERVAL {hours} HOURS AS DATE)"
+
+
+def day_of_time_string_sql(time_string, day_shift_hours=0):
+    """The day a record's time string falls on. With no shift it is the date
+    the string begins with, as the staging has always taken it (a string in
+    another format gives NULL). With a shift the string is parsed as a
+    timestamp and day_of_time_sql applies; the scripts that use this keep only
+    records whose string parses."""
+    hours = _checked_day_shift(day_shift_hours)
+    if hours == 0:
+        return f"TRY_CAST(LEFT({time_string}, 10) AS DATE)"
+    return day_of_time_sql(f"TRY_CAST({time_string} AS TIMESTAMP)", hours)

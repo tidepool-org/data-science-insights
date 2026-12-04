@@ -7,6 +7,11 @@ first, then the two sensitivity builds (MC, 2026-10-30):
   _cov070    0.70   sensitivity
   _cov090    0.90   sensitivity
 
+and once more with no Loop version criterion (MC, 2026-12-04), at the primary
+threshold:
+
+  _allversions   0.80   sensitivity: every day read, Loop 3.4 and later included
+
 The threshold is export_autobolus_durability's `min_coverage`: the share of a
 28-day window's days that must carry Loop dosing data. It decides whether a
 user's final 28 days are read directly and where a terminal dropoff is
@@ -60,6 +65,15 @@ COVERAGE_CONFIGS = [
     ("_cov090", 0.90),   # sensitivity
 ]
 
+# The sensitivity build with no Loop version criterion: the primary coverage
+# threshold, every day of the day table read.
+NO_VERSION_CRITERION_SUFFIX = "_allversions"
+
+# Every build of the durability chain: (suffix, min_coverage, apply_version_gate).
+BUILDS = [(suffix, min_coverage, True) for suffix, min_coverage in COVERAGE_CONFIGS] + [
+    (NO_VERSION_CRITERION_SUFFIX, durability.DEFAULT_MIN_COVERAGE, False),
+]
+
 # CLI spelling for the production (empty-suffix) build in --only.
 PROD_TOKEN = "prod"
 
@@ -74,16 +88,18 @@ def _t(name, suffix):
     return f"{CATALOG}.{name}{suffix}"
 
 
-def build_tables(spark, suffix, min_coverage):
-    """Rebuild the durability and event-time tables for one coverage threshold."""
+def build_tables(spark, suffix, min_coverage, apply_version_gate=True):
+    """Rebuild the durability and event-time tables for one build."""
     durability_table = _t("autobolus_durability", suffix)
     event_times_table = _t("autobolus_event_times", suffix)
 
     print(f"[coverage{suffix}] durability  -> {durability_table}  (min_coverage {min_coverage})")
-    durability.run(spark, output_table=durability_table, min_coverage=min_coverage)
+    durability.run(spark, output_table=durability_table, min_coverage=min_coverage,
+                   apply_version_gate=apply_version_gate)
 
     print(f"[coverage{suffix}] event times -> {event_times_table}")
-    event_times.run(spark, output_table=event_times_table, durability_table=durability_table)
+    event_times.run(spark, output_table=event_times_table, durability_table=durability_table,
+                    apply_version_gate=apply_version_gate)
 
 
 def _run_analysis(spark, suffix):
@@ -108,26 +124,26 @@ def run(spark, run_analysis: bool = True, only=None):
     """
     if only is not None:
         only = set(only)
-        known = {suffix for suffix, _ in COVERAGE_CONFIGS}
+        known = {build[0] for build in BUILDS}
         unknown = only - known
         if unknown:
             raise ValueError(
                 f"unknown coverage suffix(es) {sorted(unknown)}; known: {sorted(known)}"
             )
-    selected = [c for c in COVERAGE_CONFIGS if only is None or c[0] in only]
+    selected = [build for build in BUILDS if only is None or build[0] in only]
 
-    for i, (suffix, min_coverage) in enumerate(selected, 1):
+    for i, (suffix, min_coverage, apply_version_gate) in enumerate(selected, 1):
         print("=" * 72)
         print(f"[all-coverages {i}/{len(selected)}] {_label(suffix)}  "
-              f"(min_coverage {min_coverage})")
+              f"(min_coverage {min_coverage}{'' if apply_version_gate else ', no Loop version criterion'})")
         print("=" * 72)
-        build_tables(spark, suffix, min_coverage)
+        build_tables(spark, suffix, min_coverage, apply_version_gate)
         if run_analysis:
             print(f"[coverage{suffix}] running {ANALYSIS_FILE}  (outputs/analysis_8_7{suffix}/)")
             _run_analysis(spark, suffix)
 
     print("=" * 72)
-    print(f"[all-coverages] complete: {', '.join(_label(s) for s, _ in selected)}")
+    print(f"[all-coverages] complete: {', '.join(_label(build[0]) for build in selected)}")
     print("=" * 72)
 
 

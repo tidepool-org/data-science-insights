@@ -37,7 +37,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import MMOL_TO_MGDL  # noqa: E402
+from cohort_constants import setting_mgdl  # noqa: E402
 
 GUARDRAILS = {
     # Correction Range
@@ -108,7 +108,7 @@ def _safe_numeric(value, context=""):
 def _convert_mmol_to_mgdl(value, context=""):
     """Convert mmol/L to mg/dL, rounding to 1 decimal place."""
     value = _safe_numeric(value, context)
-    return round(value * MMOL_TO_MGDL, 1) if value is not None else None
+    return setting_mgdl(value)
 
 
 def parse_json_safe(val):

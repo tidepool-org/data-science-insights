@@ -41,10 +41,11 @@ to the gap-to-next or segment-end bound. Table IR-1f counts those rows;
 the effective-duration rows in IR-1b include them, the programmed rows
 cannot.
 
-Denominator note: the per-user cohort denominator spans every eligible
-segment (any rank) while overrides_by_segment holds rank-1 windows only —
-identical to Table 8.4a's design. A user whose rank-1 window is
-gate-excluded appears in the denominator with zero activations.
+Denominator note: the per-user cohort denominator is the transition cohort
+(one analyzed window per user), and overrides_by_segment holds the
+activations of that same window since 2026-12-04 (NMA decision D40),
+identical to Table 8.4a's design. A user of the cohort with no activation in
+the window appears in the denominator with zero activations.
 
 Outputs (outputs/analysis_ir_1{suffix}/) — one table per letter. NOTE: the
 letters were reshuffled once (2026-07-30, when IR-1d split out); delete any
@@ -68,6 +69,12 @@ letter doesn't appear twice:
 - Table IR-1f: data checks backing the response prose (CR≡ISF tie,
   basal↔CR/ISF linkage, NULL durations, preset users inside the 8.1
   cohort) (`table_ir1f_data_checks.csv`)
+- By diagnosis group (MC, 2026-12-03): Tables IR-1a to IR-1d once per
+  diagnosis series over every diagnosis group, each file named after its
+  table with `_by_diagnosis_group` before the extension; a series below
+  MIN_USERS_PER_SERIES users carries its count of users per period and no
+  statistic. Table IR-1e (free-text preset names) and Table IR-1f (data
+  checks) are not repeated by series.
 =============================================================================
 """
 
@@ -77,10 +84,12 @@ import shutil
 import pandas as pd
 
 from utils.data_loading import (
+    PRIMARY_DIAGNOSIS_GROUPS,
     load_activation_cohort,
     load_transition_cohort,
     load_transition_endpoints,
 )
+from utils.diagnosis_series import attach_diagnosis_group, tables_by_diagnosis_series
 from utils.preset_characterization import (
     CONFIG_KEY as _CONFIG_KEY,
     S_PER_HOUR,
@@ -114,28 +123,45 @@ PERIODS = [
 # Data loading
 # =============================================================================
 
-def load_data(spark, suffix: str = ""):
+def load_activations_and_cohort_users(spark, suffix: str = "", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS):
     """
-    Load every preset activation by an eligible transition-cohort user,
-    plus the full cohort user list (frequency denominator) and the final
-    Analysis 8.1 cohort user set (for the preset-exposure-in-8.1 check).
+    Load every preset activation by an eligible transition-cohort user and
+    the full cohort user list (frequency denominator), each with the user's
+    diagnosis group as a column.
 
-    suffix='_box080' reads the parallel 0.80-box cohort tables.
+    suffix='_box080' reads the parallel 0.80-box cohort tables. The default
+    diagnosis groups are the primary cohort; None keeps every group for the
+    by-group outputs.
     """
-    # The preset cohort's rank-1 windows (transition_cohort.in_preset_cohort:
-    # the version gate, the age gate, the guardrail check), the same
+    # The transition cohort's windows (transition_cohort.in_transition_cohort:
+    # the user's best-ranked window that passes every criterion), the same
     # population analyses 8-3 and 8-4 build from.
-    cohort_users = load_transition_cohort(spark, suffix=suffix, predicate="in_preset_cohort")[["_userId"]].drop_duplicates()
+    cohort = load_transition_cohort(spark, suffix=suffix, predicate="in_transition_cohort",
+                                    diagnosis_groups=diagnosis_groups)
+    cohort_users = attach_diagnosis_group(cohort[["_userId"]].drop_duplicates(), cohort)
 
     # Every activation of those windows, any period, no validity or
     # starting-glucose filter (descriptive characterization).
-    overrides = load_activation_cohort(spark, suffix=suffix, predicate="in_activation_cohort")
+    overrides = load_activation_cohort(spark, suffix=suffix, predicate="in_activation_cohort",
+                                       diagnosis_groups=diagnosis_groups)
 
     if "stated_duration" not in overrides.columns:
         print("  Warning: stated_duration not in overrides_by_segment — "
               "re-run export_overrides_from_transitions to populate it; "
               "programmed-duration rows will be empty")
     overrides = prepare_activations(overrides)
+    return overrides, cohort_users
+
+
+def load_data(spark, suffix: str = ""):
+    """
+    Load the primary diagnosis groups' preset activations and cohort user
+    list (load_activations_and_cohort_users), plus the final Analysis 8.1
+    cohort user set (for the preset-exposure-in-8.1 check).
+
+    suffix='_box080' reads the parallel 0.80-box cohort tables.
+    """
+    overrides, cohort_users = load_activations_and_cohort_users(spark, suffix=suffix)
 
     # Final 8.1 cohort (adds CGM coverage + paired halves on top of the gates
     # above) — used only for the Table IR-1f preset-exposure check.
@@ -223,6 +249,57 @@ def create_table_ir1d(overrides: pd.DataFrame) -> pd.DataFrame:
         in_period = overrides[overrides["segment"] == seg]
         rows.extend(_usage_rows(_per_user_usage(in_period), period_label))
     return pd.DataFrame(rows)
+
+
+# =============================================================================
+# By diagnosis group (MC, 2026-12-03)
+# =============================================================================
+
+def _users_per_period_rows(overrides: pd.DataFrame) -> list:
+    """One row per period with the users who have an activation in it: the
+    rows of a diagnosis series below the minimum number of users."""
+    return [{"Period": period_label,
+             "N users": int(overrides.loc[overrides["segment"] == seg, "_userId"].nunique())}
+            for seg, period_label in PERIODS]
+
+
+def create_tables_ir1_by_diagnosis(overrides_all_groups: pd.DataFrame, cohort_users_all_groups: pd.DataFrame,
+                                   series=None) -> dict:
+    """Tables IR-1a, IR-1b, IR-1c, and IR-1d once per diagnosis series.
+
+    Reads the activations and the cohort user list of every diagnosis group
+    (load_activations_and_cohort_users with diagnosis_groups=None) and builds
+    each table on the rows of each series with the function that builds the
+    primary table. The users that decide whether a series is tabulated are
+    the users the table's statistics rest on: users with at least one
+    activation for IR-1a, IR-1b, and IR-1d, and cohort users for the
+    zero-filled IR-1c. A series below MIN_USERS_PER_SERIES gets one row per
+    period with its count of users and no statistic.
+    """
+    def by_activation_users(create_table):
+        (table,) = tables_by_diagnosis_series(
+            overrides_all_groups, lambda overrides: (create_table(overrides),),
+            lambda overrides: (_users_per_period_rows(overrides),), series, user_column="_userId")
+        return table
+
+    def activations_of(cohort_users):
+        return overrides_all_groups[overrides_all_groups["_userId"].isin(cohort_users["_userId"])]
+
+    def cohort_users_per_period_rows(cohort_users):
+        return [{"Period": period_label, "N users": int(cohort_users["_userId"].nunique())}
+                for _, period_label in PERIODS]
+
+    (table_ir1c,) = tables_by_diagnosis_series(
+        cohort_users_all_groups,
+        lambda cohort_users: (create_table_ir1c(activations_of(cohort_users), cohort_users),),
+        lambda cohort_users: (cohort_users_per_period_rows(cohort_users),), series, user_column="_userId")
+
+    return {
+        "table_ir1a_parameter_distributions": by_activation_users(create_table_ir1a),
+        "table_ir1b_activation_durations": by_activation_users(create_table_ir1b),
+        "table_ir1c_per_user_full_cohort": table_ir1c,
+        "table_ir1d_per_user_preset_users": by_activation_users(create_table_ir1d),
+    }
 
 
 # =============================================================================
@@ -364,6 +441,14 @@ def run_analysis(spark, output_dir=None, suffix: str = ""):
     table_ir1f.to_csv(f"{output_dir}/table_ir1f_data_checks.csv", index=False)
     print(table_ir1f.to_string(index=False))
 
+    print("\n8. By diagnosis group (every group loaded; Tables IR-1a to IR-1d per series)...")
+    overrides_all_groups, cohort_users_all_groups = load_activations_and_cohort_users(
+        spark, suffix=suffix, diagnosis_groups=None)
+    by_diagnosis_group = create_tables_ir1_by_diagnosis(overrides_all_groups, cohort_users_all_groups)
+    for stem, table in by_diagnosis_group.items():
+        table.to_csv(f"{output_dir}/{stem}_by_diagnosis_group.csv", index=False)
+    print(by_diagnosis_group["table_ir1c_per_user_full_cohort"].to_string(index=False))
+
     print("\n" + "=" * 60)
     print("Analysis IR-1 Complete!")
     print("=" * 60)
@@ -377,6 +462,7 @@ def run_analysis(spark, output_dir=None, suffix: str = ""):
         "table_ir1f": table_ir1f,
         "overrides": overrides,
         "cohort_users": cohort_users,
+        "by_diagnosis_group": by_diagnosis_group,
     }
 
 

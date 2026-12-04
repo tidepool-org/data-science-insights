@@ -70,6 +70,10 @@ try:
             "table_ir1d_per_user_preset_users.csv",
             "table_ir1e_preset_name_breakdown.csv",
             "table_ir1f_data_checks.csv",
+            "table_ir1a_parameter_distributions_by_diagnosis_group.csv",
+            "table_ir1b_activation_durations_by_diagnosis_group.csv",
+            "table_ir1c_per_user_full_cohort_by_diagnosis_group.csv",
+            "table_ir1d_per_user_preset_users_by_diagnosis_group.csv",
         )
         for f in expected_outputs:
             path = os.path.join(output_dir, f)

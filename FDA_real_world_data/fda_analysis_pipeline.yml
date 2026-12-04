@@ -162,9 +162,12 @@ resources:
           spark_python_task:
             python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/data_staging/export_carbohydrates_from_transitions.py
           environment_key: Default
+        # The activations staged are those of the window the cohort table
+        # marks as analyzed, so the cohort table comes first (2026-12-04).
         - task_key: Export_Overrides_From_Transition
           depends_on:
             - task_key: Export_Valid_Transition_Segments
+            - task_key: Export_Transition_Cohort
           spark_python_task:
             python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/data_staging/export_overrides_from_transitions.py
           environment_key: Default

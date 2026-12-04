@@ -108,6 +108,7 @@ TABLES = {
     "overrides_all": f"{P}overrides_all",
     "correction_range_history": f"{P}correction_range_history",
     "ab_day_cohort": f"{P}ab_day_cohort",
+    "pump_settings_in_effect": f"{P}pump_settings_in_effect",
     "override_guardrail_flags": f"{P}override_guardrail_flags",
     "user_guardrail_groups": f"{P}user_guardrail_groups",
     "ab_day_cbg": f"{P}ab_day_cbg",
@@ -294,6 +295,7 @@ def run(spark, force=False):
     import export_overrides_all  # type: ignore # noqa: E402
     import export_correction_range_history  # type: ignore # noqa: E402
     import export_ab_day_cohort  # type: ignore # noqa: E402
+    import export_pump_settings_in_effect  # type: ignore # noqa: E402
     import export_override_guardrail_flags  # type: ignore # noqa: E402
     import export_cbg_from_ab_days  # type: ignore # noqa: E402
     import export_transition_cohort  # type: ignore # noqa: E402
@@ -311,7 +313,7 @@ def run(spark, force=False):
     import export_nma_user_day_analysis_ready  # type: ignore # noqa: E402
 
     # ── Step 1: fixtures ──────────────────────────────────────────────────
-    progress = _new_progress(steps=38)
+    progress = _new_progress(steps=39)
     progress.step("building synthetic BDDP fixture", line="[integration.run_pipeline] building synthetic BDDP fixture...")
     build_synthetic_bddp.build(spark, TABLES["bddp"])
     build_synthetic_bddp.build_user_dates(spark, TABLES["user_dates"])
@@ -345,6 +347,14 @@ def run(spark, force=False):
         output_table=TABLES["loop_cbg"],
         loop_recommendations_table=TABLES["loop_recommendations"],
     )
+    # every population's guardrail criterion reads this table, so it is built before them
+    progress.step("export_pump_settings_in_effect", line="[integration.run_pipeline] export_pump_settings_in_effect...")
+    export_pump_settings_in_effect.run(
+        spark,
+        output_table=TABLES["pump_settings_in_effect"],
+        input_table=TABLES["bddp"],
+        loop_recommendations_table=TABLES["loop_recommendations"],
+    )
 
     # ── Step 3: segment extraction ────────────────────────────────────────
     progress.step("export_valid_transition_segments", line="[integration.run_pipeline] export_valid_transition_segments...")
@@ -362,6 +372,8 @@ def run(spark, force=False):
         loop_recommendations_table=TABLES["loop_recommendations"],
         user_dates_table=TABLES["user_dates"],
         user_gender_table=TABLES["user_gender"],
+        loop_cbg_table=TABLES["loop_cbg"],
+        settings_table=TABLES["pump_settings_in_effect"],
     )
     progress.step("export_autobolus_durability", line="[integration.run_pipeline] export_autobolus_durability...")
     export_autobolus_durability.run(
@@ -373,6 +385,7 @@ def run(spark, force=False):
         diagnosis_table=TABLES["user_diagnosis_type"],
         jaeb_table=TABLES["jaeb_link"],
         bddp_table=TABLES["bddp"],
+        settings_table=TABLES["pump_settings_in_effect"],
     )
     progress.step("export_autobolus_event_times", line="[integration.run_pipeline] export_autobolus_event_times...")
     export_autobolus_event_times.run(
@@ -420,29 +433,6 @@ def run(spark, force=False):
         bddp_table=TABLES["bddp"],
         transition_segments_table=TABLES["valid_transition_segments"],
     )
-    progress.step("export_overrides_from_transitions", line="[integration.run_pipeline] export_overrides_from_transitions...")
-    export_overrides_from_transitions.run(
-        spark,
-        output_table=TABLES["overrides_by_segment"],
-        bddp_table=TABLES["bddp"],
-        transition_segments_table=TABLES["valid_transition_segments"],
-        loop_cbg_table=TABLES["loop_cbg"],
-    )
-    progress.step("export_cbg_from_overrides", line="[integration.run_pipeline] export_cbg_from_overrides...")
-    export_cbg_from_overrides.run(
-        spark,
-        output_table=TABLES["valid_override_cbg"],
-        overrides_table=TABLES["overrides_by_segment"],
-        loop_cbg_table=TABLES["loop_cbg"],
-    )
-    progress.step("compute_glycemic_endpoints (override)", line="[integration.run_pipeline] compute_glycemic_endpoints (override)...")
-    compute_glycemic_endpoints.run(
-        spark,
-        mode="override",
-        input_table=TABLES["valid_override_cbg"],
-        output_table=TABLES["glycemic_endpoints_override"],
-    )
-
     # ── Step 6: guardrails ────────────────────────────────────────────────
     progress.step("export_segments_within_guardrails (transition)", line="[integration.run_pipeline] export_segments_within_guardrails (transition)...")
     export_segments_within_guardrails.run(
@@ -471,7 +461,33 @@ def run(spark, force=False):
         guardrails_table=TABLES["valid_transition_guardrails"],
         carbs_table=TABLES["valid_transition_carbs"],
         diagnosis_table=TABLES["user_diagnosis_type"],
+        cbg_table=TABLES["loop_cbg"],
+        settings_table=TABLES["pump_settings_in_effect"],
     )
+    progress.step("export_overrides_from_transitions", line="[integration.run_pipeline] export_overrides_from_transitions...")
+    export_overrides_from_transitions.run(
+        spark,
+        output_table=TABLES["overrides_by_segment"],
+        bddp_table=TABLES["bddp"],
+        transition_segments_table=TABLES["valid_transition_segments"],
+        transition_cohort_table=TABLES["transition_cohort"],
+        loop_cbg_table=TABLES["loop_cbg"],
+    )
+    progress.step("export_cbg_from_overrides", line="[integration.run_pipeline] export_cbg_from_overrides...")
+    export_cbg_from_overrides.run(
+        spark,
+        output_table=TABLES["valid_override_cbg"],
+        overrides_table=TABLES["overrides_by_segment"],
+        loop_cbg_table=TABLES["loop_cbg"],
+    )
+    progress.step("compute_glycemic_endpoints (override)", line="[integration.run_pipeline] compute_glycemic_endpoints (override)...")
+    compute_glycemic_endpoints.run(
+        spark,
+        mode="override",
+        input_table=TABLES["valid_override_cbg"],
+        output_table=TABLES["glycemic_endpoints_override"],
+    )
+
     progress.step("export_transition_activation_cohort", line="[integration.run_pipeline] export_transition_activation_cohort...")
     export_transition_activation_cohort.run(
         spark,
@@ -489,6 +505,7 @@ def run(spark, force=False):
         diagnosis_table=TABLES["user_diagnosis_type"],
         jaeb_table=TABLES["jaeb_link"],
         bddp_table=TABLES["bddp"],
+        settings_table=TABLES["pump_settings_in_effect"],
     )
 
     # ── Step 7: IR-1002 dataset-wide guardrail pipeline ───────────────────
@@ -515,6 +532,7 @@ def run(spark, force=False):
         loop_cbg_table=TABLES["loop_cbg"],
         user_dates_table=TABLES["user_dates"],
         diagnosis_table=TABLES["user_diagnosis_type"],
+        settings_table=TABLES["pump_settings_in_effect"],
     )
     progress.step("export_override_guardrail_flags", line="[integration.run_pipeline] export_override_guardrail_flags...")
     export_override_guardrail_flags.run(

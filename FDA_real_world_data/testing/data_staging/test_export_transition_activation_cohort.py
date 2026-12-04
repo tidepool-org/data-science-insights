@@ -1,6 +1,6 @@
 """Unit test for export_transition_activation_cohort.py (Databricks).
 
-Activations in three windows: one in the preset cohort, one outside it, and
+Activations in three windows: one in the transition cohort, one outside it, and
 one whose window is missing from the cohort table; across the three periods;
 with the starting-glucose and name-validity flags set and unset. Every flag
 and predicate is checked row by row.
@@ -33,14 +33,14 @@ ALL_TABLES = [OVERRIDES_TABLE, COHORT_TABLE, OUTPUT_TABLE]
 START = date(2024, 1, 1)
 
 
-def activation(user, hour, segment, glucose=True, valid2=True, valid3=False):
-    return (user, datetime(2024, 1, 1, hour), START, segment, "Workout", "autobolus", glucose, valid2, valid3)
+def activation(user, hour, segment, glucose=True, valid2=True, valid3=False, covered=True):
+    return (user, datetime(2024, 1, 1, hour), START, segment, "Workout", "autobolus", glucose, valid2, valid3, covered)
 
 
 OVERRIDE_SCHEMA = (
     "_userId STRING, override_time TIMESTAMP, tb_to_ab_seg1_start DATE, segment STRING, overridePreset STRING, "
     "dosing_mode STRING, is_starting_glucose_in_range BOOLEAN, is_valid_name_only_seg2 BOOLEAN, "
-    "is_valid_name_only_seg3 BOOLEAN"
+    "is_valid_name_only_seg3 BOOLEAN, passes_outcome_window_coverage BOOLEAN"
 )
 override_rows = [
     activation("in", 1, "tb_to_ab_seg1"),                       # paired seg2 cohort
@@ -49,12 +49,14 @@ override_rows = [
     activation("in", 4, "tb_to_ab_seg1", glucose=False),        # duration cohort only
     activation("in", 5, "tb_to_ab_seg1", valid2=False),         # duration cohort only
     activation("in", 6, "tb_to_ab_seg1", glucose=None),         # a NULL flag reads as false
-    activation("out", 1, "tb_to_ab_seg1"),                      # window outside the preset cohort
+    activation("in", 7, "tb_to_ab_seg1", covered=False),        # outcome window not covered: duration cohort only
+    activation("in", 8, "tb_to_ab_seg3", valid3=True, covered=None),  # a NULL coverage flag reads as false
+    activation("out", 1, "tb_to_ab_seg1"),                      # window outside the transition cohort
     activation("missing", 1, "tb_to_ab_seg1"),                  # window absent from the cohort table
 ]
 COHORT_SCHEMA = (
     "_userId STRING, tb_to_ab_seg1_start DATE, diagnosis_group STRING, is_primary_diagnosis BOOLEAN, "
-    "passes_loop_version_gate BOOLEAN, passes_age_gate BOOLEAN, no_guardrail_violation BOOLEAN, in_preset_cohort BOOLEAN"
+    "passes_loop_version_gate BOOLEAN, passes_age_gate BOOLEAN, no_guardrail_violation BOOLEAN, in_transition_cohort BOOLEAN"
 )
 cohort_rows = [
     ("in", START, "type1", True, True, True, True, True),
@@ -82,10 +84,14 @@ try:
     for hour in (4, 5, 6):
         assert row("in", hour)["in_duration_cohort"] and not row("in", hour)["in_paired_outcome_cohort_seg2"], hour
     assert not row("in", 6)["is_starting_glucose_in_range"], "NULL reads as false"
+    assert row("in", 7)["in_duration_cohort"] and not row("in", 7)["in_paired_outcome_cohort_seg2"], \
+        "an activation whose outcome window is not covered has no paired outcome"
+    assert not row("in", 8)["passes_outcome_window_coverage"] and not row("in", 8)["in_paired_outcome_cohort_seg3"]
+    assert row("in", 8)["in_activation_cohort"]
     assert row("in", 1)["diagnosis_group"] == "type1" and row("in", 1)["is_primary_diagnosis"]
-    assert not row("out", 1)["window_in_preset_cohort"] and not row("out", 1)["in_activation_cohort"]
+    assert not row("out", 1)["window_in_transition_cohort"] and not row("out", 1)["in_activation_cohort"]
     assert row("out", 1)["diagnosis_group"] == "lada" and not row("out", 1)["no_guardrail_violation"]
-    assert not row("missing", 1)["window_in_preset_cohort"] and row("missing", 1)["diagnosis_group"] == "unknown"
+    assert not row("missing", 1)["window_in_transition_cohort"] and row("missing", 1)["diagnosis_group"] == "unknown"
     print("PASS: activation flags and predicates")
 
     print("\nAll export_transition_activation_cohort tests passed.")

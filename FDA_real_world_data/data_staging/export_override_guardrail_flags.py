@@ -355,10 +355,12 @@ def run(
       b.*,
       -- Preset guardrail: own target outside [{GUARDRAIL_TARGET_LOW},
       -- {GUARDRAIL_TARGET_HIGH}] or needs outside [{GUARDRAIL_NEEDS_MIN},
-      -- {GUARDRAIL_NEEDS_MAX}]. Missing parameters are not violations.
+      -- {GUARDRAIL_NEEDS_MAX}]. Missing parameters are not violations, and a
+      -- scale factor of zero or below is not a recorded factor (the rule of
+      -- cohort_constants.preset_insulin_needs_sql).
       (   (b.bg_target_low  IS NOT NULL AND b.bg_target_low  < {GUARDRAIL_TARGET_LOW})
        OR (b.bg_target_high IS NOT NULL AND b.bg_target_high > {GUARDRAIL_TARGET_HIGH})
-       OR (b.basalRateScaleFactor IS NOT NULL
+       OR (b.basalRateScaleFactor > 0
            AND (b.basalRateScaleFactor < {GUARDRAIL_NEEDS_MIN}
                 OR b.basalRateScaleFactor > {GUARDRAIL_NEEDS_MAX}))
       ) AS is_p_violation,

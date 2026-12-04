@@ -9,13 +9,17 @@ analysis reads the two tables through the loaders.
 
   dose_response_candidates   one row per preset activation of the extract
       (overrides_all): the grain memberships (in_c1, the user's rank-1
-      window in the preset cohort and the activation's day inside its first
+      window in the transition cohort and the activation's day inside its first
       two periods, with the phase; in_c2, a qualifying guardrail-compliant
       activation on autobolus days by the staged IR-1002 flags; in_c2_base,
       qualifying and all days autobolus whatever the verdicts), the exposure
       axes (the needs fraction by the derive_insulin_needs convention, the
       target bounds and midpoint), the hypothetical episode window, filters
-      3 to 5 as columns (pass_single_day, pass_isolation, pass_duration), the
+      3 to 5 as columns (pass_single_day, pass_isolation, pass_duration),
+      is_within_guardrails (not outside the preset guardrail, not outside the
+      mitigation, and the mitigation determinable, by the staged IR-1002
+      flags; required of all three series since 2026-12-04, NMA decision
+      D53, where until then only in_c2 required it), the
       pool and series predicates (in_candidate_pool, in_series_C1a / C1b /
       C2), is_survivor (filters 3 to 5 passed), and the user's diagnosis
       group.
@@ -31,7 +35,9 @@ Episode geometry (plan section 3; settled 2026-08-24 to 08-26): the window
 is [t0 - PRE_WINDOW_HOURS, t_end + POST_WINDOW_HOURS), t_end capped at t0 +
 MAX_DURATION_HOURS (a longer activation keeps its pre hour and its first 24 h
 and gets no post arm); the starting glucose is the latest plausible reading
-strictly before t0 within START_LOOKBACK_MINUTES; filter 4 is full window
+in the START_LOOKBACK_MINUTES up to and including t0 (the reading at t0
+counts since 2026-12-04, as it does for an activation in the transition
+window: MC, NMA decision D46); filter 4 is full window
 disjointness. Analysis IR-6B imports these constants from here.
 
 Run (Databricks Run button):
@@ -55,7 +61,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import MIN_CGM_COVERAGE, PRIMARY_DIAGNOSIS_GROUPS  # noqa: E402
+from cohort_constants import MIN_CGM_COVERAGE, PRIMARY_DIAGNOSIS_GROUPS, preset_insulin_needs_sql  # noqa: E402
 from compute_glycemic_endpoints import compute_glycemic_endpoints  # noqa: E402
 
 CATALOG = "dev.fda_510k_rwd"
@@ -67,7 +73,6 @@ MAX_DURATION_HOURS = 24       # longer activations truncate, never drop
 START_LOOKBACK_MINUTES = 30   # starting-glucose anchor lookback
 MIN_COVERAGE = MIN_CGM_COVERAGE   # readings / expected over the full window
 READING_MINUTES = 5           # CGM cadence
-HYPO_MAX_GAP_MINUTES = 15     # hypo runs cannot span a sensor dropout
 
 
 def run(
@@ -99,9 +104,9 @@ def run(
       FROM {flags_table}
     ),
     transition_window AS (
-      -- The preset cohort's rank-1 window per user (transition_cohort
-      -- .in_preset_cohort: the version gate, the age gate, the guardrail
-      -- check), with the three periods' dates. DISTINCT guards against a
+      -- The transition cohort's window per user (transition_cohort
+      -- .in_transition_cohort: the user's best-ranked window that passes
+      -- every criterion), with the three periods' dates. DISTINCT guards against a
       -- duplicated user id upstream fanning out the user-level join.
       SELECT DISTINCT
         c._userId,
@@ -111,7 +116,7 @@ def run(
       FROM {cohort_table} c
       JOIN {segments_table} s
         ON c._userId = s._userId AND c.tb_to_ab_seg1_start = s.tb_to_ab_seg1_start
-      WHERE c.in_preset_cohort
+      WHERE c.in_transition_cohort
     ),
     diagnosis AS (
       SELECT _userId, diagnosis_group FROM {diagnosis_table}
@@ -153,23 +158,23 @@ def run(
                  AND NOT f.is_m_violation
                  AND NOT f.is_m_indeterminate, FALSE)   AS in_c2,
       COALESCE(f.is_qualifying AND f.is_all_days_ab, FALSE) AS in_c2_base,
+      -- The guardrail verdicts are staged for every activation of the extract,
+      -- so this is known for an activation of either period of a window.
+      COALESCE(NOT f.is_p_violation
+                 AND NOT f.is_m_violation
+                 AND NOT f.is_m_indeterminate, FALSE)   AS is_within_guardrails,
 
-      -- exposure axes: the needs fraction by the derive_insulin_needs
-      -- convention (basal factor, else 1/CR, else 1/ISF, each guarded
-      -- positive); the target midpoint only when both bounds exist
+      -- exposure axes: the needs fraction is the basal rate scale factor,
+      -- and 1 when the preset records none (cohort_constants
+      -- .preset_insulin_needs_sql); the target midpoint only when both
+      -- bounds exist
       o.basalRateScaleFactor                            AS basal_rate_scale_factor,
       o.carbRatioScaleFactor                            AS carb_ratio_scale_factor,
       o.insulinSensitivityScaleFactor                   AS insulin_sensitivity_scale_factor,
-      COALESCE(
-        CASE WHEN o.basalRateScaleFactor          > 0 THEN o.basalRateScaleFactor        END,
-        CASE WHEN o.carbRatioScaleFactor          > 0 THEN 1.0 / o.carbRatioScaleFactor  END,
-        CASE WHEN o.insulinSensitivityScaleFactor > 0 THEN 1.0 / o.insulinSensitivityScaleFactor END
-      )                                                 AS needs_fraction,
+      {preset_insulin_needs_sql('o.basalRateScaleFactor')} AS needs_fraction,
       CASE
-        WHEN o.basalRateScaleFactor          > 0 THEN 'basal'
-        WHEN o.carbRatioScaleFactor          > 0 THEN 'cr_fallback'
-        WHEN o.insulinSensitivityScaleFactor > 0 THEN 'isf_fallback'
-        ELSE 'none'
+        WHEN o.basalRateScaleFactor > 0 THEN 'basal'
+        ELSE 'no factor recorded'
       END                                               AS needs_source,
       o.bg_target_low                                   AS target_low,
       o.bg_target_high                                  AS target_high,
@@ -227,9 +232,11 @@ def run(
            AND COALESCE(n.next_window_start, TIMESTAMP '2999-01-01') >= a.window_end)
                                                               AS pass_isolation,
         (a.duration_seconds > 0)                              AS pass_duration,
-        (a.in_c1 OR a.in_c2)                                  AS in_candidate_pool,
-        (a.in_c1 AND a.transition_phase = 'TB')               AS in_series_C1a,
-        (a.in_c1 AND a.transition_phase = 'AB')               AS in_series_C1b,
+        ((a.in_c1 AND a.is_within_guardrails) OR a.in_c2)     AS in_candidate_pool,
+        (a.in_c1 AND a.is_within_guardrails
+           AND a.transition_phase = 'TB')                     AS in_series_C1a,
+        (a.in_c1 AND a.is_within_guardrails
+           AND a.transition_phase = 'AB')                     AS in_series_C1b,
         a.in_c2                                               AS in_series_C2,
         (a.transition_phase = 'TB')                           AS is_phase_tb,
         (a.transition_phase = 'AB')                           AS is_phase_ab
@@ -290,7 +297,7 @@ def run(
     cgm = spark.table("dre_window_cgm")
     compute_glycemic_endpoints(
         spark, cgm.select("_userId", "t0", "cbg_mg_dl", "cbg_timestamp"),
-        group_cols=["_userId", "t0"], hypo_max_gap_minutes=HYPO_MAX_GAP_MINUTES,
+        group_cols=["_userId", "t0"],
     ).createOrReplaceTempView("dre_endpoints")
 
     spark.sql(f"""
@@ -302,7 +309,7 @@ def run(
       FROM dre_survivors
     ),
     starting_glucose AS (
-      -- the latest plausible reading strictly before t0 within the lookback
+      -- the latest plausible reading within the lookback, t0 included
       SELECT _userId, t0, cbg_mg_dl AS starting_glucose, anchor_age_seconds
       FROM (
         SELECT d._userId, d.t0, c.cbg_mg_dl,
@@ -314,7 +321,7 @@ def run(
           AND CAST(c.cbg_timestamp AS DATE) = d.anchor_day
           AND c.is_plausible
           AND c.cbg_timestamp >= d.t0 - INTERVAL '{START_LOOKBACK_MINUTES}' MINUTE
-          AND c.cbg_timestamp <  d.t0
+          AND c.cbg_timestamp <= d.t0
       ) ranked WHERE rn = 1
     ),
     window_counts AS (

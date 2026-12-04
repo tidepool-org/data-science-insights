@@ -24,7 +24,8 @@ Inclusion (PLN §7.1): confirmed type-1 users with >= 1 outcome-eligible AB day
 (>= 3 automated boluses, version/date-eligible, age >= 6 on the day, >= 70% CGM
 coverage). Each user contributes ONE pooled observation per endpoint, computed
 upstream in compute_glycemic_endpoints mode=ab_days (range metrics pooled over
-all outcome-day readings; hypo events detected within-day, then summed).
+all outcome-day readings; hypo events detected over the same pooled readings in
+time order, with the gap limit between readings, NMA decision D47).
 
 Outputs (outputs/analysis_ir_2/):
 - Table IR-2a: cohort flow + guardrail-group counts
@@ -33,6 +34,9 @@ Outputs (outputs/analysis_ir_2/):
   (`table_ir2b_outcomes_by_group.csv`)
 - Table IR-2c: data checks (linkage, indeterminate, structural overlap,
   excluded activations) (`table_ir2c_data_checks.csv`)
+- Table IR-2d: Table IR-2b on the users with no activation whose mitigation
+  check took local time as UTC for want of a recorded time zone offset
+  (`table_ir2d_outcomes_by_group_time_zone_known.csv`; NMA decision D50)
 - Figure IR-2a: time-in-ranges stacked bars by group
   (`figure_ir2a_stacked_ranges.png`)
 - Figure IR-2b: per-user TIR / <70 / <54 / hypo rate, 4x1
@@ -81,8 +85,9 @@ from utils.preset_characterization import (  # noqa: E402
 
 OUTPUT_DIR = "outputs/analysis_ir_2"
 
-MIN_PER_READING = 5  # CGM cadence; cbg_count -> hours for the hypo rate
+MIN_PER_READING = 5  # CGM cadence; cbg_count -> hours of glucose data (reported, not the rate's denominator)
 MIN_PER_HOUR = 60
+HOURS_PER_DAY = 24   # an outcome day counts in full in the denominator of the event rate (NMA decision D49)
 
 # (group value, display label) — reported in this order everywhere.
 GROUPS = [
@@ -105,7 +110,7 @@ ENDPOINTS = [
     ("Time >250 mg/dL (%)",       "tar_very_high",      1),
     ("Mean glucose (mg/dL)",      "mean_glucose",       1),
     ("Coefficient of variation (%)", "cv",              1),
-    ("Hypo events per CGM-hour",  "hypo_rate_per_hour", 3),
+    ("Hypo events per hour of outcome days",  "hypo_rate_per_hour", 3),
     ("Hypo events per included AB day", "hypo_rate_per_day", 3),
 ]
 
@@ -115,7 +120,7 @@ FIG_TARGET_SAFETY = [
     ("Time 70–180 mg/dL (%)", "tir"),
     ("Time <70 mg/dL (%)", "tbr"),
     ("Time <54 mg/dL (%)", "tbr_very_low"),
-    ("Hypo events per CGM-hour", "hypo_rate_per_hour"),
+    ("Hypo events per hour of outcome days", "hypo_rate_per_hour"),
 ]
 FIG_HYPER_OVERALL = [
     ("Time >180 mg/dL (%)", "tar"),
@@ -205,13 +210,15 @@ def load_data(spark):
     # rows of Table IR-2a).
     flags = flags[flags["_userId"].isin(set(users["_userId"]))].copy()
 
-    # Hypo rates: events per hour of CGM time, and per included AB day. The
-    # CGM-hour rate is primary — events are only observable during sensor wear
-    # (PLN §7.4).
-    cgm_hours = users["cbg_count"] * MIN_PER_READING / MIN_PER_HOUR
-    users["cgm_hours"] = cgm_hours
+    # Hypo rates: events per hour of the user's outcome days, and per outcome
+    # day. The hours are those of the outcome days whatever glucose data they
+    # hold, the same form as the rate during a preset activation (NMA decision
+    # D49, 2026-12-04; until then the denominator was the hours of glucose
+    # data). The hours of glucose data stay as a reported column.
+    users["cgm_hours"] = users["cbg_count"] * MIN_PER_READING / MIN_PER_HOUR
+    outcome_day_hours = users["n_outcome_days"] * HOURS_PER_DAY
     users["hypo_rate_per_hour"] = np.where(
-        cgm_hours > 0, users["hypo_events"] / cgm_hours, np.nan
+        outcome_day_hours > 0, users["hypo_events"] / outcome_day_hours, np.nan
     )
     users["hypo_rate_per_day"] = np.where(
         users["n_outcome_days"] > 0,
@@ -314,6 +321,32 @@ def create_table_ir2b(users: pd.DataFrame) -> pd.DataFrame:
 
 
 # =============================================================================
+# Table IR-2d — sensitivity: users whose group rests on no assumed time zone
+# =============================================================================
+
+def assumed_time_zone_activations(flags: pd.DataFrame) -> pd.DataFrame:
+    """The qualifying activations whose mitigation check compared the scheduled
+    correction range at a local time taken as UTC, because the user has no
+    recorded time zone offset (is_tz_offset_known is FALSE; it is TRUE where
+    the check did not use the schedule)."""
+    qualifying = flags[flags["is_qualifying"]]
+    return qualifying[qualifying["is_tz_offset_known"].eq(False)]
+
+
+def users_with_known_time_zone(users: pd.DataFrame, flags: pd.DataFrame) -> pd.DataFrame:
+    """The users of the analysis less those with an activation of
+    assumed_time_zone_activations: every group that remains was assigned with
+    the user's recorded offset or without the schedule (NMA decision D50)."""
+    assumed = set(assumed_time_zone_activations(flags)["_userId"])
+    return users[~users["_userId"].isin(assumed)]
+
+
+def create_table_ir2d(users: pd.DataFrame, flags: pd.DataFrame) -> pd.DataFrame:
+    """Table IR-2b repeated on users_with_known_time_zone."""
+    return create_table_ir2b(users_with_known_time_zone(users, flags))
+
+
+# =============================================================================
 # Table IR-2c — data checks
 # =============================================================================
 
@@ -327,6 +360,7 @@ def create_table_ir2c(users, groups, flags) -> pd.DataFrame:
     n_joint = int((qualifying["is_p_violation"] & qualifying["is_m_violation"]).sum())
     n_version_excluded = int((~flags["is_version_eligible"]).sum())
     n_pre_first_ab = int((~flags["is_after_first_ab"]).sum())
+    assumed = assumed_time_zone_activations(flags)
 
     rows = [
         ("Qualifying activations (version-eligible, on/after first AB day)", str(n_qual)),
@@ -350,6 +384,10 @@ def create_table_ir2c(users, groups, flags) -> pd.DataFrame:
         ("Indeterminate mitigation status: activations, n", str(n_indet)),
         ("Users whose guardrail group depends on indeterminate activations, n",
             str(n_depends)),
+        ("Mitigation checked at a local time taken as UTC (no recorded time zone offset): activations, n",
+            str(len(assumed))),
+        ("Users with such an activation, left out of Table IR-2d, n",
+            str(int(assumed["_userId"].nunique()))),
         ("Activations excluded by the version/date rule, n", str(n_version_excluded)),
         ("Activations excluded because they precede the user's first eligible AB day, n",
             str(n_pre_first_ab)),
@@ -500,6 +538,11 @@ def run_analysis(spark, output_dir=None):
     table_ir2c.to_csv(f"{output_dir}/table_ir2c_data_checks.csv", index=False)
     print(table_ir2c.to_string(index=False))
 
+    print("\n4b. Table IR-2d — outcomes by group, users with no assumed time zone...")
+    table_ir2d = create_table_ir2d(users, flags)
+    table_ir2d.to_csv(f"{output_dir}/table_ir2d_outcomes_by_group_time_zone_known.csv", index=False)
+    print(table_ir2d.to_string(index=False))
+
     print("\n5. Figures...")
     for fig, name in [
         (create_figure_ir2a(users), "figure_ir2a_stacked_ranges.png"),
@@ -518,6 +561,7 @@ def run_analysis(spark, output_dir=None):
         "table_ir2a": table_ir2a,
         "table_ir2b": table_ir2b,
         "table_ir2c": table_ir2c,
+        "table_ir2d": table_ir2d,
         "users": users,
         "flags": flags,
     }

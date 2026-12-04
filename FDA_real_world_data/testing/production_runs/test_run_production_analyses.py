@@ -45,23 +45,41 @@ def make_loader(calls):
     return load
 
 
+def test_a_durability_build_that_is_not_staged_is_left_out_and_recorded():
+    calls = []
+    with tempfile.TemporaryDirectory() as scratch:
+        manifest = driver.run(StubSpark(), load=make_loader(calls), manifest_path=os.path.join(scratch, "outputs", "m.json"),
+                              analyses=[driver.DURABILITY_ANALYSIS[0], driver.STABLE_ANALYSIS[0]],
+                              is_staged=lambda spark, suffix: suffix != "_allversions")
+    durability = [k["suffix"] for f, k in calls if f == driver.DURABILITY_ANALYSIS[1]]
+    assert durability == ["", "_cov070", "_cov090"], durability
+    assert calls[-1][0] == driver.STABLE_ANALYSIS[1], "the analyses after the durability builds still run"
+    assert manifest["durability_builds_not_staged"] == ["_allversions"], manifest["durability_builds_not_staged"]
+    print("PASS: test_a_durability_build_that_is_not_staged_is_left_out_and_recorded")
+
+
 def test_default_run_order_and_manifest():
     calls = []
     with tempfile.TemporaryDirectory() as scratch:
         manifest_path = os.path.join(scratch, "outputs", "run_manifest.json")
-        manifest = driver.run(StubSpark(), load=make_loader(calls), manifest_path=manifest_path)
+        manifest = driver.run(StubSpark(), is_staged=lambda spark, suffix: True, load=make_loader(calls), manifest_path=manifest_path)
         files = [f for f, _ in calls]
         transition = [f for _, f in driver.TRANSITION_ANALYSES]
         interactive = [f for _, f in driver.INTERACTIVE_REVIEW_ANALYSES]
         nma = [f for _, f in driver.NMA_ANALYSES]
-        assert files == (transition + [driver.DURABILITY_ANALYSIS[1]] * 3 + [driver.STABLE_ANALYSIS[1]]
+        sensitivity = [f for _, f, _ in driver.TRANSITION_SENSITIVITY_ANALYSES]
+        assert files == (transition + sensitivity + [driver.DURABILITY_ANALYSIS[1]] * 4 + [driver.STABLE_ANALYSIS[1]]
                          + interactive + nma), files
+        # the comparison of the dosing strategies a second time, with every day of the window at the day floor
+        assert calls[len(transition)] == (transition[1], {"suffix": "", "coverage_rule": "daily"}), calls[len(transition)]
+        assert manifest["runs"][len(transition)]["analysis"] == "11-7" and manifest["runs"][len(transition)]["build"] == ""
         assert files[0].startswith("analysis_6-3a"), "the flow tables come first"
         assert all(k == {"suffix": ""} for f, k in calls[:len(transition)]), "the primary build only by default"
         durability = [k for f, k in calls if f == driver.DURABILITY_ANALYSIS[1]]
-        assert durability == [{"suffix": s, "table_suffix": s} for s in ("", "_cov070", "_cov090")], durability
-        assert calls[len(transition) + 3] == (driver.STABLE_ANALYSIS[1], {}), "8-6 takes no build"
-        interactive_calls = calls[len(transition) + 4:len(transition) + 4 + len(interactive)]
+        assert durability == [{"suffix": s, "table_suffix": s} for s in ("", "_cov070", "_cov090", "_allversions")], durability
+        before_stable = len(transition) + len(sensitivity) + 4
+        assert calls[before_stable] == (driver.STABLE_ANALYSIS[1], {}), "8-6 takes no build"
+        interactive_calls = calls[before_stable + 1:before_stable + 1 + len(interactive)]
         assert all(k == {} for f, k in interactive_calls), "the interactive-review analyses take no build"
         assert [f[:15] for f in interactive] == ["analysis_ir-2_g", "analysis_ir-3_p", "analysis_ir-6_e", "analysis_ir-6b_"]
         assert all(f.startswith("analysis_nma_") and k == {"entry": "main"} for f, k in calls[-len(nma):]), (
@@ -78,8 +96,13 @@ def test_default_run_order_and_manifest():
 def test_build_and_analysis_selection():
     calls = []
     with tempfile.TemporaryDirectory() as scratch:
-        driver.run(StubSpark(), boxes=["", "_box070"], coverages=[""], analyses=["6-3a", "8-1", "8-7"],
+        driver.run(StubSpark(), is_staged=lambda spark, suffix: True, boxes=["", "_box070"], coverages=[""], analyses=["6-3a", "8-1", "8-7"],
                    load=make_loader(calls), manifest_path=os.path.join(scratch, "m.json"))
+        # the sensitivity run is chosen by its own name and runs once, whatever the window builds chosen
+        sensitivity_calls = []
+        driver.run(StubSpark(), is_staged=lambda spark, suffix: True, boxes=["", "_box070"], analyses=["11-7"],
+                   load=make_loader(sensitivity_calls), manifest_path=os.path.join(scratch, "s.json"))
+    assert [(f[:13], k) for f, k in sensitivity_calls] == [("analysis_8-1_", {"suffix": "", "coverage_rule": "daily"})], sensitivity_calls
     assert [(f[:13], k) for f, k in calls] == [
         ("analysis_6-3a", {"suffix": ""}), ("analysis_8-1_", {"suffix": ""}),
         ("analysis_6-3a", {"suffix": "_box070"}), ("analysis_8-1_", {"suffix": "_box070"}),
@@ -87,7 +110,7 @@ def test_build_and_analysis_selection():
     ], calls
     for bad in ({"boxes": ["_box075"]}, {"coverages": ["_cov050"]}, {"analyses": ["8-9"]}):
         try:
-            driver.run(StubSpark(), load=make_loader([]), **bad)
+            driver.run(StubSpark(), is_staged=lambda spark, suffix: True, load=make_loader([]), **bad)
         except ValueError as error:
             assert "unknown" in str(error), error
         else:
@@ -105,6 +128,7 @@ def test_cli_spelling():
 
 if __name__ == "__main__":
     test_default_run_order_and_manifest()
+    test_a_durability_build_that_is_not_staged_is_left_out_and_recorded()
     test_build_and_analysis_selection()
     test_cli_spelling()
     print("test_run_production_analyses: all checks passed")

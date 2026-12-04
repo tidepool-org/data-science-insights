@@ -33,7 +33,7 @@ def _window(user, rank, group, version=True, age=True, ep1=True, ep2=True, cov1=
         "passes_loop_version_gate": version, "passes_age_gate": age,
         "has_endpoints_seg1": ep1, "has_endpoints_seg2": ep2,
         "passes_cgm_coverage_seg1": cov1, "passes_cgm_coverage_seg2": cov2,
-        "no_guardrail_violation": clean, "has_carb_data_seg1": carb1, "has_carb_data_seg2": carb2,
+        "no_guardrail_violation_in_effect": clean, "has_carb_data_seg1": carb1, "has_carb_data_seg2": carb2,
         "passes_window_criteria": passes, "is_best_window": best,
         "in_transition_cohort": passes and best,
     }
@@ -127,20 +127,20 @@ def test_monotone_check_refuses_a_rise():
 
 def test_other_populations_run_on_their_columns():
     activations = pd.DataFrame([
-        {"_userId": "a", "diagnosis_group": "type1", "window_in_preset_cohort": True,
+        {"_userId": "a", "diagnosis_group": "type1", "window_in_transition_cohort": True,
          "is_in_period_seg1": True, "is_in_period_seg2": False, "is_in_period_seg3": False,
-         "is_starting_glucose_in_range": True, "is_valid_name_only_seg2": True, "is_valid_name_only_seg3": False},
-        {"_userId": "a", "diagnosis_group": "type1", "window_in_preset_cohort": True,
+         "is_starting_glucose_in_range": True, "passes_outcome_window_coverage": True, "is_valid_name_only_seg2": True, "is_valid_name_only_seg3": False},
+        {"_userId": "a", "diagnosis_group": "type1", "window_in_transition_cohort": True,
          "is_in_period_seg1": False, "is_in_period_seg2": False, "is_in_period_seg3": True,
-         "is_starting_glucose_in_range": True, "is_valid_name_only_seg2": True, "is_valid_name_only_seg3": False},
-        {"_userId": "b", "diagnosis_group": "lada", "window_in_preset_cohort": False,
+         "is_starting_glucose_in_range": True, "passes_outcome_window_coverage": True, "is_valid_name_only_seg2": True, "is_valid_name_only_seg3": False},
+        {"_userId": "b", "diagnosis_group": "lada", "window_in_transition_cohort": False,
          "is_in_period_seg1": True, "is_in_period_seg2": False, "is_in_period_seg3": False,
-         "is_starting_glucose_in_range": True, "is_valid_name_only_seg2": True, "is_valid_name_only_seg3": True},
+         "is_starting_glucose_in_range": True, "passes_outcome_window_coverage": True, "is_valid_name_only_seg2": True, "is_valid_name_only_seg3": True},
     ])
     long = flow.count_flow(activations, flow.activation_stages("seg2"), unit="activations")
     wide = flow.widen_flow(long, value="n_activations").set_index("stage")
-    assert wide.loc["Preset activations in rank-1 windows", "all"] == 3
-    assert wide.loc["Window in the preset cohort", "all"] == 2
+    assert wide.loc["Preset activations in the analyzed windows", "all"] == 3
+    assert wide.loc["Window in the transition cohort", "all"] == 2
     assert wide.loc["Activation in the compared periods", "all"] == 1
     assert wide.loc["Preset valid by name in both periods", "all"] == 1
     long3 = flow.count_flow(activations, flow.activation_stages("seg3"), unit="activations")
@@ -148,17 +148,17 @@ def test_other_populations_run_on_their_columns():
 
     stable = pd.DataFrame([
         {"_userId": "a", "diagnosis_group": "type1", "passes_loop_version_gate": True, "has_endpoints": True,
-         "passes_cgm_coverage": True, "passes_age_gate": True, "no_guardrail_violation": False, "is_jaeb_linked": True},
+         "passes_cgm_coverage": True, "passes_age_gate": True, "no_guardrail_violation_in_effect": False, "is_jaeb_linked": True},
         {"_userId": "b", "diagnosis_group": "type1", "passes_loop_version_gate": True, "has_endpoints": True,
-         "passes_cgm_coverage": False, "passes_age_gate": True, "no_guardrail_violation": True, "is_jaeb_linked": True},
+         "passes_cgm_coverage": False, "passes_age_gate": True, "no_guardrail_violation_in_effect": True, "is_jaeb_linked": True},
         {"_userId": "c", "diagnosis_group": "type1", "passes_loop_version_gate": False, "has_endpoints": True,
-         "passes_cgm_coverage": True, "passes_age_gate": True, "no_guardrail_violation": True, "is_jaeb_linked": True},
+         "passes_cgm_coverage": True, "passes_age_gate": True, "no_guardrail_violation_in_effect": True, "is_jaeb_linked": True},
     ])
     wide = flow.widen_flow(flow.count_flow(stable, flow.stable_stages(), unit="segments")).set_index("stage")
     assert wide.loc["Loop version gate", "all"] == 2, "the segment on a version at or above the limit leaves first"
-    assert wide.loc["JAEB study linkage", "all"] == 1
-    wide_g = flow.widen_flow(flow.count_flow(stable, flow.stable_stages(with_guardrail=True), unit="segments")).set_index("stage")
-    assert wide_g.loc["JAEB study linkage", "all"] == 0, "the guardrail check would remove user a"
+    assert wide.loc["Age gate", "all"] == 1
+    assert wide.loc["Pump settings within guardrails", "all"] == 0, "the guardrail criterion removes user a"
+    assert wide.loc["JAEB study linkage", "all"] == 0
 
     durability = pd.DataFrame([
         {"_userId": "a", "diagnosis_group": "type1", "has_version_eligible_days": True, "is_adopted": True,

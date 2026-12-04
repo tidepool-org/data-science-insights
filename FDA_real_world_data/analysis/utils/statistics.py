@@ -232,7 +232,7 @@ def compute_posthoc(
 
 def paired_non_inferiority(reference: pd.Series, comparator: pd.Series,
                            margin: float = 5.0, alpha: float = 0.05) -> Dict:
-    """One-sided paired t-test of non-inferiority on a percentage-point scale.
+    """Non-inferiority of a paired mean difference on a percentage-point scale.
 
     The paired difference is comparator - reference (e.g. TIR on autobolus days
     minus TIR on temp-basal days for the same user).
@@ -240,10 +240,17 @@ def paired_non_inferiority(reference: pd.Series, comparator: pd.Series,
         H0: mean(difference) <= -margin   (the comparator is inferior)
         H1: mean(difference) >  -margin   (the comparator is non-inferior)
 
+    The one criterion (MC, 2026-12-04, NMA decision D42): the comparator is
+    non-inferior when the lower bound of the two-sided (1 - alpha) confidence
+    interval of the mean difference lies above -margin. That is the one-sided
+    paired t-test at alpha / 2, whose p-value is returned. Until then the
+    function concluded on the one-sided test at alpha, a looser criterion than
+    the one the reports state.
+
     Pairs with a missing value on either side are dropped. Returns the sample
     size, mean and SD of the difference, the test statistic, the one-sided
-    p-value, the lower bound of the one-sided (1 - alpha) confidence interval
-    for the mean difference, and the conclusion at alpha. Used by RPT-1001
+    p-value, the two-sided (1 - alpha) confidence interval of the mean
+    difference, and the conclusion. Used by RPT-1001
     §8.1 (all users) and by PLN-RFAI-0001 Analysis 2 (within each insulin
     group), so both run one implementation.
     """
@@ -252,16 +259,18 @@ def paired_non_inferiority(reference: pd.Series, comparator: pd.Series,
     n = int(len(diff))
     if n < 2:
         return {"n": n, "mean_diff": np.nan, "sd_diff": np.nan, "margin": margin,
-                "t_stat": np.nan, "p_value": np.nan, "ci_low_one_sided": np.nan, "non_inferior": False}
+                "t_stat": np.nan, "p_value": np.nan, "ci_low": np.nan, "ci_high": np.nan,
+                "non_inferior": False}
     mean_diff = float(diff.mean())
     sd_diff = float(diff.std(ddof=1))
     se = sd_diff / np.sqrt(n)
     t_stat = (mean_diff + margin) / se
     p_value = float(1 - stats.t.cdf(t_stat, df=n - 1))
-    ci_low = mean_diff - stats.t.ppf(1 - alpha, df=n - 1) * se
+    half_width = stats.t.ppf(1 - alpha / 2, df=n - 1) * se
+    ci_low, ci_high = mean_diff - half_width, mean_diff + half_width
     return {"n": n, "mean_diff": mean_diff, "sd_diff": sd_diff, "margin": margin,
-            "t_stat": float(t_stat), "p_value": p_value, "ci_low_one_sided": float(ci_low),
-            "non_inferior": bool(p_value < alpha)}
+            "t_stat": float(t_stat), "p_value": p_value, "ci_low": float(ci_low), "ci_high": float(ci_high),
+            "non_inferior": bool(ci_low > -margin)}
 
 
 def welch_difference_ci(a: pd.Series, b: pd.Series, alpha: float = 0.05) -> Dict:

@@ -24,7 +24,9 @@ sys.path.insert(0, os.path.join(_here, "..", "..", "data_staging"))
 sys.path.insert(0, os.path.join(_here, ".."))
 from cohort_constants import MAX_LOOP_VERSION_INT, MIN_CBG_COUNT  # type: ignore # noqa: E402
 from export_stable_cohort import run  # type: ignore # noqa: E402
-from staging_test_helpers import TEST_SCHEMA, read_test_output, setup_test_table, teardown_test_tables  # noqa: E402
+from staging_test_helpers import (  # noqa: E402
+    TEST_SCHEMA, read_test_output, setup_settings_in_effect_table, setup_test_table, teardown_test_tables,
+)
 
 spark = SparkSession.builder.getOrCreate()
 
@@ -35,7 +37,9 @@ DIAGNOSIS_TABLE = f"{TEST_SCHEMA}._test_sc_diagnosis"
 JAEB_TABLE = f"{TEST_SCHEMA}._test_sc_jaeb"
 BDDP_TABLE = f"{TEST_SCHEMA}._test_sc_bddp"
 OUTPUT_TABLE = f"{TEST_SCHEMA}._test_sc_output"
-ALL_TABLES = [SEGMENTS_TABLE, ENDPOINTS_TABLE, GUARDRAILS_TABLE, DIAGNOSIS_TABLE, JAEB_TABLE, BDDP_TABLE, OUTPUT_TABLE]
+SETTINGS_TABLE = f"{TEST_SCHEMA}._test_sc_settings"
+ALL_TABLES = [SEGMENTS_TABLE, ENDPOINTS_TABLE, GUARDRAILS_TABLE, DIAGNOSIS_TABLE, JAEB_TABLE, BDDP_TABLE, OUTPUT_TABLE,
+              SETTINGS_TABLE]
 
 START, END = date(2024, 7, 1), date(2024, 7, 14)
 # A version below the limit for every case that is not about the version gate.
@@ -49,9 +53,10 @@ SEGMENT_VERSION = {"version_at_limit": MAX_LOOP_VERSION_INT, "no_version_early":
 SEGMENT_DATES = {"no_version_early": (EARLY_START, EARLY_END), "no_version_late": (LATE_START, LATE_END)}
 
 SEGMENT_SCHEMA = ("_userId STRING, segment_start DATE, segment_end DATE, first_ab_day DATE, days_since_first_ab INT, "
-                  "gender STRING, age_years DOUBLE, years_lwd DOUBLE, max_loop_version_int INT")
+                  "gender STRING, age_years DOUBLE, years_lwd DOUBLE, max_loop_version_int INT, "
+                  "period_number INT, candidate_periods INT")
 segment_rows = [(u, *SEGMENT_DATES.get(u, (START, END)), date(2024, 6, 1), 30, "M", 5.0 if u == "young" else 40.0, 10.0,
-                 SEGMENT_VERSION.get(u, VERSION_BELOW_LIMIT)) for u in USERS]
+                 SEGMENT_VERSION.get(u, VERSION_BELOW_LIMIT), 1, 3) for u in USERS]
 endpoint_rows = [(u, "stable_autobolus", MIN_CBG_COUNT - 1 if u == "thin_cgm" else MIN_CBG_COUNT)
                  for u in USERS if u != "no_endpoints"]
 guardrail_rows = [{"_userId": "guardrail", "segment_start": str(START), "violation_count": "1"}]
@@ -72,10 +77,19 @@ try:
     setup_test_table(spark, DIAGNOSIS_TABLE, diagnosis_rows)
     setup_test_table(spark, JAEB_TABLE, jaeb_rows)
     setup_test_table(spark, BDDP_TABLE, bddp_rows)
+    # The settings in effect. "guardrail" has a violating record written a month before the period
+    # and never replaced, so it is in effect throughout; "clean" has a record within the guardrails;
+    # "type2" had a violating record that was replaced before the period began; the rest have none.
+    setup_settings_in_effect_table(spark, SETTINGS_TABLE, [
+        ("guardrail", date(2024, 6, 1), date(9999, 12, 31), 1),
+        ("clean", date(2024, 6, 1), date(9999, 12, 31), 0),
+        ("type2", date(2024, 5, 1), date(2024, 6, 15), 2),
+        ("type2", date(2024, 6, 15), date(9999, 12, 31), 0),
+    ])
 
     run(spark, output_table=OUTPUT_TABLE, segments_table=SEGMENTS_TABLE, endpoints_table=ENDPOINTS_TABLE,
         guardrails_table=GUARDRAILS_TABLE, diagnosis_table=DIAGNOSIS_TABLE, jaeb_table=JAEB_TABLE,
-        bddp_table=BDDP_TABLE)
+        bddp_table=BDDP_TABLE, settings_table=SETTINGS_TABLE)
     result = read_test_output(spark, OUTPUT_TABLE)
     assert len(result) == len(USERS), "one row per stable segment"
     by_user = result.set_index("_userId")
@@ -88,7 +102,14 @@ try:
     assert not by_user.loc["young"]["passes_age_gate"] and not by_user.loc["young"]["in_stable_cohort"]
     guardrail = by_user.loc["guardrail"]
     assert not guardrail["no_guardrail_violation"] and guardrail["guardrail_violations"] == 1
-    assert guardrail["in_stable_cohort"], "the guardrail check is carried, not applied (analysis 8-6)"
+    assert not guardrail["no_guardrail_violation_in_effect"] and guardrail["guardrail_violations_in_effect"] == 1, \
+        "a violating record written before the period and still in effect counts"
+    assert not guardrail["in_stable_cohort"] and not guardrail["in_jaeb_cohort"], \
+        "the guardrail criterion is applied to the stable cohort (2026-12-03)"
+    assert clean["settings_records_in_effect"] == 1 and clean["no_guardrail_violation_in_effect"]
+    assert by_user.loc["type2"]["no_guardrail_violation_in_effect"], "a violating record replaced before the period does not count"
+    assert by_user.loc["thin_cgm"]["settings_records_in_effect"] == 0 and by_user.loc["thin_cgm"]["no_guardrail_violation_in_effect"], \
+        "a period with no settings record in effect passes"
     no_jaeb = by_user.loc["no_jaeb"]
     assert no_jaeb["in_stable_cohort"] and not no_jaeb["is_jaeb_linked"] and not no_jaeb["in_jaeb_cohort"]
     assert by_user.loc["not_in_lookup"]["diagnosis_group"] == "unknown"

@@ -21,6 +21,10 @@ Outputs:
 - Table 8.4a: Preset Activation Duration by Delivery Strategy
 - Figure 8.4a: Paired Comparison of Preset Duration (raincloud + diff histogram)
 - Figure 8.4b: Distribution of Preset Usage (side-by-side violin plots)
+- By diagnosis group (MC, 2026-12-03): Table 8.4a once per diagnosis series
+  over every diagnosis group (`table_8_4a_parametric_by_diagnosis_group.csv`,
+  `table_8_4a_nonparametric_by_diagnosis_group.csv`); a series below
+  MIN_USERS_PER_SERIES users carries its counts and no statistic
 =============================================================================
 """
 
@@ -40,30 +44,37 @@ S_PER_HOUR = 3_600   # override duration is stored in seconds
 
 from utils.constants import FONT, COLORS_PRIMARY, COLORS_SECONDARY, COLORS_ACCENT
 from utils.statistics import test_normality, compute_paired_statistics, format_p
-from utils.data_loading import load_activation_cohort, load_transition_cohort
+from utils.data_loading import PRIMARY_DIAGNOSIS_GROUPS, load_activation_cohort, load_transition_cohort
+from utils.diagnosis_series import attach_diagnosis_group, tables_by_diagnosis_series
 
 
 # =============================================================================
 # Data Loading
 # =============================================================================
 
-def load_data(spark, suffix: str = "") -> pd.DataFrame:
+def load_data(spark, suffix: str = "", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS) -> pd.DataFrame:
     """
     Load all transition users and aggregate their preset activation totals
     per 14-day segment. Users with no activations in a segment receive 0
     for duration and frequency so they are included in paired comparisons.
+    Returns one row per user with the user's diagnosis group as a column.
 
-    suffix='_box080' reads the parallel 0.80-box cohort tables.
+    suffix='_box080' reads the parallel 0.80-box cohort tables. The default
+    diagnosis groups are the primary cohort; None keeps every group for the
+    by-group outputs.
     """
-    # The denominator: every user with a rank-1 window in the preset cohort
-    # (transition_cohort.in_preset_cohort: the version gate, the age gate,
-    # the guardrail check).
-    users_df = load_transition_cohort(spark, suffix=suffix, predicate="in_preset_cohort")[["_userId"]].drop_duplicates()
+    # The denominator: every user of the transition cohort
+    # (transition_cohort.in_transition_cohort: the user's best-ranked window
+    # that passes every criterion, the window analysis 8-1 compares).
+    cohort = load_transition_cohort(spark, suffix=suffix, predicate="in_transition_cohort",
+                                    diagnosis_groups=diagnosis_groups)
+    users_df = cohort[["_userId"]].drop_duplicates()
 
     # Every activation of those windows in the temp-basal or the first
     # autobolus period; no validity filter, since total preset activity is
     # the quantity (transition_activation_cohort.in_duration_cohort).
-    overrides_df = load_activation_cohort(spark, suffix=suffix, predicate="in_duration_cohort")[
+    overrides_df = load_activation_cohort(spark, suffix=suffix, predicate="in_duration_cohort",
+                                          diagnosis_groups=diagnosis_groups)[
         ["_userId", "dosing_mode", "duration"]
     ]
 
@@ -111,7 +122,8 @@ def load_data(spark, suffix: str = "") -> pd.DataFrame:
     print(f"  Transition users: {n}")
     print(f"  Any preset use — Temp Basal: {(wide['n_activations_seg1'] > 0).sum()}")
     print(f"  Any preset use — Autobolus:  {(wide['n_activations_seg2'] > 0).sum()}")
-    return wide
+    # Each user's diagnosis group beside the totals, for the by-group table.
+    return attach_diagnosis_group(wide, cohort)
 
 
 # =============================================================================
@@ -175,6 +187,28 @@ def create_table_8_4a(df: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
         })
 
     return pd.DataFrame(parametric_rows), pd.DataFrame(nonparametric_rows)
+
+
+# =============================================================================
+# By diagnosis group (MC, 2026-12-03)
+# =============================================================================
+
+def create_table_8_4a_by_diagnosis(df_all_groups: pd.DataFrame, series=None) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Table 8.4a (parametric and nonparametric) once per diagnosis series.
+
+    Reads the per-user rows of every diagnosis group (load_data with
+    diagnosis_groups=None; users with no preset use are rows of zeros) and
+    builds Table 8.4a on the users of each series. A series with fewer than
+    MIN_USERS_PER_SERIES users gets one row per outcome with its N of paired
+    users and no statistic.
+    """
+    def count_rows(frame):
+        rows = [{"Outcome": label,
+                 "N": int((frame[f"{column}_seg1"].notna() & frame[f"{column}_seg2"].notna()).sum())}
+                for label, column, _, _ in OUTCOMES]
+        return rows, rows
+
+    return tables_by_diagnosis_series(df_all_groups, create_table_8_4a, count_rows, series, user_column="_userId")
 
 
 # =============================================================================
@@ -312,6 +346,13 @@ def run_analysis(spark, output_dir=None, suffix: str = ""):
     print("\n4. Creating Figure 8.4b...")
     create_figure_8_4b(df, f"{output_dir}/figure_8_4b_distribution.png")
 
+    print("\n5. By diagnosis group (every group loaded; Table 8.4a per series)...")
+    df_all_groups = load_data(spark, suffix=suffix, diagnosis_groups=None)
+    by_group_parametric, by_group_nonparametric = create_table_8_4a_by_diagnosis(df_all_groups)
+    by_group_parametric.to_csv(f"{output_dir}/table_8_4a_parametric_by_diagnosis_group.csv", index=False)
+    by_group_nonparametric.to_csv(f"{output_dir}/table_8_4a_nonparametric_by_diagnosis_group.csv", index=False)
+    print("\n" + by_group_parametric.to_string(index=False))
+
     print("\n" + "=" * 60)
     print("Analysis 8.4 Complete!")
     print("=" * 60)
@@ -320,6 +361,8 @@ def run_analysis(spark, output_dir=None, suffix: str = ""):
         "table_parametric":    table_parametric,
         "table_nonparametric": table_nonparametric,
         "df": df,
+        "df_all_groups": df_all_groups,
+        "by_diagnosis_group": (by_group_parametric, by_group_nonparametric),
     }
 
 

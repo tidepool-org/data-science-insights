@@ -41,26 +41,15 @@ from utils.constants import (
 )
 from utils.figures import connect_band_boundaries, stacked_bar_with_callouts
 from utils.statistics import test_normality, compute_paired_statistics, hodges_lehmann_ci, format_p, paired_non_inferiority
-from utils.data_loading import DIAGNOSIS_GROUPS, LADA_DIAGNOSIS_GROUPS, PRIMARY_DIAGNOSIS_GROUPS, load_transition_endpoints
-
-# Diagnosis series overlaid in the by-group outputs: every group (MC,
-# 2026-10-29 and 2026-11-05: track every diagnosis type, never filter to type
-# 1 unseen; type 1 and LADA were drawn first on 2026-11-03). The series are
-# disjoint and cover every group: a JAEB member whose profile label reads LADA
-# is in the LADA series only, although the primary cohort keeps it.
-DIAGNOSIS_SERIES = [
-    ("Type 1", ("type1",)),
-    ("LADA", LADA_DIAGNOSIS_GROUPS),
-    ("Type 2", ("type2",)),
-    ("Other", ("other",)),
-    ("Unknown", ("unknown",)),
-]
-# The second series set every by-group output is also written for: type 1
-# beside LADA alone (MC, 2026-11-05: "In 8.1 also do just t1 vs lada").
-TYPE1_LADA_SERIES = DIAGNOSIS_SERIES[:2]
-# A series needs this many users to be drawn and tabulated as a result; below
-# it, the series is a count only and open markers (STYLE.md §4; MC, 2026-11-03).
-MIN_USERS_PER_SERIES = 5
+from utils.data_loading import (
+    DAILY_COVERAGE, DIAGNOSIS_GROUPS, PERIOD_COVERAGE, PRIMARY_DIAGNOSIS_GROUPS, load_transition_endpoints,
+)
+# The diagnosis series overlaid in the by-group outputs, the second series set
+# (type 1 beside LADA alone), and the users a series needs to be drawn and
+# tabulated as a result. Shared with the preset analyses since 2026-12-03.
+from utils.diagnosis_series import (
+    DIAGNOSIS_SERIES, MIN_USERS_PER_SERIES, TYPE1_LADA_SERIES, series_frames, tables_by_diagnosis_series,
+)
 
 
 # =============================================================================
@@ -83,14 +72,18 @@ ENDPOINTS = [
 # Data Loading
 # =============================================================================
 
-def load_data(spark, suffix: str = "", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS) -> pd.DataFrame:
+def load_data(spark, suffix: str = "", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
+              coverage_rule: str = PERIOD_COVERAGE) -> pd.DataFrame:
     """Load glycemic endpoints, apply standard filters, pivot to wide.
 
     suffix='_box070' reads the parallel 10-of-14 cohort tables. The default
     diagnosis groups are the primary cohort; None keeps every group for the
-    by-group outputs.
+    by-group outputs. coverage_rule=DAILY_COVERAGE reads the cohort whose
+    every day of the window holds the day floor of readings, in place of the
+    cohort of the period rule (data_staging/export_transition_cohort.py).
     """
-    return load_transition_endpoints(spark, suffix=suffix, diagnosis_groups=diagnosis_groups)
+    return load_transition_endpoints(spark, suffix=suffix, diagnosis_groups=diagnosis_groups,
+                                     coverage_rule=coverage_rule)
 
 
 
@@ -420,14 +413,16 @@ def create_figure_8_1c_horizontal(df: pd.DataFrame, output_path: str, cohort_not
 
 def compute_non_inferiority(df: pd.DataFrame, margin: float = 5.0) -> Dict:
     """
-    One-sided paired t-test for non-inferiority of autobolus TIR vs temp basal TIR.
+    Non-inferiority of autobolus TIR vs temp basal TIR: the lower bound of the
+    two-sided 95% confidence interval of the mean paired difference against the
+    negative of the margin.
 
     H₀: mean(TIR_autobolus - TIR_temp_basal) ≤ -margin  (autobolus is inferior)
     H₁: mean(TIR_autobolus - TIR_temp_basal) > -margin   (autobolus is non-inferior)
 
     The test itself lives in utils.statistics.paired_non_inferiority (shared with
     PLN-RFAI-0001 Analysis 2, which runs it within each insulin group); this
-    step applies it to the cohort frame and prints the result at α = 0.05.
+    step applies it to the cohort frame and prints the result.
     """
     result = paired_non_inferiority(df["tir_seg1"], df["tir_seg2"], margin=margin)
     n, mean_diff, sd_diff, t_stat, p_value = (result[k] for k in ("n", "mean_diff", "sd_diff", "t_stat", "p_value"))
@@ -438,8 +433,10 @@ def compute_non_inferiority(df: pd.DataFrame, margin: float = 5.0) -> Dict:
     print(f"  Mean Δ:     {mean_diff:+.2f}%")
     print(f"  SD Δ:       {sd_diff:.2f}%")
     print(f"  t-stat:     {t_stat:.3f}")
-    print(f"  p-value:    {p_value:.4f}")
-    print(f"  Conclusion: {'Non-inferior' if result['non_inferior'] else 'Cannot conclude non-inferiority'} (α=0.05)")
+    print(f"  p-value:    {p_value:.4f} (one-sided)")
+    print(f"  95% CI:     {result['ci_low']:+.2f}% to {result['ci_high']:+.2f}% (two-sided)")
+    print(f"  Conclusion: {'Non-inferior' if result['non_inferior'] else 'Cannot conclude non-inferiority'} "
+          f"(lower bound of the two-sided 95% CI against -{margin:.1f}%)")
 
     return result
 
@@ -447,20 +444,6 @@ def compute_non_inferiority(df: pd.DataFrame, margin: float = 5.0) -> Dict:
 # =============================================================================
 # By diagnosis group (the appendix)
 # =============================================================================
-
-def series_frames(df_all: pd.DataFrame, series=None):
-    """The cohort frame of each diagnosis series: (label, groups, frame, drawn).
-
-    `series` is the list of (label, groups) to cut, DIAGNOSIS_SERIES by
-    default; `drawn` is whether the series has at least MIN_USERS_PER_SERIES
-    users.
-    """
-    out = []
-    for label, groups in (series or DIAGNOSIS_SERIES):
-        frame = df_all[df_all["diagnosis_group"].isin(groups)].copy()
-        out.append((label, groups, frame, len(frame) >= MIN_USERS_PER_SERIES))
-    return out
-
 
 def create_table_8_1_diagnosis_groups(df_all: pd.DataFrame) -> pd.DataFrame:
     """Users of the cohort in each diagnosis group, every group listed."""
@@ -477,19 +460,13 @@ def create_table_8_1a_by_diagnosis(df_all: pd.DataFrame, series=None):
     and no statistic, so the count is on the record and nothing is read as a
     result.
     """
-    parametric, nonparametric = [], []
-    for label, groups, frame, drawn in series_frames(df_all, series):
-        head = {"Series": label, "Groups": " + ".join(groups), "Drawn": int(drawn)}
-        if drawn:
-            p, n = create_table_8_1a(frame)
-            parametric.extend({**head, **row} for row in p.to_dict("records"))
-            nonparametric.extend({**head, **row} for row in n.to_dict("records"))
-        else:
-            for name, c1, c2, _ in ENDPOINTS:
-                valid = frame[c1].notna() & frame[c2].notna()
-                parametric.append({**head, "Endpoint": name, "N": int(valid.sum())})
-                nonparametric.append({**head, "Endpoint": name, "N": int(valid.sum())})
-    return pd.DataFrame(parametric), pd.DataFrame(nonparametric)
+    def count_rows(frame):
+        rows = [{"Endpoint": name, "N": int((frame[c1].notna() & frame[c2].notna()).sum())}
+                for name, c1, c2, _ in ENDPOINTS]
+        return rows, rows
+
+    # the cohort frame is one row per user, so the rows of a series are its users
+    return tables_by_diagnosis_series(df_all, create_table_8_1a, count_rows, series)
 
 
 def create_figure_8_1a_by_diagnosis(df_all: pd.DataFrame, output_path: str, cohort_note: str = "", series=None):
@@ -728,22 +705,34 @@ def write_outputs(df: pd.DataFrame, df_all: pd.DataFrame, output_dir: str, cohor
             "non_inferiority": ni_result, "df": df, "df_all": df_all, "by_diagnosis_group": by_group}
 
 
-def run_analysis(spark, output_dir=None, suffix: str = ""):
+# The output folder of a run under the per-day coverage rule: beside the
+# period rule's folder, so the two runs can be compared file for file
+# (production_runs/compare_output_runs.py) and neither overwrites the other.
+DAILY_COVERAGE_FOLDER_SUFFIX = "_daily_coverage"
+
+
+def run_analysis(spark, output_dir=None, suffix: str = "", coverage_rule: str = PERIOD_COVERAGE):
     # suffix='_box080' runs on the parallel 0.80-box cohort and writes to a
     # parallel output dir so the production outputs aren't clobbered.
     if output_dir is None:
-        output_dir = OUTPUT_DIR + suffix
+        output_dir = OUTPUT_DIR + suffix + (DAILY_COVERAGE_FOLDER_SUFFIX if coverage_rule == DAILY_COVERAGE else "")
 
     print("=" * 60)
     print("Analysis 8.1: Performance and Safety of 40% PAF")
     print("=" * 60)
 
     print("\n1. Loading data (the primary groups, then every group for the appendix)...")
-    df = load_data(spark, suffix=suffix)
-    df_all = load_data(spark, suffix=suffix, diagnosis_groups=None)
-    # a suffixed build (a window-rule or classifier variant) names itself on
-    # every figure; the production build's titles carry nothing
-    cohort_note = f"Variant build {suffix}, not the production cohort" if suffix else ""
+    df = load_data(spark, suffix=suffix, coverage_rule=coverage_rule)
+    df_all = load_data(spark, suffix=suffix, diagnosis_groups=None, coverage_rule=coverage_rule)
+    # a suffixed build (a window-rule or classifier variant) and a run under
+    # the per-day coverage rule name themselves on every figure; the
+    # production build's titles carry nothing
+    notes = []
+    if suffix:
+        notes.append(f"Variant build {suffix}, not the production cohort")
+    if coverage_rule == DAILY_COVERAGE:
+        notes.append("Every day of the window at the day coverage floor, not the production cohort")
+    cohort_note = "; ".join(notes)
     # The analysis owns its output folder (STYLE.md §5).
     shutil.rmtree(output_dir, ignore_errors=True)
     results = write_outputs(df, df_all, output_dir, cohort_note)
@@ -754,8 +743,8 @@ def run_analysis(spark, output_dir=None, suffix: str = ""):
     return results
 
 
-def run_in_databricks(spark, suffix: str = ""):
-    return run_analysis(spark, suffix=suffix)
+def run_in_databricks(spark, suffix: str = "", coverage_rule: str = PERIOD_COVERAGE):
+    return run_analysis(spark, suffix=suffix, coverage_rule=coverage_rule)
 
 if __name__ == "__main__":
     import argparse
@@ -763,5 +752,7 @@ if __name__ == "__main__":
     _parser = argparse.ArgumentParser()
     _parser.add_argument("--suffix", default="",
                          help="source-table suffix, e.g. _box080 for the 0.80-box cohort")
+    _parser.add_argument("--coverage_rule", default=PERIOD_COVERAGE, choices=[PERIOD_COVERAGE, DAILY_COVERAGE],
+                         help="the transition window's coverage rule; 'daily' writes to its own output folder")
     _args, _ = _parser.parse_known_args()
-    run_in_databricks(spark, suffix=_args.suffix)  # type: ignore[name-defined]
+    run_in_databricks(spark, suffix=_args.suffix, coverage_rule=_args.coverage_rule)  # type: ignore[name-defined]

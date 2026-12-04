@@ -71,8 +71,8 @@ commanded never used (~1.7× overcount, D3). §7.5 reference (over `day_eligible
 hypo events (≥3 consecutive <54, exit at ≥3 consecutive >70). Grid layout: Grid 1 = TIR/<70/<54/hypo;
 Grid 2 = >180/>250/mean/CV.
 
-**Eligibility.** `day_eligible` (per-day: the autobolus-day cohort's coverage flag, 201 of 288 plausible readings, D24, + valid day); `user_eligible` = ≥10 eligible
-days/user. §8.3 TDD eligibility = `n_eligible_days_for_tdd ≥ 30`.
+**Eligibility.** `day_eligible` (per-day: the autobolus-day cohort's coverage flag, 201 of 288 plausible readings, D24, + valid day); `user_eligible` = ≥10 days/user that pass
+the Loop version, eligible-day, and age criteria (counted in the analysis-ready step since 2026-12-04, D39). §8.3 TDD eligibility = `n_eligible_days_for_tdd ≥ 30`.
 
 **Cohort criteria (PLN-1001), columns of the analysis-ready table (D23).** `passes_loop_version_gate`:
 version known → `version_int < 3_004_000`; version NULL → `local_day < 2024-07-13` (Loop 3.4.0's

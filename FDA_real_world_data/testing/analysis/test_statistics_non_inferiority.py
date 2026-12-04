@@ -28,8 +28,21 @@ def test_paired_non_inferiority_hand_computed():
     assert abs(r["t_stat"] - expected_t) < 1e-9, (r["t_stat"], expected_t)
     assert abs(r["p_value"] - (1 - stats.t.cdf(expected_t, df=4))) < 1e-12
     assert r["non_inferior"] is True
-    # the one-sided lower bound sits above -margin exactly when the test rejects
-    assert r["ci_low_one_sided"] > -5.0
+    # the criterion: the lower bound of the two-sided 95% interval above -margin
+    half_width = stats.t.ppf(0.975, df=4) * diff.std(ddof=1) / np.sqrt(5)
+    assert abs(r["ci_low"] - (1.0 - half_width)) < 1e-9 and abs(r["ci_high"] - (1.0 + half_width)) < 1e-9
+    assert r["ci_low"] > -5.0
+
+
+def test_the_criterion_is_the_two_sided_interval_not_the_one_sided_test_at_alpha():
+    # A case between the two criteria: the one-sided p-value is below 0.05 and above 0.025,
+    # so the former rule concluded non-inferiority and the two-sided interval does not.
+    reference = pd.Series([0.0, 0.0, 0.0, 0.0, 0.0])
+    comparator = pd.Series([-6.0, -1.0, 2.0, -4.0, 0.5])
+    r = paired_non_inferiority(reference, comparator, margin=5.0)
+    assert 0.025 < r["p_value"] < 0.05, r["p_value"]
+    assert r["ci_low"] < -5.0 and r["non_inferior"] is False
+    assert (r["p_value"] < 0.025) == r["non_inferior"], "the interval and the one-sided test at alpha/2 agree"
 
 
 def test_paired_non_inferiority_inferior_case_and_missing_pairs():
@@ -58,5 +71,6 @@ def test_welch_difference_ci_matches_scipy():
 if __name__ == "__main__":
     test_paired_non_inferiority_hand_computed()
     test_paired_non_inferiority_inferior_case_and_missing_pairs()
+    test_the_criterion_is_the_two_sided_interval_not_the_one_sided_test_at_alpha()
     test_welch_difference_ci_matches_scipy()
     print("test_statistics_non_inferiority: all checks passed")

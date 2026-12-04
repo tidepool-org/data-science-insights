@@ -25,9 +25,9 @@ Written to outputs/cohort_6_3{suffix}/:
   table_flow_preset_activations_seg2.csv, _seg3.csv
       The preset-activation population (8-2, 8-3, 8-4, IR-1) in
       activations and users, by group, for each autobolus period pairing.
-  table_flow_stable_autobolus.csv, table_flow_stable_autobolus_with_guardrail.csv
-      Analysis 8-6's population (production build only), the second with
-      the guardrail check 8-6 does not apply.
+  table_flow_stable_autobolus.csv
+      Analysis 8-6's population (production build only), the pump-settings
+      guardrail criterion included since 2026-12-03.
   table_flow_durability{coverage}.csv
       Analysis 8-7's population for each coverage build whose table exists
       (production build only).
@@ -86,7 +86,7 @@ ISSUED_COHORT_TABLE = "transition_cohort_issued{suffix}"
 
 # The durability coverage builds whose flow is written with the production
 # run (run_all_coverages.py's suffixes).
-COVERAGE_SUFFIXES = ("", "_cov070", "_cov090")
+COVERAGE_SUFFIXES = ("", "_cov070", "_cov090", "_allversions")
 
 # The three stages above the window search, counted in SQL on the day table.
 UPSTREAM_STAGES = (
@@ -253,11 +253,9 @@ def run_analysis(spark, output_dir=None, suffix="", issued_table=None):
     if suffix == "":
         print("\n3. Stable-autobolus flow...")
         stable = spark.table(f"{CATALOG}.{STABLE_COHORT_TABLE}").toPandas()
-        for with_guardrail, name in ((False, "table_flow_stable_autobolus.csv"),
-                                     (True, "table_flow_stable_autobolus_with_guardrail.csv")):
-            long = count_flow(stable, stable_stages(with_guardrail), unit="segments")
-            assert_monotone(long)
-            write_csv(widen_flow(long), output_dir, name)
+        long = count_flow(stable, stable_stages(), unit="segments")
+        assert_monotone(long)
+        write_csv(widen_flow(long), output_dir, "table_flow_stable_autobolus.csv")
 
         print("\n4. Durability flow, one table per coverage build present...")
         for coverage in COVERAGE_SUFFIXES:

@@ -93,6 +93,7 @@ OUTPUT_DIR = "outputs/analysis_ir_6"
 SEGMENT_DAYS = 14
 MIN_PER_READING = 5   # CGM cadence; cbg_count -> hours
 MIN_PER_HOUR = 60
+HOURS_PER_DAY = 24
 MIN_VIOLIN_N = 5      # draw violin/box only at n >= this; points always
 
 # (column key, display label) — meeting 2026-08-20 order: needs marginals
@@ -143,7 +144,7 @@ FIG_TARGET_SAFETY = [
     ("Time 70–180 mg/dL (%)", "tir"),
     ("Time <70 mg/dL (%)", "tbr"),
     ("Time <54 mg/dL (%)", "tbr_very_low"),
-    ("Hypo events per CGM-hour", "hypo_rate_per_hour"),
+    ("Hypo events per hour of the period", "hypo_rate_per_hour"),
 ]
 FIG_HYPER_OVERALL = [
     ("Time >180 mg/dL (%)", "tar"),
@@ -197,8 +198,12 @@ def load_data(spark):
     endpoints["cgm_hours"] = (
         endpoints["cbg_count"] * MIN_PER_READING / MIN_PER_HOUR
     )
-    endpoints["hypo_rate_per_hour"] = (
-        endpoints["hypo_events"] / endpoints["cgm_hours"]
+    # The rate divides by the hours of the period whatever glucose data it
+    # holds (NMA decision D49, 2026-12-04; until then by the hours of glucose
+    # data). A period with no glucose reading has no rate.
+    endpoints["hypo_rate_per_hour"] = np.where(
+        endpoints["cbg_count"] > 0,
+        endpoints["hypo_events"] / (SEGMENT_DAYS * HOURS_PER_DAY), np.nan
     )
     # The standard §8-1 coverage criterion per user-period is the staged
     # passes_cgm_coverage; Table IR-6b reports the periods it removes.

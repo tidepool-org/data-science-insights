@@ -27,10 +27,12 @@ def run(
     output_table=f"{CATALOG}.autobolus_event_times",
     durability_table=f"{CATALOG}.autobolus_durability",
     loop_recommendations_table=f"{CATALOG}.loop_recommendations",
+    apply_version_gate=True,
 ):
     # The weeks are built from the days the durability table reads: those that
-    # pass the Loop version gate on the day (2026-12-03).
-    version_gate = loop_version_gate_sql("version_int", "day")
+    # pass the Loop version gate on the day (2026-12-03), or every day for the
+    # sensitivity build with no Loop version criterion (apply_version_gate=False).
+    version_gate = loop_version_gate_sql("version_int", "day") if apply_version_gate else "TRUE"
     spark.sql(f"""
     --begin-sql
     CREATE OR REPLACE TABLE {output_table} AS

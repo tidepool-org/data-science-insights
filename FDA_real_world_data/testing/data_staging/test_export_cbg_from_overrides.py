@@ -11,7 +11,7 @@ Run on Databricks.
 """
 
 import sys
-from datetime import datetime
+from datetime import date, datetime
 
 from pyspark.sql import SparkSession  # type: ignore
 
@@ -58,11 +58,14 @@ overrides_rows = [
         "carbRatioScaleFactor": 1.0,
         "insulinSensitivityScaleFactor": 1.5,
         "duration": 3600,
+        "outcome_window_seconds": 10800,
+        "period_end": date(2025, 1, 28),
         "dosing_mode": "autobolus",
         "segment": "tb_to_ab_seg2",
         "is_valid_name_only_seg2": True,
         "is_valid_name_only_seg3": True,
         "is_starting_glucose_in_range": True,
+        "passes_outcome_window_coverage": True,
     },
     {
         "_userId": "user_a",
@@ -74,11 +77,14 @@ overrides_rows = [
         "carbRatioScaleFactor": 1.0,
         "insulinSensitivityScaleFactor": 1.0,
         "duration": 28800,
+        "outcome_window_seconds": 36000,
+        "period_end": date(2025, 1, 14),
         "dosing_mode": "temp_basal",
         "segment": "tb_to_ab_seg1",
         "is_valid_name_only_seg2": False,
         "is_valid_name_only_seg3": False,
         "is_starting_glucose_in_range": False,
+        "passes_outcome_window_coverage": False,
     },
 ]
 
@@ -165,6 +171,10 @@ try:
     assert not any(sleep_rows["is_starting_glucose_in_range"].astype(bool)), \
         "Sleep rows should carry is_starting_glucose_in_range=False"
     print("PASS: is_starting_glucose_in_range carried from overrides")
+    assert all(exercise_rows["passes_outcome_window_coverage"].astype(bool)) \
+        and not any(sleep_rows["passes_outcome_window_coverage"].astype(bool)), \
+        "passes_outcome_window_coverage is carried from the overrides table"
+    print("PASS: passes_outcome_window_coverage carried from overrides")
 
     # 6. override_time and duration carried through (per-activation grain for
     #    downstream compute_glycemic_endpoints).

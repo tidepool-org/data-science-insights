@@ -15,7 +15,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import MMOL_TO_MGDL  # noqa: E402
+from cohort_constants import reading_mgdl_sql  # noqa: E402
 
 
 def run(
@@ -38,7 +38,7 @@ cbg_raw AS (
   SELECT
     s._userId,
     TRY_CAST(s.time_string AS TIMESTAMP) AS cbg_timestamp,
-    (s.value * {MMOL_TO_MGDL}) AS cbg_mg_dl,
+    {reading_mgdl_sql('s.value')} AS cbg_mg_dl,
     s.created_timestamp
   FROM {input_table} s
   INNER JOIN loop_users u ON s._userId = u._userId

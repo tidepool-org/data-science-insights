@@ -72,7 +72,7 @@ MANIFEST_NAME = "bundle_manifest.json"
 # The builds a bundle covers: every window build and every coverage build, as the analysis
 # driver's Run button runs them.
 BOX_SUFFIXES = ["", "_box070", "_box090"]
-COVERAGE_SUFFIXES = ["", "_cov070", "_cov090"]
+COVERAGE_SUFFIXES = ["", "_cov070", "_cov090", "_allversions"]
 
 # A preset name is exported as typed only when at least this many users carry it.
 MIN_USERS_PER_PRESET_NAME = 5
@@ -93,7 +93,7 @@ WORKSPACE_TRANSFER_LIMIT_BYTES = 500 * 1024 * 1024
 
 DAY_FLAG_COLUMNS = [
     "_userId", "day", "diagnosis_group", "is_primary_diagnosis", "is_ab_day",
-    "is_version_eligible", "is_age_eligible", "cbg_day_count", "is_coverage_ok",
+    "is_version_eligible", "is_age_eligible", "is_settings_within_guardrails", "cbg_day_count", "is_coverage_ok",
     "is_eligible_ab_day", "is_outcome_day", "first_eligible_ab_day",
 ]
 DOSE_RESPONSE_STRING_COLUMNS = ["t0", "window_start", "window_end", "override_day"]
@@ -111,8 +111,8 @@ TABLES = [
     {"name": "glycemic_endpoints_override", "family": "box"},
     {"name": "valid_override_cbg", "family": "box",
      "columns": ["_userId", "overridePreset", "segment", "override_time", "duration", "cbg_timestamp", "cbg_mg_dl",
-                 "is_valid_name_only_seg2", "is_starting_glucose_in_range"],
-     "where": "is_valid_name_only_seg2 AND is_starting_glucose_in_range"},
+                 "is_valid_name_only_seg2", "is_starting_glucose_in_range", "passes_outcome_window_coverage"],
+     "where": "is_valid_name_only_seg2 AND is_starting_glucose_in_range AND passes_outcome_window_coverage"},
     {"name": "valid_transition_carbs", "family": "box",
      "columns": ["_userId", "tb_to_ab_seg1_start", "segment", "carb_grams"]},
     {"name": "autobolus_durability", "family": "coverage"},

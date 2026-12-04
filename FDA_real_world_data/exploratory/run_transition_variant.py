@@ -153,17 +153,6 @@ def build_tables(spark, suffix, min_period_days, loop_recommendations_table=None
     export_segments_within_guardrails.run(spark, mode="transition",
                                           segments_table=segments, output_table=guardrails)
 
-    print(f"[variant{suffix}] overrides       -> {overrides}")
-    export_overrides_from_transitions.run(spark, output_table=overrides,
-                                          transition_segments_table=segments)
-
-    print(f"[variant{suffix}] override cbg    -> {override_cbg}")
-    export_cbg_from_overrides.run(spark, output_table=override_cbg, overrides_table=overrides)
-
-    print(f"[variant{suffix}] override endpts -> {override_endpoints}")
-    compute_glycemic_endpoints.run(spark, mode="override",
-                                   input_table=override_cbg, output_table=override_endpoints)
-
     print(f"[variant{suffix}] carbs           -> {carbs}")
     export_carbohydrates_from_transitions.run(spark, output_table=carbs,
                                               transition_segments_table=segments)
@@ -174,6 +163,18 @@ def build_tables(spark, suffix, min_period_days, loop_recommendations_table=None
     export_transition_cohort.run(spark, output_table=cohort, segments_table=segments,
                                  endpoints_table=endpoints, guardrails_table=guardrails,
                                  carbs_table=carbs)
+    print(f"[variant{suffix}] overrides       -> {overrides}")
+    export_overrides_from_transitions.run(spark, output_table=overrides,
+                                          transition_segments_table=segments,
+                                          transition_cohort_table=cohort)
+
+    print(f"[variant{suffix}] override cbg    -> {override_cbg}")
+    export_cbg_from_overrides.run(spark, output_table=override_cbg, overrides_table=overrides)
+
+    print(f"[variant{suffix}] override endpts -> {override_endpoints}")
+    compute_glycemic_endpoints.run(spark, mode="override",
+                                   input_table=override_cbg, output_table=override_endpoints)
+
     print(f"[variant{suffix}] activations     -> {activation_cohort}")
     export_transition_activation_cohort.run(spark, output_table=activation_cohort,
                                             overrides_table=overrides, cohort_table=cohort)

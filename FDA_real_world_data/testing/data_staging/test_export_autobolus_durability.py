@@ -29,6 +29,7 @@ from staging_test_helpers import (  # noqa: E402
     assert_row_count,
     make_loop_recs,
     read_test_output,
+    setup_settings_in_effect_table,
     setup_test_table,
     teardown_test_tables,
 )
@@ -40,6 +41,7 @@ RECS_TABLE = f"{TEST_SCHEMA}._test_dur_recs"
 DATES_TABLE = f"{TEST_SCHEMA}._test_dur_dates"
 GENDER_TABLE = f"{TEST_SCHEMA}._test_dur_gender"
 OUTPUT_TABLE = f"{TEST_SCHEMA}._test_dur_output"
+SETTINGS_TABLE = f"{TEST_SCHEMA}._test_dur_settings"
 COV_RECS_TABLE = f"{TEST_SCHEMA}._test_dur_cov_recs"
 COV_OUTPUT_TABLE = f"{TEST_SCHEMA}._test_dur_cov_output"
 
@@ -47,7 +49,7 @@ DIAGNOSIS_TABLE = f"{TEST_SCHEMA}._test_dur_diagnosis"
 JAEB_TABLE = f"{TEST_SCHEMA}._test_dur_jaeb"
 BDDP_TABLE = f"{TEST_SCHEMA}._test_dur_bddp"
 
-ALL_TABLES = [RECS_TABLE, DATES_TABLE, GENDER_TABLE, OUTPUT_TABLE,
+ALL_TABLES = [RECS_TABLE, DATES_TABLE, GENDER_TABLE, OUTPUT_TABLE, SETTINGS_TABLE,
               COV_RECS_TABLE, COV_OUTPUT_TABLE, DIAGNOSIS_TABLE, JAEB_TABLE, BDDP_TABLE]
 
 # --- Test data ---
@@ -174,6 +176,10 @@ try:
     setup_test_table(spark, DIAGNOSIS_TABLE, diagnosis_rows)
     setup_test_table(spark, JAEB_TABLE, jaeb_rows)
     setup_test_table(spark, BDDP_TABLE, bddp_rows)
+    # No pump-settings record in this test: every day passes the guardrail criterion, so the cases
+    # below are about adoption, follow-up, and the version gate alone. The day-level rule itself is
+    # tested in test_export_pump_settings_in_effect.py and test_export_ab_day_cohort.py.
+    setup_settings_in_effect_table(spark, SETTINGS_TABLE)
 
     run(
         spark,
@@ -184,6 +190,7 @@ try:
         diagnosis_table=DIAGNOSIS_TABLE,
         jaeb_table=JAEB_TABLE,
         bddp_table=BDDP_TABLE,
+        settings_table=SETTINGS_TABLE,
     )
 
     result = read_test_output(spark, OUTPUT_TABLE)
@@ -324,6 +331,7 @@ try:
             loop_recommendations_table=COV_RECS_TABLE,
             user_dates_table=DATES_TABLE,
             user_gender_table=GENDER_TABLE,
+            settings_table=SETTINGS_TABLE,
             **threshold,
         )
         cov = read_test_output(spark, COV_OUTPUT_TABLE).set_index("_userId")

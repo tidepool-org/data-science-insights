@@ -130,8 +130,8 @@ try:
     #    second slot's start.
     assert len(r1) == 2, f"expected 2 R1 slots, got {len(r1)}"
     lows = [float(v) for v in r1["target_low_mgdl"]]
-    assert abs(lows[0] - 5.55 * 18.018) < 0.01, f"R1 slot 0 low: {lows[0]}"
-    assert abs(lows[1] - 6.105 * 18.018) < 0.01, f"R1 slot 1 low: {lows[1]}"
+    assert abs(lows[0] - round(5.55 * 18.01559, 1)) < 0.01, f"R1 slot 0 low: {lows[0]}"
+    assert abs(lows[1] - round(6.105 * 18.01559, 1)) < 0.01, f"R1 slot 1 low: {lows[1]}"
     assert list(r1["slot_start_seconds"]) == [0, 28800], (
         f"R1 slot starts: {list(r1['slot_start_seconds'])}"
     )
@@ -141,7 +141,7 @@ try:
     #    slots missing low or start dropped; high stays NULL on the kept slot.
     assert len(r2) == 1, f"expected 1 R2 slot, got {len(r2)}"
     r2_row = r2.iloc[0]
-    assert abs(float(r2_row["target_low_mgdl"]) - 4.995 * 18.018) < 0.01, (
+    assert abs(float(r2_row["target_low_mgdl"]) - round(4.995 * 18.01559, 1)) < 0.01, (
         f"R2 low: {r2_row['target_low_mgdl']}"
     )
     assert pd.isna(r2_row["target_high_mgdl"]), f"R2 high should be NULL: {r2_row['target_high_mgdl']}"
@@ -149,7 +149,7 @@ try:
 
     # 4. R3: singular flat bgTarget fallback.
     assert len(r3) == 1, f"expected 1 R3 slot, got {len(r3)}"
-    assert abs(float(r3.iloc[0]["target_low_mgdl"]) - 6.66 * 18.018) < 0.01, (
+    assert abs(float(r3.iloc[0]["target_low_mgdl"]) - round(6.66 * 18.01559, 1)) < 0.01, (
         f"R3 low: {r3.iloc[0]['target_low_mgdl']}"
     )
     print("PASS: singular bgTarget fallback")
@@ -170,10 +170,10 @@ try:
     is_d = result["_userId"] == "user_d"
     d1 = result[is_d & (result["valid_from"] == pd.Timestamp(2024, 1, 1, 8, 0))]
     d2 = result[is_d & (result["valid_from"] == pd.Timestamp(2024, 2, 1, 8, 0))]
-    assert len(d1) == 1 and abs(float(d1.iloc[0]["target_low_mgdl"]) - 6.66 * 18.018) < 0.01, (
+    assert len(d1) == 1 and abs(float(d1.iloc[0]["target_low_mgdl"]) - round(6.66 * 18.01559, 1)) < 0.01, (
         f"user_d R1 should emit the active 'Night' schedule: {d1.to_dict('records')}"
     )
-    assert len(d2) == 1 and abs(float(d2.iloc[0]["target_low_mgdl"]) - 5.55 * 18.018) < 0.01, (
+    assert len(d2) == 1 and abs(float(d2.iloc[0]["target_low_mgdl"]) - round(5.55 * 18.01559, 1)) < 0.01, (
         f"user_d R2 should fall back to 'Default': {d2.to_dict('records')}"
     )
     print("PASS: activeSchedule preferred; absent active name falls back")

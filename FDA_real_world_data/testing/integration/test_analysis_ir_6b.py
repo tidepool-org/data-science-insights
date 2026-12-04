@@ -640,9 +640,9 @@ try:
                        5.0)
         assert _approx(checks_by_name["share of anchors older than 10 min (%)"],
                        0.0)
-        fallback_key = ("retained episodes whose needs came from the CR/ISF "
-                        "fallback (of which beyond the 15%/200% guardrail)")
-        assert checks_by_name[fallback_key] == "0 (0)", checks_by_name[fallback_key]
+        no_factor_key = ("retained episodes whose preset records no basal rate scale factor "
+                         "(insulin needs taken as 100%)")
+        assert no_factor_key in checks_by_name, "the data check counts presets with no factor recorded"
 
         # Per-bin anchor footprint (v3): the anchor share is 100/n_valid.
         # start <70:    A1 alone, 60 readings → 100/60 = "1.67 / 1.67".

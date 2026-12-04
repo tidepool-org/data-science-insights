@@ -231,9 +231,11 @@ DEFAULT_JOBS = [
     # ("day_rule_cross_check.sql", "none"),  # the day rules against every dose of the day: distributions and discrepancies A to D (MC, 2026-11-05); needs the day table rebuilt by the 2026-11-05 export (ran and filed 2026-11-05)
     # ("nma_basal_start_ties.sql", "none"),  # basal records that start at the same second: what they are, before the rule for which one runs is set (MC, 2026-11-19); aggregates only (ran and filed; the rule is NMA decision D28)
     # ("time_zone_offset_coverage.sql", "none"),  # how complete the per-record time zone offsets are, before the rule for a local day is written (MC, 2026-12-03); aggregates only (ran and filed 2026-12-03)
-    # ("time_zone_offset_by_cohort.sql", "none"),  # how far each analysed day is from a day with an offset, by population and Loop version, and how often a carried offset would be wrong (2026-12-03); aggregates only; not run, on hold with the day-boundary test (NMA decision D29)
-    ("data_overview.sql", "none"),  # the dates and sizes a report states about its data: the day table, the glucose readings, the records by type, and each population's span (MC, 2026-12-03); run after a staging run; aggregates only
-    ("glucose_boundary_readings.sql", "none"),  # readings at the range bounds: whether the unit conversion puts a device's 180 or 250 mg/dL above the bound, and how many readings that concerns (2026-12-03); aggregates only
+    # ("time_zone_offset_by_cohort.sql", "none"),  # how far each analysed day is from a day with an offset, by population and Loop version, and how often a carried offset would be wrong (2026-12-03); aggregates only; ran and filed 2026-12-03
+    # ("data_overview.sql", "none"),  # the dates and sizes a report states about its data: the day table, the glucose readings, the records by type, and each population's span (MC, 2026-12-03); run after a staging run; aggregates only (ran and filed 2026-12-03)
+    # ("glucose_boundary_readings.sql", "none"),  # readings at the range bounds: whether the unit conversion puts a device's 180 or 250 mg/dL above the bound, and how many readings that concerns (2026-12-03); aggregates only (ran and filed 2026-12-03)
+    # ("transition_window_daily_coverage.sql", "none"),  # how many transition windows would drop if every day of a window needed 70% CGM coverage, with the fall-back to another window counted (MC, 2026-12-03); aggregates only (ran and filed 2026-12-03)
+    ("one_window_per_user_moves.sql", "none"),  # tally item 3 (D40): how many users the one-window rule and the stable-period fallback move; run after a staging run on the code of 2026-12-04; aggregates only
 ]
 
 

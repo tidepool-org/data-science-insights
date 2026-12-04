@@ -41,7 +41,18 @@ restating the rule (Step 2 item 6).
 """
 
 import argparse
+import os
+import sys
 
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    # Databricks notebook-view of a .py file doesn't define __file__.
+    _HERE = "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/data_staging"
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from cohort_constants import day_of_time_sql, day_of_time_string_sql  # noqa: E402
 
 CATALOG = "dev.fda_510k_rwd"
 
@@ -103,7 +114,14 @@ def run(
     input_table="dev.default.bddp_sample_all_2",
     bolus_tags=BOLUS_TAGS,
     basal_tags=BASAL_TAGS,
+    day_shift_hours=0,
 ):
+    # The day of a dose: the dose table's own day, or with a shift (the day
+    # boundary sensitivity analysis, NMA decision D45) the day its time falls
+    # on when a day begins `day_shift_hours` after midnight UTC. The rules that
+    # recognise a dose are not day-level and are the dose table's in either case.
+    dose_day = "day" if day_shift_hours == 0 else day_of_time_sql("dose_time", day_shift_hours)
+    decision_day = day_of_time_string_sql("time_string", day_shift_hours)
     rule_counts = ",\n             ".join(
         [f"SUM(CASE WHEN type = 'bolus' THEN {tag} ELSE 0 END) AS boluses_{tag}" for tag in bolus_tags]
         + [f"SUM(CASE WHEN type = 'basal' THEN {tag} ELSE 0 END) AS basals_{tag}" for tag in basal_tags]
@@ -120,7 +138,7 @@ def run(
     -- recognised them (the rules listed; the production build lists them all,
     -- so this is the classifier's is_automated)
     day_counts AS (
-      SELECT _userId, day,
+      SELECT _userId, {dose_day} AS day,
              SUM(CASE WHEN type = 'bolus' AND {bolus_recognised} THEN 1 ELSE 0 END) AS automated_boluses,
              SUM(CASE WHEN type = 'basal' AND {basal_recognised} THEN 1 ELSE 0 END) AS temp_basals,
              {rule_counts},
@@ -134,7 +152,7 @@ def run(
              SUM(CASE WHEN type = 'basal' THEN records ELSE 0 END) AS basal_records,
              MEDIAN(CASE WHEN type = 'bolus' AND NOT ({bolus_recognised}) THEN units END) AS unrecognised_bolus_units_median
       FROM {dose_table}
-      GROUP BY _userId, day
+      GROUP BY _userId, {dose_day}
       -- the classified days: at least one dose a listed rule recognised, the
       -- same rows as before the totals were added
       HAVING automated_boluses + temp_basals > 0
@@ -143,12 +161,12 @@ def run(
     -- the day's Loop version: the highest on a plugin copy of any dose or on a
     -- Loop dosing decision that day
     versions AS (
-      SELECT _userId, day, loop_version, version_int
+      SELECT _userId, {dose_day} AS day, loop_version, version_int
       FROM {dose_table}
       WHERE version_int IS NOT NULL
       UNION ALL
       SELECT _userId,
-             TRY_CAST(LEFT(time_string, 10) AS DATE) AS day,
+             {decision_day}                          AS day,
              get_json_object(origin, '$.version')    AS loop_version,
              {decision_version_int}                  AS version_int
       FROM {input_table}

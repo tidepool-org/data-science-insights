@@ -55,8 +55,10 @@ def run(
     input_table="dev.fda_510k_rwd.loop_cbg",
     output_table="dev.fda_510k_rwd.nma_user_day_glycemic_endpoints",
     loop_recommendations_table="dev.fda_510k_rwd.loop_recommendations",
+    day_shift_hours=0,
 ):
     _ensure_fda_staging_on_path()
+    from cohort_constants import day_of_time_sql  # type: ignore # noqa: E402
     from compute_glycemic_endpoints import compute_glycemic_endpoints  # type: ignore # noqa: E402
     from pyspark.sql import functions as F  # type: ignore # noqa: E402
     # Only the days of the day universe (the FDA day table): the cleaned CGM table holds every
@@ -65,7 +67,9 @@ def run(
     universe_days = (spark.table(loop_recommendations_table)
                      .select("_userId", F.col("day").alias("local_day")).distinct())
     cbg_df = (spark.table(input_table).where("is_plausible")
-              .withColumn("local_day", F.to_date("cbg_timestamp"))
+              # the day the reading falls on; a day-shifted build (NMA decision D45) passes the
+              # shift and the day table built with it
+              .withColumn("local_day", F.expr(day_of_time_sql("cbg_timestamp", day_shift_hours)))
               .join(universe_days, ["_userId", "local_day"], "left_semi"))
     endpoints = compute_glycemic_endpoints(
         spark, cbg_df, group_cols=["_userId", "local_day"]

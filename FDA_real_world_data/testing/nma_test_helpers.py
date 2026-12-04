@@ -62,7 +62,7 @@ __all__ = [
 # stays usable without importing the FDA integration builder.
 DEFAULT_VERSION = "3.2.0"
 TZ_OFFSET_MIN = -300  # UTC-5
-MMOL_PER_MGDL = 1.0 / 18.018
+MMOL_PER_MGDL = 1.0 / 18.01559
 
 # Day-type archetypes for make_user_day_rows. Each emits the same per-day
 # shape for `days` consecutive days. Per-day bolus counts are minimal but

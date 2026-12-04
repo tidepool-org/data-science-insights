@@ -9,9 +9,12 @@ Implemented in [`data_staging/export_nma_user_day_age.py`](../data_staging/expor
 For each (`_userId`, `local_day`) in the `loop_recommendations` valid-day universe:
 
 ```sql
-age_years   = ROUND(DATEDIFF(local_day, dob) / 365.25, 1)
+age_years   = FLOOR(DATEDIFF(local_day, dob) / 365.25 * 10) / 10
 is_pediatric = age_years < 18
 ```
+
+The age is cut to one decimal and not rounded since 2026-12-04 (decision D39), so
+`age_years < 18` gives the answer the unrounded age gives.
 
 DOB comes from `dev.default.bddp_user_dates.dob` (the same lookup FDA's
 `export_autobolus_durability.py` uses). When DOB is unknown — **or the computed age is

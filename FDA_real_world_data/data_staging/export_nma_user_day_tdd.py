@@ -59,6 +59,7 @@ from cohort_constants import (
     HEALTH_SOURCE_NAME_LOOP,
     LOOP_APP_IDENTIFIER,
     app_identifier_sql,
+    day_of_time_string_sql,
     health_source_name_sql,
 )  # noqa: E402
 
@@ -71,7 +72,12 @@ def run(
     spark,
     input_table="dev.default.bddp_sample_all_2",
     output_table="dev.fda_510k_rwd.nma_user_day_tdd",
+    day_shift_hours=0,
 ):
+    # The day a basal or bolus record is credited to: the day its start time
+    # falls on (a basal record is credited whole to that day). A day-shifted
+    # build (NMA decision D45) passes the shift.
+    record_day = day_of_time_string_sql("time_string", day_shift_hours)
     spark.sql(f"""
 --begin-sql
 CREATE OR REPLACE TABLE {output_table} AS
@@ -83,7 +89,7 @@ WITH
 hk_basal_dedup AS (
   SELECT
     _userId,
-    TRY_CAST(LEFT(time_string, 10) AS DATE) AS local_day,
+    {record_day} AS local_day,
     TRY_CAST(time_string AS TIMESTAMP) AS ts,
     TRY_CAST(rate AS DOUBLE) AS rate,
     TRY_CAST(duration AS DOUBLE) AS dur_ms,
@@ -132,7 +138,7 @@ hk_basal_day AS (
 loop_basal_dedup AS (
   SELECT
     _userId,
-    TRY_CAST(LEFT(time_string, 10) AS DATE) AS local_day,
+    {record_day} AS local_day,
     TRY_CAST(get_json_object(payload, '$.deliveredUnits') AS DOUBLE) AS delivered_units
   FROM (
     SELECT
@@ -174,7 +180,7 @@ hk_bolus_day AS (
   FROM (
     SELECT
       _userId,
-      TRY_CAST(LEFT(time_string, 10) AS DATE) AS local_day,
+      {record_day} AS local_day,
       TRY_CAST(normal AS DOUBLE) AS units
     FROM (
       SELECT
@@ -198,7 +204,7 @@ loop_bolus_day AS (
   FROM (
     SELECT
       _userId,
-      TRY_CAST(LEFT(time_string, 10) AS DATE) AS local_day,
+      {record_day} AS local_day,
       TRY_CAST(normal AS DOUBLE) AS units
     FROM (
       SELECT

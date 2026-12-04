@@ -32,7 +32,7 @@ import utils.data_loading as data_loading  # noqa: E402
 COHORT_TABLES = {
     "transition_cohort": [
         ("load_transition_endpoints", lambda sp, g: len(data_loading.load_transition_endpoints(sp, diagnosis_groups=g))),
-        ("load_transition_cohort (preset)", lambda sp, g: len(data_loading.load_transition_cohort(sp, diagnosis_groups=g, predicate="in_preset_cohort"))),
+        ("load_transition_cohort (preset)", lambda sp, g: len(data_loading.load_transition_cohort(sp, diagnosis_groups=g, predicate="in_transition_cohort"))),
         ("load_allowed_transition_segments", lambda sp, g: data_loading.load_allowed_transition_segments(sp, diagnosis_groups=g).count()),
     ],
     "transition_activation_cohort": [

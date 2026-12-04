@@ -6,7 +6,8 @@ classifications and each endpoint:
   - one paired difference per user (NMA mean - CE>0 mean); equal weighting; only users
     with eligible days in BOTH arms contribute,
   - Shapiro-Wilk normality screen; paired t-test (mean diff + 95% t-CI);
-    Wilcoxon signed-rank; median diff with cluster-bootstrap 95% CI (1,000 user-resamples).
+    Wilcoxon signed-rank; the Hodges-Lehmann estimate of the median difference with its
+    distribution-free 95% CI, as in the transition comparison (NMA decision D48).
 
 Method B — linear mixed-effects model `outcome ~ arm + (1|user)` per classification x
 endpoint (contrast estimate + Wald 95% CI + Wald p), with a per-user-median paired
@@ -113,9 +114,6 @@ from utils.nma_plotting import (  # noqa: E402
     violin_box_panel,
 )
 
-BOOTSTRAP_N = 1000
-BOOTSTRAP_SEED = 20260520
-
 # Per-user violin grids show the 5 arms (3 nested NMA + CE>0 + CE>=3/BE>=3). Each arm's colour is the
 # panel endpoint's glycemic-range band colour (3 nested CE=0 arms dark→light ramp, CE>0 grey, HMA bronze)
 # via day_type_colors(<endpoint_col>) — so the arm hue tracks the metric shown and matches the
@@ -139,17 +137,6 @@ BEHAVIORAL = [
 SEX_CATEGORIES = ["Male", "Female", "Other/Unknown"]
 
 
-def cluster_bootstrap_median_ci(diff, n_boot=BOOTSTRAP_N, seed=BOOTSTRAP_SEED):
-    """95% CI for the median paired difference, resampling users with replacement."""
-    d = np.asarray(pd.Series(diff).dropna())
-    n = len(d)
-    if n < 2:
-        return np.nan, np.nan
-    rng = np.random.default_rng(seed)
-    medians = np.median(d[rng.integers(0, n, size=(n_boot, n))], axis=1)
-    return float(np.percentile(medians, 2.5)), float(np.percentile(medians, 97.5))
-
-
 def per_user_arm_mean(pdf, endpoint, arm_flag):
     """Series indexed by user: mean endpoint over that user's days in the arm."""
     return pdf[pdf[arm_flag] == True].groupby("_userId")[endpoint].mean()  # noqa: E712
@@ -165,7 +152,8 @@ def contrasts_table(pdf, stats_mod):
             wide = pd.DataFrame({"NMA": nma, "CMP": comparator[col]}).dropna()
             # diff = seg2 - seg1 -> seg1=comparator, seg2=NMA gives NMA - CE>0.
             s = stats_mod.compute_paired_statistics(wide["CMP"], wide["NMA"])
-            boot_lo, boot_hi = cluster_bootstrap_median_ci(wide["NMA"] - wide["CMP"])
+            # The estimate that belongs to the signed-rank test, with its interval (D48).
+            hl = stats_mod.hodges_lehmann_ci(wide["CMP"], wide["NMA"])
             rows.append({
                 "classification": cls_label,
                 "endpoint": col,
@@ -177,8 +165,9 @@ def contrasts_table(pdf, stats_mod):
                 "diff_ci_low": s["diff_ci_low"],
                 "diff_ci_hi": s["diff_ci_hi"],
                 "diff_median": s["diff_median"],
-                "boot_ci_low": boot_lo,
-                "boot_ci_hi": boot_hi,
+                "hl_median": hl["hl"],
+                "hl_ci_low": hl["ci_low"],
+                "hl_ci_hi": hl["ci_hi"],
                 "shapiro_p": s["normality_p"],
                 "is_normal": s["is_normal"],
                 "p_ttest": s["p_ttest"],

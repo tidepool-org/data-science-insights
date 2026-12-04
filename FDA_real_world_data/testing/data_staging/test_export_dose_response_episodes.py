@@ -1,6 +1,6 @@
 """Unit test for export_dose_response_episodes.py (Databricks).
 
-One user in the preset cohort with five activations: a clean one in the
+One user in the transition cohort with five activations: a clean one in the
 temp-basal period that is also guardrail-compliant on autobolus days (both
 grains, retained); two on one day (filter 3); one with no reading in the 30
 minutes before it (a survivor that fails filter 6); one of zero duration
@@ -55,25 +55,28 @@ PAIR_2 = datetime(2024, 1, 6, 15)
 NO_ANCHOR = datetime(2024, 1, 9, 10)
 ZERO = datetime(2024, 1, 11, 10)
 OUTSIDE = datetime(2024, 1, 3, 10)
+BEYOND = datetime(2024, 1, 13, 10)   # in the window, outside the preset guardrail
 
 override_rows = [
     override("u1", CLEAN),
     override("u1", PAIR_1), override("u1", PAIR_2),
     override("u1", NO_ANCHOR),
     override("u1", ZERO, duration=0, stated=None),
+    override("u1", BEYOND),
     override("other", OUTSIDE),
 ]
 
 
-def flags(user, when, qualifying, all_days=True):
+def flags(user, when, qualifying, all_days=True, outside_guardrail=False):
     return {"_userId": user, "override_time": when, "is_qualifying": qualifying, "is_all_days_ab": all_days,
-            "is_p_violation": False, "is_m_violation": False, "is_m_indeterminate": False}
+            "is_p_violation": outside_guardrail, "is_m_violation": False, "is_m_indeterminate": False}
 
 
 flag_rows = [flags("u1", CLEAN, True), flags("u1", PAIR_1, True), flags("u1", PAIR_2, True),
-             flags("u1", NO_ANCHOR, True), flags("u1", ZERO, False), flags("other", OUTSIDE, False)]
-cohort_rows = [{"_userId": "u1", "tb_to_ab_seg1_start": START, "in_preset_cohort": True},
-               {"_userId": "other", "tb_to_ab_seg1_start": START, "in_preset_cohort": False}]
+             flags("u1", NO_ANCHOR, True), flags("u1", ZERO, False), flags("other", OUTSIDE, False),
+             flags("u1", BEYOND, True, outside_guardrail=True)]
+cohort_rows = [{"_userId": "u1", "tb_to_ab_seg1_start": START, "in_transition_cohort": True},
+               {"_userId": "other", "tb_to_ab_seg1_start": START, "in_transition_cohort": False}]
 segment_rows = [{"_userId": u, "tb_to_ab_seg1_start": START, "tb_to_ab_seg1_end": START + timedelta(days=13),
                  "tb_to_ab_seg2_start": START + timedelta(days=14), "tb_to_ab_seg2_end": START + timedelta(days=27),
                  "tb_to_ab_seg3_start": START + timedelta(days=28), "tb_to_ab_seg3_end": START + timedelta(days=41)}
@@ -82,15 +85,15 @@ diagnosis_rows = [{"_userId": "u1", "diagnosis_group": "type1"}, {"_userId": "ot
 
 
 def window_readings(user, t0, duration_seconds, anchor=True, value=120.0):
-    """Readings every 5 minutes over the whole window, the anchor reading 5
-    minutes before t0 when asked for (the window's own first reading is at
-    t0 - 1 h, 55 minutes before the anchor window)."""
+    """Readings every 5 minutes over the whole window. The starting glucose is
+    the reading at t0 itself (NMA decision D46); without `anchor` the readings
+    of the 30 minutes up to and including t0 are left out."""
     rows = []
     start = t0 - timedelta(hours=PRE_WINDOW_HOURS)
     end = t0 + timedelta(seconds=duration_seconds) + timedelta(hours=POST_WINDOW_HOURS)
     t = start
     while t < end:
-        inside_anchor_window = t0 - timedelta(minutes=30) <= t < t0
+        inside_anchor_window = t0 - timedelta(minutes=30) <= t <= t0
         if anchor or not inside_anchor_window:
             rows.append({"_userId": user, "cbg_timestamp": t, "cbg_mg_dl": value, "is_plausible": True})
         t += timedelta(minutes=5)
@@ -122,6 +125,11 @@ try:
     zero = by_key.loc[("u1", ZERO)]
     assert not zero["pass_duration"] and not zero["is_survivor"] and zero["is_indefinite"]
     assert zero["in_c1"] and not zero["in_c2"], "not qualifying, so the transition grain only"
+    beyond = by_key.loc[("u1", BEYOND)]
+    assert beyond["in_c1"] and not beyond["is_within_guardrails"], "in the window, outside the preset guardrail"
+    assert not beyond["in_series_C1a"] and not beyond["in_series_C1b"] and not beyond["in_candidate_pool"], \
+        "an activation outside the guardrails is in no series (NMA decision D53)"
+    assert clean["is_within_guardrails"]
     outside = by_key.loc[("other", OUTSIDE)]
     assert not outside["in_c1"] and not outside["in_c2"] and not outside["in_candidate_pool"]
     assert outside["diagnosis_group"] == "type2" and not outside["is_primary_diagnosis"]
@@ -135,14 +143,15 @@ try:
     expected_readings = (PRE_WINDOW_HOURS + 1 + POST_WINDOW_HOURS) * 12
     assert int(clean["n_valid"]) == expected_readings, clean["n_valid"]
     assert int(clean["n_pre"]) == 12 and int(clean["n_during"]) == 12 and int(clean["n_post"]) == 36
-    assert float(clean["starting_glucose"]) == 120.0 and int(clean["anchor_age_seconds"]) == 300
+    assert float(clean["starting_glucose"]) == 120.0 and int(clean["anchor_age_seconds"]) == 0, \
+        "the reading at the time of activation is the starting glucose"
     assert clean["pass_start_bg"] and clean["pass_coverage"] and clean["is_retained"]
     assert int(clean["endpoint_cbg_count"]) == expected_readings, "the staging endpoint function over the same readings"
     assert abs(float(clean["endpoint_tir"]) - 100.0) < 1e-9 and int(clean["hypo_events"]) == 0
     assert not clean["has_reading_outside_window"]
     no_anchor = by_key.loc[("u1", NO_ANCHOR)]
     assert not no_anchor["pass_start_bg"] and not no_anchor["is_retained"]
-    assert no_anchor["pass_coverage"], "6 fewer readings of 60 still reach 70%"
+    assert no_anchor["pass_coverage"], "7 fewer readings of 60 still reach 70%"
     print("PASS: episodes, window counts, the anchor, filters 6 and 7, and the parity columns")
 
     print("\nAll export_dose_response_episodes tests passed.")

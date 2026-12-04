@@ -8,9 +8,9 @@ tables, and the analysis reads them through the loaders.
 
 Two tables:
 
-  extreme_preset_activations   one row per preset activation of a rank-1
-      window in the preset cohort (transition_activation_cohort
-      .window_in_preset_cohort, any of the three periods), with the
+  extreme_preset_activations   one row per preset activation of a
+      window in the transition cohort (transition_activation_cohort
+      .window_in_transition_cohort, any of the three periods), with the
       activation's parameters, its insulin-needs fraction (the basal factor,
       else 1/CR, else 1/ISF), the eight category flags, any_extreme, and the
       user's diagnosis group.
@@ -53,7 +53,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import MIN_CBG_COUNT  # noqa: E402
+from cohort_constants import MIN_CBG_COUNT, preset_insulin_needs_sql  # noqa: E402
 
 CATALOG = "dev.fda_510k_rwd"
 
@@ -61,10 +61,12 @@ CATALOG = "dev.fda_510k_rwd"
 # Insulin needs at or beyond the TL 2.0 guardrail bounds.
 NEEDS_LOW_MAX = 0.15    # needs <= 15%
 NEEDS_HIGH_MIN = 2.0    # needs >= 200%
-# Target bands with the +/- 0.5 mg/dL mmol round-trip tolerance (staged mg/dL
-# values are mmol/L * 18.018, so nominal integers land an epsilon off).
-TARGET_LOW_BAND_HIGH_MAX = 100.5   # own target high <= 100 -> low band
-TARGET_HIGH_BAND_LOW_MIN = 179.5   # own target low >= 180 -> high band
+# Target bands, at exactly 100 and 180 mg/dL (NMA decision D52, 2026-12-04).
+# Until then each carried half a unit of tolerance (100.5 and 179.5), because
+# staged mg/dL values were mmol/L * 18.018 and nominal integers landed an
+# epsilon off. Targets have been rounded to one decimal since 2026-12-03 (D32).
+TARGET_LOW_BAND_HIGH_MAX = 100.0   # own target high <= 100 -> low band
+TARGET_HIGH_BAND_LOW_MIN = 180.0   # own target low >= 180 -> high band
 
 # The category keys, the IR6 meeting order of 2026-08-20: the needs
 # marginals (the analytic core), the target marginals, then the grid cells
@@ -145,18 +147,14 @@ def run(
       FROM {activation_cohort_table} a
       JOIN {overrides_table} o
         ON a._userId = o._userId AND a.override_time = o.override_time
-      WHERE a.window_in_preset_cohort
+      WHERE a.window_in_transition_cohort
     ),
     needs AS (
       SELECT
         *,
-        -- the derive_insulin_needs convention: the basal factor, else 1/CR,
-        -- else 1/ISF, each guarded positive
-        COALESCE(
-          CASE WHEN brsf > 0 THEN brsf END,
-          CASE WHEN crsf > 0 THEN 1.0 / crsf END,
-          CASE WHEN issf > 0 THEN 1.0 / issf END
-        ) AS needs_frac
+        -- the basal rate scale factor, and 1 when the preset records none
+        -- (cohort_constants.preset_insulin_needs_sql)
+        {preset_insulin_needs_sql('brsf')} AS needs_frac
       FROM parameters
     )
     SELECT

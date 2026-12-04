@@ -44,17 +44,22 @@ if _STAGING_DIR not in sys.path:
 from cohort_constants import (  # noqa: E402,F401  (re-exported for the analyses)
     CARB_ENTRY_MAX_GRAMS,
     CARB_ENTRY_MIN_GRAMS,
+    DAY_BOUNDARY_SHIFT_HOURS,
     DIAGNOSIS_GROUPS,
     LADA_DIAGNOSIS_GROUPS,
+    MATCHED_PRESET_MINIMUM_ACTIVATIONS,
     MAX_LOOP_VERSION_INT,
     MAX_SEG2_END_DATE,
     MIN_AGE_YEARS,
     MIN_CBG_COUNT,
     MIN_CGM_COVERAGE,
+    MIN_USER_ELIGIBLE_DAYS,
+    PRESET_NEEDS_WITH_NO_FACTOR,
     PRIMARY_DIAGNOSIS_GROUPS,
     SAMPLES_PER_DAY,
     SEGMENT_DAYS,
     TYPE1_DX,
+    day_shift_suffix,
     diagnosis_group,
 )
 
@@ -77,6 +82,16 @@ from utils.local_tables import BundleTable, LocalTables  # noqa: E402
 # The cohort tables, by population, with the suffix placeholder for the
 # window builds.
 TRANSITION_COHORT_TABLE = "transition_cohort{suffix}"
+# The two coverage rules of a transition window (data_staging/
+# export_transition_cohort.py). "period" is the rule of every analysis: 70% of
+# the readings of each 14-day period. "daily" adds that every day of the
+# window holds the day floor. The cohort table carries the predicates of both;
+# a loader asked for "daily" reads the `_daily` predicate, so the same
+# analysis can be run under each rule and its outputs compared (MC,
+# 2026-12-03).
+PERIOD_COVERAGE = "period"
+DAILY_COVERAGE = "daily"
+COVERAGE_RULE_PREDICATE_SUFFIX = {PERIOD_COVERAGE: "", DAILY_COVERAGE: "_daily"}
 ACTIVATION_COHORT_TABLE = "transition_activation_cohort{suffix}"
 STABLE_COHORT_TABLE = "stable_cohort"
 DURABILITY_COHORT_TABLE = "autobolus_durability{suffix}"
@@ -166,25 +181,35 @@ def _admit(frame, assert_predicates, predicate, diagnosis_groups, label, unit):
 
 def transition_predicates(frame):
     """Re-derive the transition cohort table's predicates from its criteria."""
-    version, age, ep1, ep2, cov1, cov2, clean, carb1, carb2 = _flags(
+    version, age, ep1, ep2, cov1, cov2, day1, day2, clean, carb1, carb2 = _flags(
         frame, "passes_loop_version_gate", "passes_age_gate", "has_endpoints_seg1",
         "has_endpoints_seg2", "passes_cgm_coverage_seg1", "passes_cgm_coverage_seg2",
-        "no_guardrail_violation", "has_carb_data_seg1", "has_carb_data_seg2",
+        "passes_daily_cgm_coverage_seg1", "passes_daily_cgm_coverage_seg2",
+        "no_guardrail_violation_in_effect", "has_carb_data_seg1", "has_carb_data_seg2",
     )
     rank = pd.to_numeric(frame["segment_rank"], errors="coerce")
     passes_window = version & age & ep1 & ep2 & cov1 & cov2 & clean
-    # The best window per user among those passing: the lowest rank, the
-    # earliest start on a tie (the staging orders the same way).
-    order = frame.assign(_passes=passes_window, _rank=rank).loc[passes_window]
-    order = order.sort_values(["_userId", "_rank", "tb_to_ab_seg1_start"])
-    best_index = order.groupby("_userId", sort=False).head(1).index
-    is_best = pd.Series(frame.index.isin(best_index), index=frame.index)
+    passes_window_daily = passes_window & day1 & day2
+
+    def best_among(passing):
+        # The best window per user among those passing: the lowest rank, the
+        # earliest start on a tie (the staging orders the same way).
+        order = frame.assign(_rank=rank).loc[passing]
+        order = order.sort_values(["_userId", "_rank", "tb_to_ab_seg1_start"])
+        best_index = order.groupby("_userId", sort=False).head(1).index
+        return pd.Series(frame.index.isin(best_index), index=frame.index)
+
+    is_best = best_among(passes_window)
+    is_best_daily = best_among(passes_window_daily)
     return pd.DataFrame({
         "passes_window_criteria": passes_window,
         "is_best_window": is_best,
         "in_transition_cohort": passes_window & is_best,
-        "in_preset_cohort": version & age & clean & (rank == 1),
         "in_carb_cohort": passes_window & is_best & carb1 & carb2,
+        "passes_window_criteria_daily": passes_window_daily,
+        "is_best_window_daily": is_best_daily,
+        "in_transition_cohort_daily": passes_window_daily & is_best_daily,
+        "in_carb_cohort_daily": passes_window_daily & is_best_daily & carb1 & carb2,
     })
 
 
@@ -196,16 +221,16 @@ def assert_transition_predicates(frame, label="transition cohort"):
 
 
 def activation_predicates(frame):
-    window, p1, p2, p3, glucose, v2, v3 = _flags(
-        frame, "window_in_preset_cohort", "is_in_period_seg1", "is_in_period_seg2",
-        "is_in_period_seg3", "is_starting_glucose_in_range", "is_valid_name_only_seg2",
-        "is_valid_name_only_seg3",
+    window, p1, p2, p3, glucose, covered, v2, v3 = _flags(
+        frame, "window_in_transition_cohort", "is_in_period_seg1", "is_in_period_seg2",
+        "is_in_period_seg3", "is_starting_glucose_in_range", "passes_outcome_window_coverage",
+        "is_valid_name_only_seg2", "is_valid_name_only_seg3",
     )
     return pd.DataFrame({
         "in_activation_cohort": window,
         "in_duration_cohort": window & (p1 | p2),
-        "in_paired_outcome_cohort_seg2": window & (p1 | p2) & glucose & v2,
-        "in_paired_outcome_cohort_seg3": window & (p1 | p3) & glucose & v3,
+        "in_paired_outcome_cohort_seg2": window & (p1 | p2) & glucose & covered & v2,
+        "in_paired_outcome_cohort_seg3": window & (p1 | p3) & glucose & covered & v3,
     })
 
 
@@ -217,12 +242,13 @@ def assert_activation_predicates(frame, label="activation cohort"):
 
 
 def stable_predicates(frame):
-    version, endpoints, coverage, age, jaeb = _flags(
-        frame, "passes_loop_version_gate", "has_endpoints", "passes_cgm_coverage", "passes_age_gate", "is_jaeb_linked",
+    version, endpoints, coverage, age, settings, jaeb = _flags(
+        frame, "passes_loop_version_gate", "has_endpoints", "passes_cgm_coverage", "passes_age_gate",
+        "no_guardrail_violation_in_effect", "is_jaeb_linked",
     )
     return pd.DataFrame({
-        "in_stable_cohort": version & endpoints & coverage & age,
-        "in_jaeb_cohort": version & endpoints & coverage & age & jaeb,
+        "in_stable_cohort": version & endpoints & coverage & age & settings,
+        "in_jaeb_cohort": version & endpoints & coverage & age & settings & jaeb,
     })
 
 
@@ -260,7 +286,7 @@ def load_transition_cohort(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOSIS_
                            predicate="in_transition_cohort"):
     """The windows a predicate admits, as pandas, every column of the cohort
     table. `predicate` is one of the table's predicate columns
-    (in_transition_cohort, in_preset_cohort, in_carb_cohort, or None for
+    (in_transition_cohort, in_carb_cohort, or None for
     every window). The whole table is read first so the best-window rule can
     be re-derived across each user's windows."""
     table = f"{CATALOG}.{TRANSITION_COHORT_TABLE.format(suffix=suffix)}"
@@ -273,16 +299,21 @@ def prepare_transition_cohort(frame, predicate="in_transition_cohort", diagnosis
     return _admit(frame, assert_transition_predicates, predicate, diagnosis_groups, label, "window(s)")
 
 
-def load_transition_endpoints(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS):
+def load_transition_endpoints(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
+                              coverage_rule=PERIOD_COVERAGE):
     """Glycemic endpoints of the transition cohort, one row per user, the two
     periods side by side (`_seg1` and `_seg2` suffixes), with the window's
     rank, demographics, and diagnosis group from the cohort table.
 
     The cohort is `transition_cohort{suffix}.in_transition_cohort`, the
     diagnosis groups asked for (the primary cohort by default, None for every
-    group).
+    group). `coverage_rule` DAILY_COVERAGE reads `in_transition_cohort_daily`
+    in its place: the windows whose every day holds the day floor, each user's
+    best among those.
     """
-    cohort = load_transition_cohort(spark, suffix=suffix, diagnosis_groups=diagnosis_groups)
+    predicate = "in_transition_cohort" + COVERAGE_RULE_PREDICATE_SUFFIX[coverage_rule]
+    cohort = load_transition_cohort(spark, suffix=suffix, diagnosis_groups=diagnosis_groups,
+                                    predicate=predicate)
     endpoints_table = f"{CATALOG}.glycemic_endpoints_transition{suffix}"
     endpoints = spark.table(endpoints_table).toPandas()
     endpoints = _coerce_numeric(endpoints)
@@ -304,6 +335,8 @@ def load_transition_endpoints(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOS
         "tb_to_ab_age_years", "tb_to_ab_years_lwd", "gender",
         "diagnosis_group", "is_primary_diagnosis",
         "has_carb_data_seg1", "has_carb_data_seg2", "in_carb_cohort",
+        "days_covered_seg1", "days_covered_seg2",
+        "in_transition_cohort", "in_transition_cohort_daily",
     ]
     wide = wide.merge(cohort[window_columns], on=SEGMENT_KEY, how="inner")
     assert wide["_userId"].is_unique, "the transition cohort is not one window per user"
@@ -312,11 +345,12 @@ def load_transition_endpoints(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOS
 
 
 def load_allowed_transition_segments(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS):
-    """The rank-1 windows of the preset population (`in_preset_cohort`), as
+    """The windows of the preset analyses, which since 2026-12-04 are the windows of the
+    comparison (`in_transition_cohort`: a user's best-ranked window that passes every criterion), as
     a Spark DataFrame of (`_userId`, `tb_to_ab_seg1_start`) for the analyses
     that join activations in Spark (IR-6, IR-6B)."""
     cohort = load_transition_cohort(spark, suffix=suffix, diagnosis_groups=diagnosis_groups,
-                                    predicate="in_preset_cohort")
+                                    predicate="in_transition_cohort")
     # An explicit schema: an empty selection (no window in the groups asked
     # for) has no rows to infer one from.
     return spark.createDataFrame(cohort[SEGMENT_KEY], schema="_userId STRING, tb_to_ab_seg1_start DATE")
@@ -357,19 +391,21 @@ def prepare_activation_cohort(frame, predicate="in_activation_cohort", diagnosis
 
 def prepare_override_activations(frame, diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS, label="activation cohort"):
     """The pure half of load_override_endpoints: the activations of the preset
-    cohort's windows with a starting glucose in range, any period."""
+    cohort's windows with a starting glucose in range and glucose coverage of
+    the outcome window, any period."""
     frame = _coerce_numeric(frame)
     assert_activation_predicates(frame, label=label)
-    window, glucose = _flags(frame, "window_in_preset_cohort", "is_starting_glucose_in_range")
-    frame = frame[window & glucose].copy()
-    print(f"  {label}: window in the preset cohort and starting glucose in range admits "
+    window, glucose, covered = _flags(frame, "window_in_transition_cohort", "is_starting_glucose_in_range",
+                                      "passes_outcome_window_coverage")
+    frame = frame[window & glucose & covered].copy()
+    print(f"  {label}: window in the transition cohort, starting glucose in range, and outcome window covered admits "
           f"{len(frame)} activation(s) for {frame['_userId'].nunique()} user(s)")
     return _select_groups(frame, diagnosis_groups, label)
 
 
 def load_override_endpoints(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS):
     """Per-activation glycemic endpoints for analysis 8-2: the activations of
-    the preset cohort's windows with a starting glucose in range, any period,
+    the transition cohort's windows with a starting glucose in range, any period,
     joined to glycemic_endpoints_override on the activation key. The
     name-only validity and the period pairing are applied by
     `aggregate_override_endpoints`, since the second and third periods have
@@ -379,18 +415,28 @@ def load_override_endpoints(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOSIS
     plus a 2-hour tail).
     """
     table = f"{CATALOG}.{ACTIVATION_COHORT_TABLE.format(suffix=suffix)}"
-    flags = prepare_override_activations(spark.table(table).toPandas(), diagnosis_groups, label=table)
+    every_activation = spark.table(table).toPandas()
+    flags = prepare_override_activations(every_activation.copy(), diagnosis_groups, label=table)
 
     endpoints = spark.table(f"{CATALOG}.glycemic_endpoints_override{suffix}").toPandas()
+    # The stricter match is counted before the starting-glucose selection, as the staged
+    # match by name is: over the covered activations of the cohort's windows.
+    strict_match = name_and_parameter_match(every_activation, endpoints)
     endpoints = endpoints.drop(columns=[c for c in endpoints.columns
                                         if c in flags.columns and c not in ACTIVATION_KEY])
     merged = flags.merge(endpoints, on=ACTIVATION_KEY, how="inner")
+    merged = merged.merge(strict_match, on=ACTIVATION_KEY, how="left")
+    for column in NAME_AND_PARAMETER_MATCH_COLUMNS.values():
+        merged[column] = merged[column].eq(True)
     merged = _coerce_numeric(merged)
     print(f"  {len(merged)} activation(s) carry glycemic endpoints")
 
-    # Per-activation exposure window (preset duration + 2-hour tail), in
-    # hours. Duration is in seconds.
-    merged["window_hours"] = (pd.to_numeric(merged["duration"], errors="coerce") + 7200) / 3600.0
+    # Per-activation exposure window in hours: the effective duration plus the
+    # time after it, cut at the end of the period, whatever glucose data it
+    # holds. Staged with the activation (export_overrides_from_transitions.py,
+    # outcome_window_seconds) since 2026-12-04; until then the duration plus
+    # two hours, written out here.
+    merged["window_hours"] = pd.to_numeric(merged["outcome_window_seconds"], errors="coerce") / 3600.0
     return merged
 
 
@@ -403,15 +449,61 @@ _GRAIN_COLS = {
     "config": ["overridePreset", "brsf", "btl", "bth", "crsf", "issf"],
 }
 
+# The two ways a preset is matched across the temp-basal period and an autobolus period.
+MATCH_BY_NAME = "name"
+MATCH_BY_NAME_AND_PARAMETERS = "name_and_parameters"
+NAME_MATCH_COLUMNS = {"tb_to_ab_seg2": "is_valid_name_only_seg2", "tb_to_ab_seg3": "is_valid_name_only_seg3"}
+NAME_AND_PARAMETER_MATCH_COLUMNS = {"tb_to_ab_seg2": "is_valid_name_and_parameters_seg2",
+                                    "tb_to_ab_seg3": "is_valid_name_and_parameters_seg3"}
+
+
+def name_and_parameter_match(activations, endpoints):
+    """The stricter match of a preset across two periods (Test Methods Section 11.9; NMA
+    decision D55): a preset is its name with its glucose target range and its three scale
+    factors, and it is matched across the temp-basal period and an autobolus period when
+    each holds at least MATCHED_PRESET_MINIMUM_ACTIVATIONS of the user's activations of it
+    with a covered outcome window. The staged match by name counts the same activations
+    (export_overrides_from_transitions.py, n_seg*_name_covered).
+
+    `activations` is the activation cohort table as a frame, every activation;
+    `endpoints` the per-activation endpoints, which carry the parameters. Returns one
+    row per activation of the cohort's windows that has endpoints, with the two flags
+    of NAME_AND_PARAMETER_MATCH_COLUMNS.
+    """
+    window, covered = _flags(activations, "window_in_transition_cohort", "passes_outcome_window_coverage")
+    preset = ["_userId"] + _GRAIN_COLS["config"]
+    parameters = endpoints[ACTIVATION_KEY + _GRAIN_COLS["config"]].copy()
+    # One numeric type for each parameter, so that a parameter no activation sets (a column
+    # of missing values) groups as a value of its own, like any other.
+    for column in _GRAIN_COLS["config"][1:]:
+        parameters[column] = pd.to_numeric(parameters[column], errors="coerce").astype(float)
+    in_window = (activations.loc[window, ACTIVATION_KEY + ["segment"]].assign(is_covered=covered[window])
+                 .merge(parameters, on=ACTIVATION_KEY, how="inner"))
+    # Covered activations of the preset in each period, written on every activation of the preset.
+    covered_in = {}
+    for segment in ("tb_to_ab_seg1",) + tuple(NAME_AND_PARAMETER_MATCH_COLUMNS):
+        counted = (in_window["is_covered"] & (in_window["segment"] == segment)).astype(int)
+        covered_in[segment] = counted.groupby([in_window[column] for column in preset], dropna=False).transform("sum")
+    for segment, column in NAME_AND_PARAMETER_MATCH_COLUMNS.items():
+        in_window[column] = ((covered_in["tb_to_ab_seg1"] >= MATCHED_PRESET_MINIMUM_ACTIVATIONS)
+                             & (covered_in[segment] >= MATCHED_PRESET_MINIMUM_ACTIVATIONS))
+    return in_window[ACTIVATION_KEY + list(NAME_AND_PARAMETER_MATCH_COLUMNS.values())]
+
 
 def aggregate_override_endpoints(
     activations: pd.DataFrame,
     ab_segment: str,
     grain: str,
+    match: str = MATCH_BY_NAME,
 ) -> pd.DataFrame:
     """
     Average per-activation endpoints up to the requested grain and return
     a wide DataFrame pairing temp_basal with the requested AB segment.
+
+    `match` selects the activations: those of a preset matched by name (the
+    staged is_valid_name_only_* flags, the primary comparison), or by name
+    and parameters (name_and_parameter_match, the sensitivity of Test Methods
+    Section 11.9, which is reported at the "config" grain).
 
     Parameters
     ----------
@@ -440,7 +532,11 @@ def aggregate_override_endpoints(
     if ab_segment not in ("tb_to_ab_seg2", "tb_to_ab_seg3"):
         raise ValueError(f"ab_segment must be 'tb_to_ab_seg2' or 'tb_to_ab_seg3', got {ab_segment!r}")
 
-    valid_col = "is_valid_name_only_seg2" if ab_segment == "tb_to_ab_seg2" else "is_valid_name_only_seg3"
+    if match not in (MATCH_BY_NAME, MATCH_BY_NAME_AND_PARAMETERS):
+        raise ValueError(f"match must be {MATCH_BY_NAME!r} or {MATCH_BY_NAME_AND_PARAMETERS!r}, got {match!r}")
+    if match == MATCH_BY_NAME_AND_PARAMETERS and grain != "config":
+        raise ValueError("a preset matched on its name and parameters is reported at the 'config' grain")
+    valid_col = (NAME_MATCH_COLUMNS if match == MATCH_BY_NAME else NAME_AND_PARAMETER_MATCH_COLUMNS)[ab_segment]
     df = activations[activations[valid_col] == True].copy()  # noqa: E712
     df = df[df["segment"].isin(["tb_to_ab_seg1", ab_segment])].copy()
 
@@ -530,15 +626,15 @@ DOSE_RESPONSE_EPISODES_TABLE = "dose_response_episodes"
 # row per user-day, so the loaders read these unless asked for more.
 AB_DAY_FLAG_COLUMNS = [
     "_userId", "day", "diagnosis_group", "is_primary_diagnosis", "is_ab_day",
-    "is_version_eligible", "is_age_eligible", "cbg_day_count", "is_coverage_ok",
+    "is_version_eligible", "is_age_eligible", "is_settings_within_guardrails", "cbg_day_count", "is_coverage_ok",
     "is_eligible_ab_day", "is_outcome_day", "first_eligible_ab_day",
 ]
 
 
 def ab_day_predicates(frame):
-    ab, version, age, coverage = _flags(frame, "is_ab_day", "is_version_eligible",
-                                        "is_age_eligible", "is_coverage_ok")
-    eligible = ab & version & age
+    ab, version, age, settings, coverage = _flags(frame, "is_ab_day", "is_version_eligible", "is_age_eligible",
+                                                  "is_settings_within_guardrails", "is_coverage_ok")
+    eligible = ab & version & age & settings
     return pd.DataFrame({"is_eligible_ab_day": eligible, "is_outcome_day": eligible & coverage})
 
 
@@ -663,7 +759,7 @@ def prepare_extreme_preset_cohort(frame, predicate="in_extreme_cohort", diagnosi
 
 
 def load_extreme_preset_activations(spark, diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS):
-    """Every preset activation of the preset cohort's rank-1 windows with
+    """Every preset activation of the transition cohort's windows with
     its extreme-category flags (IR-6's Table IR-6b and exposure)."""
     table = f"{CATALOG}.{EXTREME_PRESET_ACTIVATIONS_TABLE}"
     frame = _coerce_numeric(spark.table(table).toPandas())
@@ -671,11 +767,11 @@ def load_extreme_preset_activations(spark, diagnosis_groups=PRIMARY_DIAGNOSIS_GR
 
 
 def dose_response_candidate_predicates(frame):
-    c1, c2, tb, ab = _flags(frame, "in_c1", "in_c2", "is_phase_tb", "is_phase_ab")
+    c1, c2, tb, ab, within = _flags(frame, "in_c1", "in_c2", "is_phase_tb", "is_phase_ab", "is_within_guardrails")
     return pd.DataFrame({
-        "in_candidate_pool": c1 | c2,
-        "in_series_C1a": c1 & tb,
-        "in_series_C1b": c1 & ab,
+        "in_candidate_pool": (c1 & within) | c2,
+        "in_series_C1a": c1 & within & tb,
+        "in_series_C1b": c1 & within & ab,
         "in_series_C2": c2,
     })
 
@@ -745,6 +841,8 @@ def load_dose_response_staged_checks(spark):
       staged_base            activations the guardrail flags call qualifying on a user whose days are all autobolus days
       activation_base        candidates the candidate table places in the C2 base
       c2_day_violations      pool candidates of C2 whose own day is not an eligible autobolus day
+      window_activations_outside_guardrails   activations of the transition windows left out of the
+                             transition-window series for being outside the guardrail or the mitigation
       qualifying_marginals   qualifying candidates at or beyond each IR-6 extreme (four counts)
 
     Computed in pandas from whole tables, so the same code runs on a Spark session and on
@@ -766,11 +864,13 @@ def load_dose_response_staged_checks(spark):
         "staged_base": int((as_bool(flags["is_qualifying"]) & as_bool(flags["is_all_days_ab"])).sum()),
         "activation_base": int(as_bool(candidates["in_c2_base"]).sum()),
         "c2_day_violations": int((~with_day["eligible"].fillna(False).astype(bool)).sum()),
+        "window_activations_outside_guardrails": int(
+            (as_bool(candidates["in_c1"]) & ~as_bool(candidates["is_within_guardrails"])).sum()),
         "qualifying_marginals": {
             "needs_low": int((matched["needs_fraction"] <= 0.15).sum()),
             "needs_high": int((matched["needs_fraction"] >= 2.00).sum()),
-            "target_low_band": int((matched["target_high"] <= 100.5).sum()),
-            "target_high_band": int((matched["target_low"] >= 179.5).sum()),
+            "target_low_band": int((matched["target_high"] <= 100.0).sum()),
+            "target_high_band": int((matched["target_low"] >= 180.0).sum()),
         },
     }
 
@@ -803,9 +903,10 @@ def load_override_cbg_traces(spark, users, preset, suffix=""):
     if not isinstance(rows, BundleTable):
         rows = rows.filter(rows["_userId"].isin(users)).filter(rows["overridePreset"] == preset)
     frame = rows.select(*OVERRIDE_CBG_TRACE_COLUMNS, "overridePreset", "is_valid_name_only_seg2",
-                        "is_starting_glucose_in_range").toPandas()
+                        "is_starting_glucose_in_range", "passes_outcome_window_coverage").toPandas()
     keep = (frame["_userId"].isin(users) & (frame["overridePreset"] == preset)
-            & as_bool(frame["is_valid_name_only_seg2"]) & as_bool(frame["is_starting_glucose_in_range"]))
+            & as_bool(frame["is_valid_name_only_seg2"]) & as_bool(frame["is_starting_glucose_in_range"])
+            & as_bool(frame["passes_outcome_window_coverage"]))
     return frame.loc[keep, OVERRIDE_CBG_TRACE_COLUMNS].reset_index(drop=True)
 
 

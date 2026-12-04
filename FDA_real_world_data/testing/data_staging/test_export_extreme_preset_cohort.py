@@ -1,11 +1,11 @@
 """Unit test for export_extreme_preset_cohort.py (Databricks).
 
-Three users: one in the preset cohort with a needs-low activation in the
+Three users: one in the transition cohort with a needs-low activation in the
 first period and a target-high activation in the second (a member of two
 marginals and one grid cell, active in different periods, CGM reaching the
 floor in the first period, thin in the second, absent in the third); one
 in the cohort with compliant presets only (no row in the cohort table); and
-one with an extreme preset whose window is outside the preset cohort (no
+one with an extreme preset whose window is outside the transition cohort (no
 rows at all). Every flag, exposure, endpoint presence, and the predicate are
 checked.
 
@@ -52,7 +52,7 @@ def segment_dates(start):
 def activation(user, when, segment, in_cohort, brsf=1.0, low=100.0, high=120.0, duration=3600):
     return (
         {"_userId": user, "override_time": when, "tb_to_ab_seg1_start": START, "segment": segment,
-         "diagnosis_group": "type1", "is_primary_diagnosis": True, "window_in_preset_cohort": in_cohort},
+         "diagnosis_group": "type1", "is_primary_diagnosis": True, "window_in_transition_cohort": in_cohort},
         {"_userId": user, "override_time": when, "duration": duration, "basalRateScaleFactor": brsf,
          "bg_target_low": low, "bg_target_high": high, "carbRatioScaleFactor": None,
          "insulinSensitivityScaleFactor": None},
@@ -100,7 +100,7 @@ try:
         segments_table=SEGMENTS_TABLE, endpoints_table=ENDPOINTS_TABLE)
 
     acts = read_test_output(spark, ACTIVATIONS_OUT)
-    assert set(acts["_userId"]) == {"member", "compliant"}, "the outside window is not in the preset cohort"
+    assert set(acts["_userId"]) == {"member", "compliant"}, "the outside window is not in the transition cohort"
     by_time = acts.set_index(["_userId", "override_time"])
     low = by_time.loc[("member", datetime(2024, 1, 3, 10))]
     high = by_time.loc[("member", datetime(2024, 1, 20, 10))]

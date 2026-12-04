@@ -59,6 +59,11 @@ try:
             "table_8_2b_nonparametric.csv",
             "table_8_2c_parametric.csv",
             "table_8_2c_nonparametric.csv",
+            "table_8_2a_by_diagnosis_group.csv",
+            "table_8_2b_parametric_by_diagnosis_group.csv",
+            "table_8_2b_nonparametric_by_diagnosis_group.csv",
+            "table_8_2c_parametric_by_diagnosis_group.csv",
+            "table_8_2c_nonparametric_by_diagnosis_group.csv",
         )
         for f in expected_outputs:
             path = os.path.join(output_dir, f)

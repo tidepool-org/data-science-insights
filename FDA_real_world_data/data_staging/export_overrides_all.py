@@ -37,7 +37,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import MMOL_TO_MGDL  # noqa: E402
+from cohort_constants import setting_mgdl_sql  # noqa: E402
 
 
 CATALOG = "dev.fda_510k_rwd"
@@ -69,8 +69,8 @@ def run(
         CAST(TRY_CAST(time_string AS TIMESTAMP) AS DATE) AS override_day,
         overridePreset,
         TRY_CAST(basalRateScaleFactor AS DOUBLE) AS basalRateScaleFactor,
-        bgTarget:low * {MMOL_TO_MGDL} AS bg_target_low,
-        bgTarget:high * {MMOL_TO_MGDL} AS bg_target_high,
+        {setting_mgdl_sql('bgTarget:low')} AS bg_target_low,
+        {setting_mgdl_sql('bgTarget:high')} AS bg_target_high,
         TRY_CAST(carbRatioScaleFactor AS DOUBLE) AS carbRatioScaleFactor,
         TRY_CAST(insulinSensitivityScaleFactor AS DOUBLE) AS insulinSensitivityScaleFactor,
         TRY_CAST(duration AS BIGINT) AS duration,

@@ -11,8 +11,8 @@ Stages, cumulative, in user-days and users:
   Loop user-days (the day universe)        every row
   Loop version gate                        passes_loop_version_gate
   CGM coverage (day eligible)              day_eligible
-  User with ≥ 10 eligible days             user_eligible
   Age gate                                 passes_age_gate
+  User with ≥ 10 days                      user_eligible (counted over the days that pass the criteria above)
   Analysis cohort                          in_analysis_cohort (equals the stage above)
   In a delivery-strategy contrast          in_strategy_contrast (§8.2 and §8.4 only)
 
@@ -57,6 +57,7 @@ from utils.data_loading import (  # noqa: E402
     HIGH_MA_FLAG,
     HIGH_MA_LABEL,
     MIN_AGE_YEARS,
+    MIN_USER_ELIGIBLE_DAYS,
     PRIMARY_DIAGNOSIS_GROUPS,
     analysis_dir,
     as_bool,
@@ -81,12 +82,12 @@ def stages(flow):
         flow.Stage("CGM coverage (day eligible)",
                    "CGM coverage ≥ 70% on the day",
                    lambda f: as_bool(f["day_eligible"])),
-        flow.Stage("User with ≥ 10 eligible days",
-                   "The user contributed at least 10 eligible user-days",
-                   lambda f: as_bool(f["user_eligible"])),
         flow.Stage("Age gate",
                    f"Age ≥ {MIN_AGE_YEARS} y on the day, or unknown",
                    lambda f: as_bool(f["passes_age_gate"])),
+        flow.Stage(f"User with ≥ {MIN_USER_ELIGIBLE_DAYS} days",
+                   f"The user has at least {MIN_USER_ELIGIBLE_DAYS} user-days that pass every criterion above",
+                   lambda f: as_bool(f["user_eligible"])),
         flow.Stage("Analysis cohort",
                    "in_analysis_cohort: every criterion above (the rows every §8 analysis starts from)",
                    lambda f: as_bool(f["in_analysis_cohort"])),

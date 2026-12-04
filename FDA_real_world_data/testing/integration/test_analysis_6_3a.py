@@ -62,7 +62,7 @@ try:
             "table_6_3a_cohort_flow.csv", "table_6_3a_cohort_flow_by_diagnosis_group.csv",
             "table_flow_transition_long.csv", "table_flow_carbohydrates.csv",
             "table_flow_preset_activations_seg2.csv", "table_flow_preset_activations_seg3.csv",
-            "table_flow_stable_autobolus.csv", "table_flow_stable_autobolus_with_guardrail.csv",
+            "table_flow_stable_autobolus.csv",
             "table_flow_durability.csv",
         }
         written = set(os.listdir(output_dir))

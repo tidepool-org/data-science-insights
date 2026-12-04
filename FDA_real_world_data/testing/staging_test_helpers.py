@@ -99,3 +99,22 @@ def make_loop_recs(user_id, start_date, n_days, dosing_mode,
         })
         rows.append(row)
     return rows
+
+
+SETTINGS_IN_EFFECT_SCHEMA = ("_userId STRING, settings_time TIMESTAMP, effect_start DATE, effect_end DATE, "
+                             "violation_count BIGINT, violations STRING")
+
+
+def setup_settings_in_effect_table(spark, table_name, records=()):
+    """Write a pump_settings_in_effect table for a test (export_pump_settings_in_effect.py).
+
+    `records` is a list of (user, effect_start, effect_end, violation_count): one pump-settings
+    record each, in effect from the first date to the last, both included. An empty list gives
+    a table with no record, under which every unit passes the guardrail criterion.
+    """
+    from datetime import datetime
+    rows = [(user, datetime(start.year, start.month, start.day, 8), start, end, int(violations), None)
+            for user, start, end, violations in records]
+    spark.createDataFrame(rows, SETTINGS_IN_EFFECT_SCHEMA).write.mode("overwrite") \
+        .option("overwriteSchema", "true").saveAsTable(table_name)
+    print(f"Setup: wrote {len(rows)} settings record(s) to {table_name}")

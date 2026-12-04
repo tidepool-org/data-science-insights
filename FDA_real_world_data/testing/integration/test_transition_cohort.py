@@ -5,8 +5,8 @@ stable_cohort, and autobolus_durability must carry the flags its design
 pins (testing/integration/archetypes.md): the version-filtered user fails
 the version gate, the thin-CGM user the coverage, the guardrail violator the
 guardrail check, the under-age user has no window at all, the Loop 3.2
-plugin-only user has a window but no CGM, the sparse-CGM preset users are in
-the preset cohort but not the transition cohort, the JAEB-linked stable
+plugin-only user has a window but no CGM, the preset users carry full CGM and
+are in the transition cohort, the JAEB-linked stable
 user carries a partner identifier, and the durability archetypes split as
 designed. The loaders' predicate assertions run on the same tables.
 
@@ -39,13 +39,16 @@ with run_pipeline.session(spark):
     for user in ("int_user_01", "int_user_02", "int_user_03"):
         assert flag(user, "in_transition_cohort"), f"{user} passes every filter"
     assert not flag("int_user_04", "passes_loop_version_gate") and not flag("int_user_04", "in_transition_cohort")
-    assert not flag("int_user_04", "in_preset_cohort"), "the version gate removes the window from every cohort"
     assert not flag("int_user_05", "passes_cgm_coverage_seg1") and not flag("int_user_05", "in_transition_cohort")
-    assert flag("int_user_05", "in_preset_cohort"), "CGM coverage is not a preset-cohort criterion"
-    assert not flag("int_user_06", "no_guardrail_violation") and not flag("int_user_06", "in_preset_cohort")
+    assert not flag("int_user_06", "no_guardrail_violation") and not flag("int_user_06", "no_guardrail_violation_in_effect"), \
+        "a violating record dated within the window is also in effect during it"
+    assert not flag("int_user_06", "in_transition_cohort")
     assert "int_user_07" not in cohort["_userId"].values, "the staging's age gate leaves no window"
+    # int_user_08 and int_user_09 are the preset archetypes. Since 2026-12-04 the preset
+    # analyses use the transition cohort's window (NMA decision D40), so the fixture gives
+    # the two full glucose data and they are in the transition cohort.
     for user in ("int_user_08", "int_user_09"):
-        assert flag(user, "in_preset_cohort") and not flag(user, "in_transition_cohort"), user
+        assert flag(user, "in_transition_cohort"), user
     assert "int_user_25" not in cohort["_userId"].values, "fails the window rule"
     assert not flag("int_user_41", "has_endpoints_seg1"), "the Loop 3.2 plugin-only user is CGM-free"
     assert flag("int_user_24", "in_transition_cohort") and not flag("int_user_24", "has_carb_data_seg1"), \
@@ -57,7 +60,7 @@ with run_pipeline.session(spark):
     activations = spark.table(run_pipeline.TABLES["transition_activation_cohort"]).toPandas()
     data_loading.assert_activation_predicates(activations)
     user_08 = activations[activations["_userId"] == "int_user_08"]
-    assert user_08["window_in_preset_cohort"].all() and user_08["in_paired_outcome_cohort_seg2"].any()
+    assert user_08["window_in_transition_cohort"].all() and user_08["in_paired_outcome_cohort_seg2"].any()
     user_09 = activations[activations["_userId"] == "int_user_09"]
     assert user_09["in_activation_cohort"].all() and not user_09["in_paired_outcome_cohort_seg2"].any(), \
         "one activation in the second period only: not valid by name"

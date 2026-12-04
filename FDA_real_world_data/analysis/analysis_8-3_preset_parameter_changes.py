@@ -26,6 +26,10 @@ Outputs:
 - Table 8.3a: Time-Weighted Preset Parameters by Delivery Strategy
 - Figure 8.3a: Paired Changes in Preset Parameters
 - Figure 8.3b: Correlation Between Parameter Changes
+- By diagnosis group (MC, 2026-12-03): Table 8.3a once per diagnosis series
+  over every diagnosis group (`table_8_3a_parametric_by_diagnosis_group.csv`,
+  `table_8_3a_nonparametric_by_diagnosis_group.csv`); a series below
+  MIN_USERS_PER_SERIES users carries its counts and no statistic
 =============================================================================
 """
 
@@ -47,7 +51,8 @@ from utils.constants import (
     FONT, COLORS_PRIMARY, COLORS_SECONDARY, COLORS_ACCENT,
 )
 from utils.statistics import test_normality, compute_paired_statistics, format_p
-from utils.data_loading import load_activation_cohort
+from utils.data_loading import PRIMARY_DIAGNOSIS_GROUPS, load_activation_cohort
+from utils.diagnosis_series import attach_diagnosis_group, tables_by_diagnosis_series
 
 # =============================================================================
 # Parameter definitions: (display_name, seg1_col, seg2_col, unit)
@@ -64,28 +69,32 @@ PARAMETERS = [
 # Data Loading
 # =============================================================================
 
-def load_data(spark, suffix: str = "") -> pd.DataFrame:
+def load_data(spark, suffix: str = "", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS) -> pd.DataFrame:
     """
     Load eligible override events, join to the nearest pre-activation CBG
     for starting-glucose filtering, then compute time-weighted parameter
     averages per (user, preset, dosing_mode).
 
     Returns a wide DataFrame with one row per (_userId, overridePreset) pair
-    that has paired values in both temp_basal and autobolus phases.
+    that has paired values in both temp_basal and autobolus phases, with the
+    user's diagnosis group as a column.
 
-    suffix='_box080' reads the parallel 0.80-box cohort tables.
+    suffix='_box080' reads the parallel 0.80-box cohort tables. The default
+    diagnosis groups are the primary cohort; None keeps every group for the
+    by-group outputs.
     """
     # ── Step 1: eligible override events ─────────────────────────────────────
     # The paired-outcome activation cohort (transition_activation_cohort):
-    # a window in the preset cohort, the temp-basal or the first autobolus
+    # a window in the transition cohort, the temp-basal or the first autobolus
     # period, a starting glucose in range by the staged flag (the CBG within
     # 30 minutes before activation, between 70 and 180 mg/dL, computed once
     # in export_overrides_from_transitions.py), and at least two same-name
     # activations in each of the two periods. Until 2026-11-05 this analysis
     # recomputed the starting glucose from valid_transition_cbg; the staged
     # flag is now the one source (docs/pipeline_map.md section 6, item 4).
-    df = load_activation_cohort(spark, suffix=suffix, predicate="in_paired_outcome_cohort_seg2")
-    df = df[[
+    activations = load_activation_cohort(spark, suffix=suffix, predicate="in_paired_outcome_cohort_seg2",
+                                         diagnosis_groups=diagnosis_groups)
+    df = activations[[
         "_userId", "override_time", "dosing_mode", "overridePreset",
         "basalRateScaleFactor", "carbRatioScaleFactor",
         "insulinSensitivityScaleFactor", "bg_target_low", "bg_target_high",
@@ -156,7 +165,8 @@ def load_data(spark, suffix: str = "") -> pd.DataFrame:
     wide = seg1_df.join(seg2_df, how="inner").reset_index()
     print(f"  Paired (user, preset) combinations: {len(wide)}")
 
-    return wide
+    # Each user's diagnosis group beside the pairs, for the by-group table.
+    return attach_diagnosis_group(wide, activations)
 
 
 # =============================================================================
@@ -201,6 +211,27 @@ def create_table_8_3a(df: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
         })
 
     return pd.DataFrame(parametric_rows), pd.DataFrame(nonparametric_rows)
+
+
+# =============================================================================
+# By diagnosis group (MC, 2026-12-03)
+# =============================================================================
+
+def create_table_8_3a_by_diagnosis(df_all_groups: pd.DataFrame, series=None) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Table 8.3a (parametric and nonparametric) once per diagnosis series.
+
+    Reads the paired (user, preset) rows of every diagnosis group (load_data
+    with diagnosis_groups=None) and builds Table 8.3a on the rows of each
+    series. A row is a user's preset, so the users of a series are counted
+    apart from its N of pairs; a series with fewer than MIN_USERS_PER_SERIES
+    users gets one row per parameter with its N of pairs and no statistic.
+    """
+    def count_rows(frame):
+        rows = [{"Parameter": name, "N": int((frame[c1].notna() & frame[c2].notna()).sum())}
+                for name, c1, c2, _ in PARAMETERS]
+        return rows, rows
+
+    return tables_by_diagnosis_series(df_all_groups, create_table_8_3a, count_rows, series, user_column="_userId")
 
 
 # =============================================================================
@@ -413,6 +444,13 @@ def run_analysis(spark, output_dir=None, suffix: str = ""):
     print("\n5. Creating Figure 8.3c...")
     create_figure_8_3c(df, f"{output_dir}/figure_8_3c_parameter_correlations.png")
 
+    print("\n6. By diagnosis group (every group loaded; Table 8.3a per series)...")
+    df_all_groups = load_data(spark, suffix=suffix, diagnosis_groups=None)
+    by_group_parametric, by_group_nonparametric = create_table_8_3a_by_diagnosis(df_all_groups)
+    by_group_parametric.to_csv(f"{output_dir}/table_8_3a_parametric_by_diagnosis_group.csv", index=False)
+    by_group_nonparametric.to_csv(f"{output_dir}/table_8_3a_nonparametric_by_diagnosis_group.csv", index=False)
+    print("\n" + by_group_parametric.to_string(index=False))
+
     print("\n" + "=" * 60)
     print("Analysis 8.3 Complete!")
     print("=" * 60)
@@ -421,6 +459,8 @@ def run_analysis(spark, output_dir=None, suffix: str = ""):
         "table_parametric": table_parametric,
         "table_nonparametric": table_nonparametric,
         "df": df,
+        "df_all_groups": df_all_groups,
+        "by_diagnosis_group": (by_group_parametric, by_group_nonparametric),
     }
 
 

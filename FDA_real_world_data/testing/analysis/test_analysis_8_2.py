@@ -51,6 +51,7 @@ def _act(user, segment, override_time, duration_s=3600, preset="Exercise",
         "segment": segment,
         "override_time": override_time,
         "duration": duration_s,
+        "outcome_window_seconds": duration_s + 7200,   # none of these is cut at the end of its period
         "overridePreset": preset,
         "is_valid_name_only_seg2": valid_seg2,
         "is_valid_name_only_seg3": valid_seg3,

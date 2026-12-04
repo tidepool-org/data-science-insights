@@ -8,10 +8,14 @@ inclusion criterion as a column instead of applying it:
   passes_loop_version_gate   a known Loop version below 3.4.0, or no version and
                              a day before 2024-07-13 (cohort_constants.loop_version_gate_sql;
                              until 2026-11-05 a WHERE clause here)
-  day_eligible               CGM coverage >= 70% on the day (export_nma_user_day_classification)
-  user_eligible              the user has >= 10 eligible days (export_nma_user_day_classification)
+  day_eligible               CGM coverage >= 70% on the day and pump settings within the
+                             guardrails (export_nma_user_day_classification)
   passes_age_gate            age >= 6 on the day, or unknown (cohort_constants.age_gate_sql;
                              until 2026-11-05 applied in the analysis loader)
+  user_eligible              the user has >= 10 days that pass the three day criteria
+                             above (computed here since 2026-12-04, NMA decision D39;
+                             until then counted over the eligible days alone, before
+                             the Loop version and age criteria)
 
 the predicates the analysis loader asserts and selects on:
 
@@ -36,7 +40,8 @@ with the classifier.
 
 §7.5 TDD reference is computed here: mean_tdd_user / median_tdd_user /
 n_eligible_days_for_tdd over the user's eligible days that pass the version
-gate (any arm; PLN-1008 §7.5 specifies the overall mean); tdd_ratio =
+gate and, since 2026-12-04, the age gate (D39) (any arm; PLN-1008 §7.5
+specifies the overall mean); tdd_ratio =
 tdd_units / mean_tdd_user, for §8.3 stratification.
 
 Inputs:
@@ -87,6 +92,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from cohort_constants import (  # noqa: E402
+    MIN_USER_ELIGIBLE_DAYS,
     PRIMARY_DIAGNOSIS_GROUPS,
     USERID_SALT,
     age_gate_sql,
@@ -185,7 +191,6 @@ WITH base AS (
     -- Eligibility criteria (from classification) and the two gates that were
     -- filters until 2026-11-05, now columns
     cls.day_eligible,
-    cls.user_eligible,
     {version_gate} AS passes_loop_version_gate,
     {age_gate} AS passes_age_gate,
     -- Classification booleans + arm membership (from classification)
@@ -261,6 +266,16 @@ WITH base AS (
     ON cls._userId = dx._userId
 ),
 
+-- The minimum number of days per user, counted over the days that pass every
+-- day criterion: the Loop version, the eligible day, and the age (D39).
+criteria AS (
+  SELECT
+    *,
+    (SUM(CASE WHEN COALESCE(passes_loop_version_gate AND day_eligible AND passes_age_gate, FALSE) THEN 1 ELSE 0 END)
+       OVER (PARTITION BY _userId) >= {MIN_USER_ELIGIBLE_DAYS}) AS user_eligible
+  FROM base
+),
+
 -- The predicates the analysis loader asserts and selects on.
 predicates AS (
   SELECT
@@ -269,18 +284,19 @@ predicates AS (
       AS in_analysis_cohort,
     COALESCE(passes_loop_version_gate AND day_eligible AND user_eligible AND passes_age_gate, FALSE)
       AND delivery_strategy IS NOT NULL AS in_strategy_contrast
-  FROM base
+  FROM criteria
 ),
 
 -- §7.5 TDD reference: per-user mean / median / count of eligible days with TDD,
--- over the days that pass the version gate (the rows the table held before the
--- gate became a column). CASE gives NULL on other rows; AVG/percentile_approx ignore NULL.
+-- over the days that pass the version gate and the age gate, the days the
+-- minimum days per user counts (D39). CASE gives NULL on other rows;
+-- AVG/percentile_approx ignore NULL.
 user_tdd_ref AS (
   SELECT
     _userId,
-    AVG(CASE WHEN day_eligible AND passes_loop_version_gate THEN tdd_units END) AS mean_tdd_user,
-    percentile_approx(CASE WHEN day_eligible AND passes_loop_version_gate THEN tdd_units END, 0.5) AS median_tdd_user,
-    SUM(CASE WHEN day_eligible AND passes_loop_version_gate AND tdd_units IS NOT NULL THEN 1 ELSE 0 END) AS n_eligible_days_for_tdd
+    AVG(CASE WHEN day_eligible AND passes_loop_version_gate AND passes_age_gate THEN tdd_units END) AS mean_tdd_user,
+    percentile_approx(CASE WHEN day_eligible AND passes_loop_version_gate AND passes_age_gate THEN tdd_units END, 0.5) AS median_tdd_user,
+    SUM(CASE WHEN day_eligible AND passes_loop_version_gate AND passes_age_gate AND tdd_units IS NOT NULL THEN 1 ELSE 0 END) AS n_eligible_days_for_tdd
   FROM predicates
   GROUP BY _userId
 )

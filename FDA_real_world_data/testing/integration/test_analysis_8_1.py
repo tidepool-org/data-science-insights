@@ -6,7 +6,7 @@ wrapper so the analysis reads the `test_*`-prefixed tables instead of prod.
 
 Predicted output (per archetypes.md):
 - int_user_01, _02, _03 survive cohort filters; named drops 04/05/06 absent.
-- int_user_08, _09 also drop (sparse cbg < 70% gate; added for 8-2).
+- int_user_08, _09 are kept (the preset archetypes carry full CBG since 2026-12-04, D40).
 - Other transition-cohort archetypes (12-16) pass cohort and contribute to
   N — they're added for other analyses (8-5, 8-8) but don't perturb the
   three named TIR/hypo-event values for 01/02/03.
@@ -83,13 +83,13 @@ try:
             assert dropped not in user_ids, f"{dropped} should be dropped; it's still in df"
         print("PASS: int_user_04 (version), _05 (cbg coverage), _06 (guardrail), _07 (age<6) dropped")
 
-        # Sparse-CBG archetypes added for 8-2 (int_user_08, _09) should
-        # also drop from 8-1 via the per-segment CBG-coverage gate.
-        for dropped in ("int_user_08", "int_user_09"):
-            assert dropped not in user_ids, (
-                f"{dropped} should be dropped by 8-1's cbg-coverage gate; it's still in df"
-            )
-        print("PASS: int_user_08, _09 dropped (sparse-cbg, 8-2 archetypes)")
+        # The preset archetypes (int_user_08, _09) carry full CBG since 2026-12-04, because
+        # the preset analyses use the window this comparison analyzes (NMA decision D40).
+        for kept in ("int_user_08", "int_user_09"):
+            assert kept in user_ids, f"{kept} carries full CBG and passes every criterion; it is missing from df"
+            row = _row_for(df, kept)
+            assert row["tir_seg1"] == 100.0 and row["tir_seg2"] == 100.0, (kept, row["tir_seg1"], row["tir_seg2"])
+        print("PASS: int_user_08, _09 kept (the preset archetypes, full CBG at 100% time in range)")
 
         # ── TIR assertions ────────────────────────────────────────────────
         u1 = _row_for(df, "int_user_01")

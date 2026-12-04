@@ -24,9 +24,11 @@ from cohort_constants import (  # noqa: E402
     jaeb_link_sql,
     age_gate_sql,
     age_years_sql,
+    years_with_diabetes_sql,
     loop_version_gate_sql,
 )
 
+from export_pump_settings_in_effect import PUMP_SETTINGS_IN_EFFECT_TABLE, violations_in_effect_sql  # noqa: E402
 
 CATALOG = "dev.fda_510k_rwd"
 
@@ -50,6 +52,8 @@ def run(
     diagnosis_table=f"{CATALOG}.user_diagnosis_type",
     jaeb_table="dev.default.jaeb_upload_to_userid",
     bddp_table="dev.default.bddp_sample_all_2",
+    settings_table=PUMP_SETTINGS_IN_EFFECT_TABLE,
+    apply_version_gate=True,
 ):
     """One row per Loop user with the adoption-durability facts and, since
     2026-11-05, the cohort criteria as columns (execution plan Step 3: this
@@ -64,8 +68,21 @@ def run(
     those days, and a user's first day on a later version ends the user's
     data for this population. Every user of the day table still has a row;
     has_version_eligible_days is FALSE for a user with no such day, whose
-    other facts are NULL."""
-    version_gate = loop_version_gate_sql("version_int", "day")
+    other facts are NULL.
+
+    Since 2026-12-03 a day is also read only when the pump settings in effect
+    on it are within the guardrails (export_pump_settings_in_effect.py; a day
+    with no settings record in effect passes), the same form as the version
+    gate: a day that fails is not a day of this population.
+
+    apply_version_gate=False builds the sensitivity with no Loop version
+    criterion (MC, 2026-12-04): every day of the day table is read, the days
+    on the limit version and later included, so a user is followed past the
+    upgrade. The pump-settings criterion still applies."""
+    day_settings = violations_in_effect_sql(
+        f"SELECT DISTINCT _userId, day AS unit_start, day AS unit_end FROM {loop_recommendations_table}",
+        settings_table)
+    version_gate = loop_version_gate_sql("version_int", "day") if apply_version_gate else "TRUE"
     primary_groups = ", ".join(f"'{g}'" for g in PRIMARY_DIAGNOSIS_GROUPS)
     diagnosis_group = diagnosis_group_sql(
         "d.diagnosis_type", is_lada_sql("d.diagnosis_patients", "d.diagnosis_seagull")
@@ -94,15 +111,21 @@ def run(
       FROM {loop_recommendations_table}
     ),
 
-    -- The days read: those that pass the Loop version gate on the day.
+    day_settings AS ({day_settings}),
+
+    -- The days read: those that pass the Loop version gate on the day and
+    -- have no pump-settings guardrail violation in effect.
     daily_flags AS (
       SELECT
-        _userId,
-        day,
+        r._userId,
+        r.day,
         -- the day class of export_loop_recommendations.py
-        is_autobolus_day AS is_autobolus
-      FROM {loop_recommendations_table}
+        r.is_autobolus_day AS is_autobolus
+      FROM {loop_recommendations_table} r
+      LEFT JOIN day_settings ds
+        ON ds._userId = r._userId AND ds.unit_start = r.day
       WHERE {version_gate}
+        AND COALESCE(ds.guardrail_violations_in_effect, 0) = 0
     ),
 
     user_bounds AS (
@@ -300,7 +323,7 @@ def run(
       dd.diagnosis_date,
       g.gender,
       {age_at_adoption} AS age_at_adoption,
-      ROUND(DATEDIFF(a.adoption_date, dd.diagnosis_date) / 365.25, 1) AS years_lwd_at_adoption,
+      {years_with_diabetes_sql("a.adoption_date", "dd.diagnosis_date")} AS years_lwd_at_adoption,
       -- The age gate at adoption (cohort_constants.MIN_AGE_YEARS; unknown
       -- date of birth kept).
       {age_gate} AS is_age_eligible,

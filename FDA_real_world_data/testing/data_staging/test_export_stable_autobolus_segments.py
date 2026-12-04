@@ -1,16 +1,18 @@
 """
 Unit test for export_stable_autobolus_segments.py.
 
-Tests: a user's segment is the earliest 14-day window in which every calendar
-day is an autobolus day, starting at least 30 days after the user's first
-autobolus day (PLN-1001 Analysis 6; MC, 2026-10-30). One row per qualifying
+Tests: a user's candidate segments are the 14-day windows in which every
+calendar day is an autobolus day, starting at least 30 days after the user's
+first autobolus day (PLN-1001 Analysis 6; MC, 2026-10-30). The segment kept is
+the earliest candidate that passes the criteria of the stable cohort, and the
+earliest candidate when none passes (2026-12-04, D40). One row per qualifying
 user; every other user is absent.
 
 Run on Databricks.
 """
 
 import sys
-from datetime import date
+from datetime import date, datetime, timedelta
 
 from pyspark.sql import SparkSession  # type: ignore
 
@@ -27,6 +29,7 @@ from staging_test_helpers import (  # noqa: E402
     TEST_SCHEMA,
     make_loop_recs,
     read_test_output,
+    setup_settings_in_effect_table,
     setup_test_table,
     teardown_test_tables,
 )
@@ -37,9 +40,11 @@ spark = SparkSession.builder.getOrCreate()
 RECS_TABLE = f"{TEST_SCHEMA}._test_sas_recs"
 DATES_TABLE = f"{TEST_SCHEMA}._test_sas_dates"
 GENDER_TABLE = f"{TEST_SCHEMA}._test_sas_gender"
+CBG_TABLE = f"{TEST_SCHEMA}._test_sas_cbg"
+SETTINGS_TABLE = f"{TEST_SCHEMA}._test_sas_settings"
 OUTPUT_TABLE = f"{TEST_SCHEMA}._test_sas_output"
 
-ALL_TABLES = [RECS_TABLE, DATES_TABLE, GENDER_TABLE, OUTPUT_TABLE]
+ALL_TABLES = [RECS_TABLE, DATES_TABLE, GENDER_TABLE, CBG_TABLE, SETTINGS_TABLE, OUTPUT_TABLE]
 
 # --- Test data ---
 # Production WHERE clause (export_stable_autobolus_segments.py:105-106) filters on:
@@ -78,7 +83,18 @@ recs_rows = (
     # (days 30-43) holds days of both, and carries the higher version.
     + make_loop_recs("user_upgrades", date(2025, 1, 1), n_days=35, dosing_mode="autobolus")
     + make_loop_recs("user_upgrades", date(2025, 2, 5), n_days=10, dosing_mode="autobolus", loop_version="3.4.0")
+    # user_falls_back: 60 AB days (days 0-59), so 17 candidate windows (starting days 30-46).
+    # Glucose data begins on day 40 at 288 readings a day, so a window starting on day s holds
+    # 288 x (s - 26) readings: the windows starting on days 30-35 are below the coverage
+    # minimum and the earliest that passes starts on day 36, the seventh candidate.
+    + make_loop_recs("user_falls_back", date(2025, 1, 1), n_days=60, dosing_mode="autobolus")
 )
+
+# Glucose readings: only user_falls_back has any, so every other user has no candidate
+# that passes and keeps the earliest. One reading every five minutes from day 40 to day 59.
+CBG_START = datetime(2025, 1, 1) + timedelta(days=40)
+cbg_rows = [{"_userId": "user_falls_back", "cbg_timestamp": CBG_START + timedelta(minutes=5 * n),
+             "cbg_mg_dl": 120.0, "is_plausible": True} for n in range(20 * 288)]
 
 dates_rows = [
     {"userid": "user_qualifies", "dob": date(1990, 6, 15), "diagnosis_date": date(2005, 3, 1)},
@@ -88,6 +104,7 @@ dates_rows = [
     {"userid": "user_missing_day", "dob": date(1989, 1, 1), "diagnosis_date": date(2004, 1, 1)},
     {"userid": "user_partial_ab", "dob": date(1988, 1, 1), "diagnosis_date": date(2003, 1, 1)},
     {"userid": "user_no_ab", "dob": date(1992, 1, 1), "diagnosis_date": date(2010, 1, 1)},
+    {"userid": "user_falls_back", "dob": date(1990, 1, 1), "diagnosis_date": date(2005, 1, 1)},
 ]
 
 gender_rows = [
@@ -105,6 +122,8 @@ try:
     setup_test_table(spark, RECS_TABLE, recs_rows)
     setup_test_table(spark, DATES_TABLE, dates_rows)
     setup_test_table(spark, GENDER_TABLE, gender_rows)
+    setup_test_table(spark, CBG_TABLE, cbg_rows)
+    setup_settings_in_effect_table(spark, SETTINGS_TABLE, [])
 
     run(
         spark,
@@ -112,19 +131,21 @@ try:
         loop_recommendations_table=RECS_TABLE,
         user_dates_table=DATES_TABLE,
         user_gender_table=GENDER_TABLE,
+        loop_cbg_table=CBG_TABLE,
+        settings_table=SETTINGS_TABLE,
     )
 
     result = read_test_output(spark, OUTPUT_TABLE)
 
     # 1. Only the two users with a full window starting ≥30 days after first AB survive.
     user_ids = set(result["_userId"].tolist())
-    assert user_ids == {"user_qualifies", "user_gap_then_window", "user_upgrades"}, (
-        f"expected user_qualifies, user_gap_then_window, and user_upgrades, got {user_ids}"
+    assert user_ids == {"user_qualifies", "user_gap_then_window", "user_upgrades", "user_falls_back"}, (
+        f"expected user_qualifies, user_gap_then_window, user_upgrades, and user_falls_back, got {user_ids}"
     )
-    print(f"PASS: only the three qualifying users after filters ({len(result)} row(s))")
+    print(f"PASS: only the four qualifying users after filters ({len(result)} row(s))")
 
     # 2. Exactly one row per user (QUALIFY picks earliest qualifying segment).
-    for user in ("user_qualifies", "user_gap_then_window", "user_upgrades"):
+    for user in ("user_qualifies", "user_gap_then_window", "user_upgrades", "user_falls_back"):
         n_rows = int((result["_userId"] == user).sum())
         assert n_rows == 1, f"expected 1 row for {user}, got {n_rows}"
     print("PASS: one row per user")
@@ -167,6 +188,22 @@ try:
         f"user_upgrades: a window holding days of two versions carries the higher, got {upgraded['max_loop_version_int']}"
     )
     print("PASS: max_loop_version_int is the highest version of the segment's days")
+
+    # 4c. The fallback. A user with no candidate that passes keeps the earliest, marked as
+    #     not passing; user_falls_back keeps the earliest candidate with enough glucose data.
+    for user in ("user_qualifies", "user_gap_then_window", "user_upgrades"):
+        kept = result[result["_userId"] == user].iloc[0]
+        assert int(kept["period_number"]) == 1 and not bool(kept["passes_period_criteria"]), (
+            f"{user}: no glucose data, so no candidate passes and the earliest is kept; got "
+            f"period_number={kept['period_number']} passes={kept['passes_period_criteria']}")
+    fallback = result[result["_userId"] == "user_falls_back"].iloc[0]
+    assert str(fallback["segment_start"]) == "2025-02-06" and str(fallback["segment_end"]) == "2025-02-19", (
+        f"user_falls_back: expected the window of days 36-49, got {fallback['segment_start']}..{fallback['segment_end']}")
+    assert bool(fallback["passes_period_criteria"]), "the kept period passes every criterion"
+    assert int(fallback["period_number"]) == 7 and int(fallback["candidate_periods"]) == 17, (
+        f"user_falls_back: seventh of 17 candidates, got {fallback['period_number']} of {fallback['candidate_periods']}")
+    assert int(fallback["days_since_first_ab"]) == 36
+    print("PASS: the earliest passing candidate is kept, and the earliest candidate when none passes")
 
     # 5. Demographics joined correctly.
     assert row["gender"] == "F", f"expected gender F, got {row['gender']}"

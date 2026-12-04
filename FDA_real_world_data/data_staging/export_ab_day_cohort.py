@@ -62,9 +62,11 @@ from cohort_constants import (  # noqa: E402
     is_lada_sql,
     loop_version_gate_sql,
     age_years_sql,
+    day_of_time_sql,
     MIN_DAILY_CBG_COUNT,
 )
 
+from export_pump_settings_in_effect import PUMP_SETTINGS_IN_EFFECT_TABLE, violations_in_effect_sql  # noqa: E402
 
 CATALOG = "dev.fda_510k_rwd"
 
@@ -80,7 +82,13 @@ def run(
     user_dates_table="dev.default.bddp_user_dates",
     diagnosis_table=f"{CATALOG}.user_diagnosis_type",
     min_daily_cbg_count=MIN_DAILY_CBG_COUNT,
+    settings_table=PUMP_SETTINGS_IN_EFFECT_TABLE,
+    day_shift_hours=0,
 ):
+    # The day a glucose reading falls on. A day-shifted build (NMA decision
+    # D45) passes the shift here and the day table and settings table built
+    # with the same shift.
+    reading_day = day_of_time_sql("cbg_timestamp", day_shift_hours)
     primary_groups = ", ".join(f"'{g}'" for g in PRIMARY_DIAGNOSIS_GROUPS)
     diagnosis_group = diagnosis_group_sql(
         "dx.diagnosis_type", is_lada_sql("dx.diagnosis_patients", "dx.diagnosis_seagull")
@@ -88,11 +96,20 @@ def run(
     version_gate = loop_version_gate_sql("t.version_int", "t.day")
     age_gate = age_gate_sql(age_years_sql("t.day", "d.dob"))
 
+    # The pump-settings guardrail violations in effect on each day (MC,
+    # 2026-12-03: the guardrail criterion applies in every population). A day
+    # with no settings record in effect has none and passes.
+    day_settings = violations_in_effect_sql(
+        f"SELECT DISTINCT _userId, day AS unit_start, day AS unit_end FROM {loop_recommendations_table}",
+        settings_table)
+
     spark.sql(f"""
     --begin-sql
     CREATE OR REPLACE TABLE {output_table} AS
 
     WITH
+
+    day_settings AS ({day_settings}),
 
     -- Every day of every Loop user with a recognised dose; the diagnosis
     -- group rides along as a column.
@@ -113,11 +130,11 @@ def run(
     day_cbg AS (
       SELECT
         _userId,
-        CAST(cbg_timestamp AS DATE) AS day,
+        {reading_day} AS day,
         COUNT(*) AS cbg_day_count
       FROM {loop_cbg_table}
       WHERE is_plausible
-      GROUP BY _userId, CAST(cbg_timestamp AS DATE)
+      GROUP BY _userId, {reading_day}
     ),
 
     flagged AS (
@@ -130,8 +147,13 @@ def run(
         t.is_autobolus_day = 1 AS is_ab_day,
         {version_gate} AS is_version_eligible,
         {age_gate} AS is_age_eligible,
-        COALESCE(c.cbg_day_count, 0) AS cbg_day_count
+        COALESCE(c.cbg_day_count, 0) AS cbg_day_count,
+        COALESCE(ds.settings_records_in_effect, 0) AS settings_records_in_effect,
+        COALESCE(ds.guardrail_violations_in_effect, 0) AS guardrail_violations_in_effect,
+        COALESCE(ds.guardrail_violations_in_effect, 0) = 0 AS is_settings_within_guardrails
       FROM user_days t
+      LEFT JOIN day_settings ds
+        ON ds._userId = t._userId AND ds.unit_start = t.day
       LEFT JOIN diagnosis g
         ON t._userId = g._userId
       LEFT JOIN {user_dates_table} d
@@ -143,7 +165,7 @@ def run(
     eligible AS (
       SELECT
         *,
-        (is_ab_day AND is_version_eligible AND is_age_eligible)
+        (is_ab_day AND is_version_eligible AND is_age_eligible AND is_settings_within_guardrails)
           AS is_eligible_ab_day,
         (cbg_day_count >= {min_daily_cbg_count}) AS is_coverage_ok
       FROM flagged

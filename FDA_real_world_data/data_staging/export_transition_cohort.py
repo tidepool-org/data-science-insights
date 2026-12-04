@@ -16,24 +16,65 @@ Criteria, in the order the issued Table 6.3a lists them:
   passes_loop_version_gate                  cohort_constants.loop_version_gate_sql
   passes_age_gate                           cohort_constants.age_gate_sql
   passes_cgm_coverage_seg1, _seg2           cbg_count >= MIN_CBG_COUNT
-  no_guardrail_violation                    no pump-settings guardrail
-                                            violation in the window
+  passes_daily_cgm_coverage_seg1, _seg2     every day of the period holds
+                                            MIN_DAILY_CBG_COUNT plausible
+                                            readings or more (the optional
+                                            per-day rule, below)
+  no_guardrail_violation_in_effect          no guardrail violation in the pump
+                                            settings in effect during the
+                                            window, a record written before it
+                                            and still in force included. The
+                                            criterion of the cohort since
+                                            2026-12-04 (NMA decision D54), as
+                                            in every other population (D37)
+  no_guardrail_violation                    the former criterion: no violation
+                                            in the records dated within the
+                                            window; carried for comparison and
+                                            not applied
   has_carb_data_seg1, has_carb_data_seg2    at least one plausible food entry
                                             in the period (analysis 8-8)
 
 and the predicates the loaders assert:
 
   passes_window_criteria   version, age, both periods' endpoints and coverage,
-                           no violation
+                           no violation in the settings in effect
   is_best_window           the lowest segment_rank among the user's windows
                            that pass passes_window_criteria
   in_transition_cohort     passes_window_criteria AND is_best_window
                            (analyses 8-1, 8-5, 8-8, Table 6.3a; every
-                           diagnosis group, the loader selects the groups)
-  in_preset_cohort         version, age, no violation, segment_rank = 1
-                           (the segment population of 8-2, 8-3, 8-4, IR-1;
-                           overrides_by_segment holds rank-1 windows only)
+                           diagnosis group, the loader selects the groups).
+                           Since 2026-12-04 (NMA decision D40) also the
+                           window of the preset analyses (8-2, 8-3, 8-4,
+                           IR-1, IR-6, IR-6B): export_overrides_from_
+                           transitions.py stages the activations of this
+                           window. Until then those analyses read the
+                           rank-1 window that passed version, age, and
+                           pump settings, with no glucose criterion and
+                           no fallback (the column in_preset_cohort, gone).
   in_carb_cohort           in_transition_cohort AND carb data in both periods
+
+The per-day coverage rule (MC, 2026-12-03: "give option to do both and
+compare flag which windows pass in the tables"). The period rule above lets a
+period pass with single days that hold few readings or none. The per-day rule
+adds that every one of the 28 days holds the day floor used elsewhere
+(cohort_constants.MIN_DAILY_CBG_COUNT). The table carries both, so the two
+cohorts can be run and compared from one staging:
+
+  days_covered_seg1, _seg2          days of the period at or above the floor
+  passes_window_criteria_daily      passes_window_criteria AND every day of
+                                    both periods covered
+  is_best_window_daily              the lowest segment_rank among the user's
+                                    windows that pass the per-day rule (a
+                                    user whose best window fails it falls
+                                    back to the next that passes)
+  in_transition_cohort_daily        passes_window_criteria_daily AND
+                                    is_best_window_daily
+  in_carb_cohort_daily              that, AND carb data in both periods
+
+The period rule remains the rule of every analysis unless a loader is asked
+for the per-day one (analysis/utils/data_loading.py, coverage_rule). A day is
+a UTC date, the plausible readings of the cleaned glucose table are counted,
+one per five-minute interval, and a day with no reading is a day not covered.
 
 The diagnosis group is a column, never a filter (MC, 2026-10-29): the type-1
 primary and the by-group appendix read the same table.
@@ -71,12 +112,15 @@ from cohort_constants import (  # noqa: E402
     CARB_ENTRY_MAX_GRAMS,
     CARB_ENTRY_MIN_GRAMS,
     MIN_CBG_COUNT,
+    MIN_DAILY_CBG_COUNT,
     PRIMARY_DIAGNOSIS_GROUPS,
+    SEGMENT_DAYS,
     age_gate_sql,
     diagnosis_group_sql,
     is_lada_sql,
     loop_version_gate_sql,
 )
+from export_pump_settings_in_effect import PUMP_SETTINGS_IN_EFFECT_TABLE, violations_in_effect_sql  # noqa: E402
 
 CATALOG = "dev.fda_510k_rwd"
 
@@ -95,6 +139,8 @@ def run(
     guardrails_table=None,
     carbs_table=None,
     diagnosis_table=f"{CATALOG}.user_diagnosis_type",
+    cbg_table=f"{CATALOG}.loop_cbg",
+    settings_table=PUMP_SETTINGS_IN_EFFECT_TABLE,
     zero_version_is_missing=True,
 ):
     """Build the cohort table for one window build.
@@ -120,10 +166,20 @@ def run(
         "d.diagnosis_type", is_lada_sql("d.diagnosis_patients", "d.diagnosis_seagull")
     )
 
+    # The pump-settings guardrail violations in effect on any day of the
+    # window, including a record written before it. Carried beside the
+    # window-dated check and not applied (MC, 2026-12-03: staged as a second
+    # flag first, to see how many windows it would move).
+    window_settings = violations_in_effect_sql(
+        f"SELECT _userId, tb_to_ab_seg1_start AS unit_start, tb_to_ab_seg2_end AS unit_end FROM {segments_table}",
+        settings_table)
+
     spark.sql(f"""
     --begin-sql
     CREATE OR REPLACE TABLE {output_table} AS
     WITH
+
+    window_settings AS ({window_settings}),
 
     -- Every window the search kept, with the facts the criteria read.
     windows AS (
@@ -157,6 +213,32 @@ def run(
         MAX(CASE WHEN segment = '{SEGMENT_2}' THEN CAST(cbg_count AS BIGINT) END) AS cbg_count_seg2
       FROM {endpoints_table}
       GROUP BY _userId, tb_to_ab_seg1_start
+    ),
+
+    -- The days of each period that hold the day floor of plausible readings
+    -- (the per-day coverage rule). Readings are counted per UTC day for the
+    -- users with a window; a day with no reading has no row and is not
+    -- counted as covered.
+    day_readings AS (
+      SELECT c._userId, CAST(c.cbg_timestamp AS DATE) AS day, COUNT(*) AS readings
+      FROM {cbg_table} c
+      WHERE c.is_plausible
+        AND c._userId IN (SELECT DISTINCT _userId FROM windows)
+      GROUP BY c._userId, CAST(c.cbg_timestamp AS DATE)
+    ),
+
+    period_days_covered AS (
+      SELECT
+        w._userId,
+        w.tb_to_ab_seg1_start,
+        SUM(CASE WHEN d.day <= w.tb_to_ab_seg1_end THEN 1 ELSE 0 END) AS days_covered_seg1,
+        SUM(CASE WHEN d.day > w.tb_to_ab_seg1_end THEN 1 ELSE 0 END) AS days_covered_seg2
+      FROM windows w
+      INNER JOIN day_readings d
+        ON d._userId = w._userId
+       AND d.day BETWEEN w.tb_to_ab_seg1_start AND w.tb_to_ab_seg2_end
+       AND d.readings >= {MIN_DAILY_CBG_COUNT}
+      GROUP BY w._userId, w.tb_to_ab_seg1_start
     ),
 
     -- Pump-settings guardrail violations in the window, summed over its
@@ -202,8 +284,15 @@ def run(
         pe.cbg_count_seg2,
         COALESCE(pe.cbg_count_seg1, 0) >= {MIN_CBG_COUNT} AS passes_cgm_coverage_seg1,
         COALESCE(pe.cbg_count_seg2, 0) >= {MIN_CBG_COUNT} AS passes_cgm_coverage_seg2,
+        COALESCE(pd.days_covered_seg1, 0) AS days_covered_seg1,
+        COALESCE(pd.days_covered_seg2, 0) AS days_covered_seg2,
+        COALESCE(pd.days_covered_seg1, 0) >= {SEGMENT_DAYS} AS passes_daily_cgm_coverage_seg1,
+        COALESCE(pd.days_covered_seg2, 0) >= {SEGMENT_DAYS} AS passes_daily_cgm_coverage_seg2,
         COALESCE(v.guardrail_violations, 0) AS guardrail_violations,
         COALESCE(v.guardrail_violations, 0) = 0 AS no_guardrail_violation,
+        COALESCE(ws.settings_records_in_effect, 0) AS settings_records_in_effect,
+        COALESCE(ws.guardrail_violations_in_effect, 0) AS guardrail_violations_in_effect,
+        COALESCE(ws.guardrail_violations_in_effect, 0) = 0 AS no_guardrail_violation_in_effect,
         COALESCE(c.carb_entries_seg1, 0) AS carb_entries_seg1,
         COALESCE(c.carb_entries_seg2, 0) AS carb_entries_seg2,
         COALESCE(c.carb_entries_seg1, 0) > 0 AS has_carb_data_seg1,
@@ -211,8 +300,12 @@ def run(
       FROM windows w
       LEFT JOIN period_endpoints pe
         ON w._userId = pe._userId AND w.tb_to_ab_seg1_start = pe.tb_to_ab_seg1_start
+      LEFT JOIN period_days_covered pd
+        ON w._userId = pd._userId AND w.tb_to_ab_seg1_start = pd.tb_to_ab_seg1_start
       LEFT JOIN window_violations v
         ON w._userId = v._userId AND w.tb_to_ab_seg1_start = v.tb_to_ab_seg1_start
+      LEFT JOIN window_settings ws
+        ON w._userId = ws._userId AND w.tb_to_ab_seg1_start = ws.unit_start
       LEFT JOIN period_carbs c
         ON w._userId = c._userId AND w.tb_to_ab_seg1_start = c.tb_to_ab_seg1_start
       LEFT JOIN diagnosis dg
@@ -225,9 +318,12 @@ def run(
         passes_loop_version_gate AND passes_age_gate
           AND has_endpoints_seg1 AND has_endpoints_seg2
           AND passes_cgm_coverage_seg1 AND passes_cgm_coverage_seg2
-          AND no_guardrail_violation AS passes_window_criteria,
+          AND no_guardrail_violation_in_effect AS passes_window_criteria,
         passes_loop_version_gate AND passes_age_gate
-          AND no_guardrail_violation AND segment_rank = 1 AS in_preset_cohort
+          AND has_endpoints_seg1 AND has_endpoints_seg2
+          AND passes_cgm_coverage_seg1 AND passes_cgm_coverage_seg2
+          AND no_guardrail_violation_in_effect
+          AND passes_daily_cgm_coverage_seg1 AND passes_daily_cgm_coverage_seg2 AS passes_window_criteria_daily
       FROM criteria
     ),
 
@@ -242,7 +338,14 @@ def run(
             PARTITION BY _userId, passes_window_criteria
             ORDER BY segment_rank, tb_to_ab_seg1_start
           )
-        END AS passing_rank
+        END AS passing_rank,
+        -- The same choice under the per-day coverage rule.
+        CASE WHEN passes_window_criteria_daily THEN
+          ROW_NUMBER() OVER (
+            PARTITION BY _userId, passes_window_criteria_daily
+            ORDER BY segment_rank, tb_to_ab_seg1_start
+          )
+        END AS passing_rank_daily
       FROM predicates
     )
 
@@ -269,8 +372,15 @@ def run(
       passes_age_gate,
       passes_cgm_coverage_seg1,
       passes_cgm_coverage_seg2,
+      days_covered_seg1,
+      days_covered_seg2,
+      passes_daily_cgm_coverage_seg1,
+      passes_daily_cgm_coverage_seg2,
       guardrail_violations,
       no_guardrail_violation,
+      settings_records_in_effect,
+      guardrail_violations_in_effect,
+      no_guardrail_violation_in_effect,
       carb_entries_seg1,
       carb_entries_seg2,
       has_carb_data_seg1,
@@ -278,9 +388,13 @@ def run(
       passes_window_criteria,
       COALESCE(passing_rank = 1, FALSE) AS is_best_window,
       passes_window_criteria AND COALESCE(passing_rank = 1, FALSE) AS in_transition_cohort,
-      in_preset_cohort,
       passes_window_criteria AND COALESCE(passing_rank = 1, FALSE)
-        AND has_carb_data_seg1 AND has_carb_data_seg2 AS in_carb_cohort
+        AND has_carb_data_seg1 AND has_carb_data_seg2 AS in_carb_cohort,
+      passes_window_criteria_daily,
+      COALESCE(passing_rank_daily = 1, FALSE) AS is_best_window_daily,
+      passes_window_criteria_daily AND COALESCE(passing_rank_daily = 1, FALSE) AS in_transition_cohort_daily,
+      passes_window_criteria_daily AND COALESCE(passing_rank_daily = 1, FALSE)
+        AND has_carb_data_seg1 AND has_carb_data_seg2 AS in_carb_cohort_daily
     FROM ranked
     ;
     """)
@@ -298,6 +412,7 @@ if __name__ == "__main__":
     _parser.add_argument("--guardrails_table", default=None)
     _parser.add_argument("--carbs_table", default=None)
     _parser.add_argument("--diagnosis_table", default=f"{CATALOG}.user_diagnosis_type")
+    _parser.add_argument("--cbg_table", default=f"{CATALOG}.loop_cbg")
     _parser.add_argument("--zero_version_is_known", action="store_true",
                          help="gate a version of 0 as a known version, the loader before 2026-10-30 (issued-vintage builds)")
     _args, _ = _parser.parse_known_args()
@@ -310,5 +425,6 @@ if __name__ == "__main__":
         guardrails_table=_args.guardrails_table,
         carbs_table=_args.carbs_table,
         diagnosis_table=_args.diagnosis_table,
+        cbg_table=_args.cbg_table,
         zero_version_is_missing=not _args.zero_version_is_known,
     )

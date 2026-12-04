@@ -5,6 +5,10 @@ Runs, in this order, each analysis owning and wiping its output folder:
   per window build (the primary by default; --boxes for the variants)
     6-3a   Table 6.3a and the cohort flows of every population
     8-1, 8-2, 8-3, 8-4, 8-5, 8-8, IR-1   the transition analyses
+  once, on the primary window build
+    11-7   the comparison of the dosing strategies (8-1) with the day coverage
+           requirement on every day of the window (Test Methods Section 11.7);
+           written to outputs/analysis_8_1_daily_coverage beside 8-1's folder
   per durability coverage build (--coverages; every one by default)
     8-7    adoption durability
   once
@@ -15,6 +19,7 @@ Runs, in this order, each analysis owning and wiping its output folder:
   once, last (2026-11-17), on the production nma_user_day_analysis_ready table
     nma-7-1      the PLN-1008 cohort flow
     nma-8-1 to nma-8-4, nma-8-supp   the PLN-1008 analyses, each its three cohorts
+    nma-11-6                         the day boundary sensitivity of the PLN-1008 paired comparison
 
 and writes outputs/run_manifest.json: the run time, the Spark version, the
 hash of the code tree it ran from (production_runs/tree_manifest.py; the
@@ -72,6 +77,13 @@ TRANSITION_ANALYSES = [
     ("8-8", "analysis_8-8_carbohydrate_consumption_consistency.py"),
     ("ir-1", "analysis_ir-1_preset_characterization.py"),
 ]
+# The sensitivity analyses of the transition comparison that are a second run of an
+# analysis with one argument changed: (name, file, the argument). Each runs once, on the
+# primary window build, and writes to its own output folder.
+TRANSITION_SENSITIVITY_ANALYSES = [
+    # Test Methods Section 11.7 (NMA decisions D33 and D38): every day of the window at the day floor
+    ("11-7", TRANSITION_ANALYSES[1][1], {"coverage_rule": "daily"}),
+]
 DURABILITY_ANALYSIS = ("8-7", "analysis_8-7_autobolus_adoption_durability.py")
 STABLE_ANALYSIS = ("8-6", "analysis_8-6_socioeconomic_subgroup_analysis.py")
 # The interactive-review analyses, after the PLN-1001 ones, each once on the
@@ -93,15 +105,19 @@ NMA_ANALYSES = [
     ("nma-8-3", "analysis_nma_8-3_tdd_stratified.py"),
     ("nma-8-4", "analysis_nma_8-4_by_delivery_strategy_stratified.py"),
     ("nma-8-supp", "analysis_nma_8-supp_finding_explanation.py"),
+    # the day boundary sensitivity (NMA decision D45): needs the snapshots of the shifted cohort
+    # tables, which the staging step nma_day_boundary writes
+    ("nma-11-6", "analysis_nma_11-6_day_boundary_sensitivity.py"),
 ]
-ANALYSIS_NAMES = ([name for name, _ in TRANSITION_ANALYSES] + [DURABILITY_ANALYSIS[0], STABLE_ANALYSIS[0]]
+ANALYSIS_NAMES = ([name for name, _ in TRANSITION_ANALYSES] + [name for name, _, _ in TRANSITION_SENSITIVITY_ANALYSES]
+                  + [DURABILITY_ANALYSIS[0], STABLE_ANALYSIS[0]]
                   + [name for name, _ in INTERACTIVE_REVIEW_ANALYSES] + [name for name, _ in NMA_ANALYSES])
 
 # The window builds and the coverage builds, by suffix (run_all_boxes.py and
 # run_all_coverages.py name them); the default window build is the primary
 # only, the default coverage builds every one (as the staging driver).
 BOX_SUFFIXES = ["", "_box070", "_box090"]
-COVERAGE_SUFFIXES = ["", "_cov070", "_cov090"]
+COVERAGE_SUFFIXES = ["", "_cov070", "_cov090", "_allversions"]
 DEFAULT_BOXES = [""]
 PROD_TOKEN = "prod"
 ALL_TOKEN = "all"
@@ -130,7 +146,19 @@ def load_analysis(filename):
     return module
 
 
-def run(spark, boxes=None, coverages=None, analyses=None, load=load_analysis, manifest_path=MANIFEST_PATH):
+# The staged table a durability build is read from, by suffix.
+DURABILITY_TABLE = "dev.fda_510k_rwd.autobolus_durability{suffix}"
+
+
+def durability_build_is_staged(spark, suffix):
+    """Whether the durability table of a build exists. A build added to the
+    code is absent until the next staging run; the driver leaves it out and
+    records that, so the other analyses still run (2026-12-04)."""
+    return spark.catalog.tableExists(DURABILITY_TABLE.format(suffix=suffix))
+
+
+def run(spark, boxes=None, coverages=None, analyses=None, load=load_analysis, manifest_path=MANIFEST_PATH,
+        is_staged=durability_build_is_staged):
     """Run the selected analyses on the selected builds and write the manifest.
 
     `boxes` and `coverages` are lists of suffixes ("" the primary) or None
@@ -148,7 +176,15 @@ def run(spark, boxes=None, coverages=None, analyses=None, load=load_analysis, ma
 
     started = dt.datetime.now(dt.timezone.utc)
     runs = []
+    not_staged = []
+    if DURABILITY_ANALYSIS[0] in analyses:
+        not_staged = [suffix for suffix in coverages if not is_staged(spark, suffix)]
+        coverages = [suffix for suffix in coverages if suffix not in not_staged]
+        for suffix in not_staged:
+            print(f"[production analyses] 8-7 on coverage build {suffix or PROD_TOKEN} LEFT OUT: "
+                  f"{DURABILITY_TABLE.format(suffix=suffix)} is not staged (run the staging driver's durability step)")
     planned = (len(boxes) * sum(1 for name, _ in TRANSITION_ANALYSES if name in analyses)
+               + sum(1 for name, _, _ in TRANSITION_SENSITIVITY_ANALYSES if name in analyses)
                + (len(coverages) if DURABILITY_ANALYSIS[0] in analyses else 0)
                + (1 if STABLE_ANALYSIS[0] in analyses else 0)
                + sum(1 for name, _ in INTERACTIVE_REVIEW_ANALYSES + NMA_ANALYSES if name in analyses))
@@ -162,6 +198,14 @@ def run(spark, boxes=None, coverages=None, analyses=None, load=load_analysis, ma
             print("=" * 72)
             load(filename).run_in_databricks(spark, suffix=suffix)
             runs.append({"analysis": name, "build": suffix, "seconds": round(progress.end_step(), 1)})
+    for name, filename, argument in TRANSITION_SENSITIVITY_ANALYSES:
+        if name not in analyses:
+            continue
+        print("=" * 72)
+        progress.step(f"[production analyses] {name} on the primary window build")
+        print("=" * 72)
+        load(filename).run_in_databricks(spark, suffix="", **argument)
+        runs.append({"analysis": name, "build": "", "seconds": round(progress.end_step(), 1)})
     if DURABILITY_ANALYSIS[0] in analyses:
         for suffix in coverages:
             print("=" * 72)
@@ -200,12 +244,15 @@ def run(spark, boxes=None, coverages=None, analyses=None, load=load_analysis, ma
         "code_root": _FDA_ROOT,
         **tree_manifest.tree_manifest(_FDA_ROOT),
         "runs": runs,
+        "durability_builds_not_staged": not_staged,
     }
     os.makedirs(os.path.dirname(manifest_path), exist_ok=True)
     with open(manifest_path, "w") as handle:
         json.dump(manifest, handle, indent=2)
     print(f"[production analyses] manifest written to {manifest_path}: tree {manifest['tree_sha256'][:12]}, "
           f"{len(runs)} run(s)")
+    if not_staged:
+        print(f"[production analyses] NOT RUN, durability build(s) not staged: {', '.join(s or PROD_TOKEN for s in not_staged)}")
     return manifest
 
 

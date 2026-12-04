@@ -30,7 +30,7 @@ slot):
   else the first non-empty schedule (name-sorted for determinism), else the
   singular flat `bgTarget` array — the export_single_user_day.py
   `_all_segments` heuristic.
-- Targets convert mmol/L -> mg/dL (x cohort_constants.MMOL_TO_MGDL). Slots missing `start` or `low`
+- Targets convert mmol/L -> mg/dL (cohort_constants.setting_mgdl_sql, one decimal). Slots missing `start` or `low`
   are dropped (`low` is the quantity the mitigation check needs);
   `target_high_mgdl` is kept nullable — unlike the simulation exporter, a
   missing high does not drop the slot.
@@ -62,7 +62,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import MMOL_TO_MGDL  # noqa: E402
+from cohort_constants import setting_mgdl_sql  # noqa: E402
 
 
 CATALOG = "dev.fda_510k_rwd"
@@ -192,8 +192,8 @@ def run(
       b.valid_from,
       b.valid_to,
       CAST(TRY_CAST(slot.start AS DOUBLE) / {MS_PER_SECOND} AS BIGINT) AS slot_start_seconds,
-      TRY_CAST(slot.low AS DOUBLE) * {MMOL_TO_MGDL} AS target_low_mgdl,
-      TRY_CAST(slot.high AS DOUBLE) * {MMOL_TO_MGDL} AS target_high_mgdl
+      {setting_mgdl_sql('TRY_CAST(slot.low AS DOUBLE)')} AS target_low_mgdl,
+      {setting_mgdl_sql('TRY_CAST(slot.high AS DOUBLE)')} AS target_high_mgdl
     FROM schedule_bearing b
     LATERAL VIEW explode(b.slots) exploded AS slot
     ORDER BY b._userId, b.valid_from, slot_start_seconds

@@ -465,8 +465,9 @@ def lay_out(document, layout, bodies):
 
     Numbers are this document's own. Sections are numbered by position, appendices lettered.
     Each owner's old cross-references are rewritten from `references[owner]`: `targets` maps an
-    old section number to the source heading it meant, and the builder writes the number that
-    heading has here; `rules` are the phrases that need a hand-written replacement. Tables and
+    old section number to the source heading it meant (in another document's section where the
+    passage has been replaced: "<document>/<section>#<heading>"), and the builder writes the number
+    that heading has here; `rules` are the phrases that need a hand-written replacement. Tables and
     figures are numbered in the order their captions appear, and every mention follows its
     caption; `label_corrections` holds a mention that names a label with no caption. A label
     or section the text gives to the plan (`plan_label_prefixes`, a mark after the plan's
@@ -567,11 +568,14 @@ def lay_out(document, layout, bodies):
             report["unresolved_sections"].append((owner, old))
             return None
         section, words = target.split("#", 1)
-        source = sources[f"{owner}/{section}"]
+        # a target may name a section of another document ("<document>/<section>#<heading>"): the
+        # passage an old number meant has been replaced by one written elsewhere
+        taken = section if "/" in section else f"{owner}/{section}"
+        source = sources[taken]
         text = [h[2] for h in source.headings if h[2] == words] or [h[2] for h in source.headings if h[2].startswith(words)]
-        if not text or (f"{owner}/{section}", text[0]) not in placed_headings:
+        if not text or (taken, text[0]) not in placed_headings:
             raise ValueError(f"{owner}: the target of old section {old}, '{target}', is not a heading the layout places")
-        number, in_appendix = placed_headings[(f"{owner}/{section}", text[0])]
+        number, in_appendix = placed_headings[(taken, text[0])]
         return number if bare else (f"Appendix {number}" if in_appendix else f"Section {number}")
 
     def rewrite_sections(owner, text):

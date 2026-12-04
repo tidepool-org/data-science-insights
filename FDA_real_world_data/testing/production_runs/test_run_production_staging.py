@@ -27,7 +27,7 @@ driver.run_progress.HISTORY_PATH = os.path.join(tempfile.mkdtemp(), "run_times.c
 # (module attribute on the driver, the run() argument that names what is built)
 STAGING_RUNS = [
     "export_loop_dose_classification", "export_loop_recommendations", "export_cbg_from_loop",
-    "export_user_diagnosis_type", "export_stable_autobolus_segments", "export_cbg_from_stable",
+    "export_user_diagnosis_type", "export_pump_settings_in_effect", "export_stable_autobolus_segments", "export_cbg_from_stable",
     "compute_glycemic_endpoints", "export_segments_within_guardrails", "export_overrides_all",
     "export_correction_range_history", "export_ab_day_cohort", "export_override_guardrail_flags",
     "export_cbg_from_ab_days",
@@ -38,6 +38,17 @@ STAGING_RUNS = [
     "export_stable_cohort", "export_transition_cohort", "export_transition_activation_cohort",
     "export_extreme_preset_cohort", "export_dose_response_episodes",
 ]
+# The PLN-1008 chain, in the job file's Phase 6 order.
+NMA_CHAIN = [
+    "compute_nma_user_day_glycemic_endpoints",
+    "export_nma_user_day_bolus_classification", "export_nma_user_day_bolus_counts",
+    "export_nma_user_day_carbs", "export_nma_user_day_tdd", "export_nma_user_day_age",
+    "export_nma_user_day_classification", "export_nma_user_day_analysis_ready",
+]
+# The scripts of a day-shifted build that assign a record to a day; the others only join on the day.
+TAKES_THE_DAY_SHIFT = {"export_loop_recommendations", "export_pump_settings_in_effect", "export_ab_day_cohort",
+                       "compute_nma_user_day_glycemic_endpoints", "export_nma_user_day_bolus_classification",
+                       "export_nma_user_day_carbs", "export_nma_user_day_tdd"}
 # The staging runs whose kwargs are not the production defaults.
 PARAMETERISED_RUNS = ("run_all_boxes", "run_all_coverages", "compute_glycemic_endpoints",
                       "export_segments_within_guardrails", "export_transition_cohort",
@@ -76,7 +87,7 @@ def test_every_step_in_dependency_order():
         names = [name for name, _ in calls]
         assert names == [
             "export_loop_dose_classification", "export_loop_recommendations", "export_cbg_from_loop",
-            "export_user_diagnosis_type",
+            "export_user_diagnosis_type", "export_pump_settings_in_effect",
             "run_all_boxes",
             "export_stable_autobolus_segments", "export_cbg_from_stable", "compute_glycemic_endpoints",
             "export_segments_within_guardrails",
@@ -88,6 +99,9 @@ def test_every_step_in_dependency_order():
             "export_nma_user_day_bolus_classification", "export_nma_user_day_bolus_counts",
             "export_nma_user_day_carbs", "export_nma_user_day_tdd", "export_nma_user_day_age",
             "export_nma_user_day_classification", "export_nma_user_day_analysis_ready",
+            # the day boundary sensitivity (NMA decision D45): for each shift, the day table, the
+            # settings in effect, the day cohort table, then the NMA chain on them
+            *(["export_loop_recommendations", "export_pump_settings_in_effect", "export_ab_day_cohort"] + NMA_CHAIN) * 2,
             # the cohort tables (Step 3): the stable cohort, then the primary build's pair,
             # then the interactive-review populations
             "export_stable_cohort", "export_transition_cohort", "export_transition_activation_cohort",
@@ -113,9 +127,22 @@ def test_every_step_in_dependency_order():
         assert issued["segments_table"] == "dev.fda_510k_rwd.valid_transition_segments_box080_vintage_2026_10_29"
         assert issued["carbs_table"] == "dev.fda_510k_rwd.valid_transition_carbs_box080_vintage_2026_10_29"
         assert issued["diagnosis_table"] == "dev.fda_510k_rwd.user_diagnosis_type_vintage_2026_10_29"
+        # the two day-shifted builds: every table carries the shift's suffix, every script that
+        # assigns a record to a day takes the shift, and no production table is written
+        assert driver.DAY_BOUNDARY_SHIFT_HOURS == (3, 6)
+        for position, hours in enumerate(driver.DAY_BOUNDARY_SHIFT_HOURS, 1):
+            suffix = f"_dayshift{hours}h"
+            day_table = by_name["export_loop_recommendations"][position]
+            assert day_table == {"output_table": f"dev.fda_510k_rwd.loop_recommendations{suffix}", "day_shift_hours": hours}, day_table
+            for name in ["export_pump_settings_in_effect", "export_ab_day_cohort"] + NMA_CHAIN:
+                shifted = by_name[name][position]
+                assert shifted["output_table"].endswith(suffix), (name, shifted)
+                assert all(value.endswith(suffix) for key, value in shifted.items() if key.endswith("_table")), (name, shifted)
+                assert ("day_shift_hours" in shifted) == (name in TAKES_THE_DAY_SHIFT), (name, shifted)
+                assert shifted.get("day_shift_hours", hours) == hours, (name, shifted)
         # every other staging run() takes its production defaults
         for name, kwargs in calls:
-            if name not in PARAMETERISED_RUNS:
+            if name not in PARAMETERISED_RUNS and not any(str(value).endswith(("_dayshift3h", "_dayshift6h")) for value in kwargs.values()):
                 assert kwargs == {}, (name, kwargs)
     _with_recorders(check)
     print("PASS: test_every_step_in_dependency_order")
@@ -126,7 +153,7 @@ def test_steps_subset_and_build_selection():
         driver.run(spark=object(), steps=["transition", "base"], boxes=[""], coverages=["_cov070"])
         names = [name for name, _ in calls]
         assert names == ["export_loop_dose_classification", "export_loop_recommendations", "export_cbg_from_loop",
-                         "export_user_diagnosis_type", "run_all_boxes"], names
+                         "export_user_diagnosis_type", "export_pump_settings_in_effect", "run_all_boxes"], names
         assert calls[-1][1] == {"run_analysis": False, "only": [""]}, calls[-1]
         # 'all' hands every build to the family driver (None = all of them)
         calls.clear()

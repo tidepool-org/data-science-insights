@@ -19,10 +19,12 @@ meal announcement, so it counts as CE>0).
 Inclusion flags:
     day_eligible  : day-level CGM coverage >= 70% (ab_day_cohort.is_coverage_ok, the FDA's per-day coverage flag, since 2026-11-17;
                     FALSE when the day has no CGM). Days are kept and flagged, not dropped.
-    user_eligible : user contributed >= 10 eligible user-days. Computed over the
-                    loop_recommendations universe here; the window/version/age cohort
-                    filter (COHORT_WHERE) is applied downstream at the master step, which
-                    may trim a user's eligible-day count further.
+
+The minimum number of days per user (`user_eligible`) is counted in
+export_nma_user_day_analysis_ready.py since 2026-12-04, where the Loop version
+and age criteria are also known, so that it counts only days that pass every
+day criterion (NMA decision D39). Until then it was counted here, over the
+eligible days alone.
 
 Inputs:
     dev.fda_510k_rwd.loop_recommendations  (day universe; anchor — its `day` is the UTC date)
@@ -34,10 +36,10 @@ Outputs:
     nma_user_day_classification
         (_userId, local_day, bolus_entry_count, carb_entry_count, carb_grams_total,
          day_eligible, ce_eq_0, be_eq_0, be_le_1,
-         in_ce0_be0, in_ce0_be_le1, in_ce0_be_inf, in_ce_gt0, user_eligible)
+         in_ce0_be0, in_ce0_be_le1, in_ce0_be_inf, in_ce_gt0, in_ce_ge3_be_ge3)
 
 Maps to PLN-1008:
-    §7.1 Cohort + day inclusion (>=10 eligible user-days; CGM >= 70%).
+    §7.1 Day inclusion (CGM >= 70%, pump settings within the guardrails).
     §7.2 Three nested day classifications + CE>0 comparator.
 """
 
@@ -52,7 +54,6 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import MIN_USER_ELIGIBLE_DAYS  # noqa: E402
 
 
 
@@ -75,7 +76,9 @@ WITH joined AS (
     COALESCE(b.bolus_entry_count, 0) AS bolus_entry_count,
     COALESCE(c.carb_entry_count, 0) AS carb_entry_count,
     COALESCE(c.carb_grams_total, 0.0) AS carb_grams_total,
-    COALESCE(cov.is_coverage_ok, FALSE) AS day_eligible
+    -- an eligible day has the day coverage floor and, since 2026-12-03, no
+    -- pump-settings guardrail violation in effect (the criterion of every population)
+    COALESCE(cov.is_coverage_ok AND cov.is_settings_within_guardrails, FALSE) AS day_eligible
   FROM {loop_recommendations_table} lr
   LEFT JOIN {bolus_counts_table} b
     ON lr._userId = b._userId
@@ -103,9 +106,7 @@ SELECT
   (carb_entry_count = 0) AS in_ce0_be_inf,
   (carb_entry_count > 0) AS in_ce_gt0,
   -- High meal-announcement arm (supplement, 5th category): >=3 carb entries AND >=3 bolus entries.
-  (carb_entry_count >= 3 AND bolus_entry_count >= 3) AS in_ce_ge3_be_ge3,
-  (SUM(CASE WHEN day_eligible THEN 1 ELSE 0 END)
-     OVER (PARTITION BY _userId) >= {MIN_USER_ELIGIBLE_DAYS}) AS user_eligible
+  (carb_entry_count >= 3 AND bolus_entry_count >= 3) AS in_ce_ge3_be_ge3
 FROM joined
 ;
 """)

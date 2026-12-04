@@ -32,6 +32,7 @@ from staging_test_helpers import (  # noqa: E402
     TEST_SCHEMA,
     assert_row_count,
     read_test_output,
+    setup_settings_in_effect_table,
     setup_test_table,
     teardown_test_tables,
 )
@@ -44,8 +45,9 @@ LOOP_CBG_TABLE = f"{TEST_SCHEMA}._test_abdc_cbg"
 USER_DATES_TABLE = f"{TEST_SCHEMA}._test_abdc_user_dates"
 DIAGNOSIS_TABLE = f"{TEST_SCHEMA}._test_abdc_diagnosis"
 OUTPUT_TABLE = f"{TEST_SCHEMA}._test_abdc_output"
+SETTINGS_TABLE = f"{TEST_SCHEMA}._test_abdc_settings"
 
-ALL_TABLES = [LOOP_RECS_TABLE, LOOP_CBG_TABLE, USER_DATES_TABLE, DIAGNOSIS_TABLE, OUTPUT_TABLE]
+ALL_TABLES = [LOOP_RECS_TABLE, LOOP_CBG_TABLE, USER_DATES_TABLE, DIAGNOSIS_TABLE, OUTPUT_TABLE, SETTINGS_TABLE]
 
 # --- Test data ---
 
@@ -130,6 +132,16 @@ try:
     setup_test_table(spark, LOOP_CBG_TABLE, loop_cbg_rows)
     setup_test_table(spark, USER_DATES_TABLE, user_dates_rows)
     setup_test_table(spark, DIAGNOSIS_TABLE, diagnosis_rows)
+    # The settings in effect. user_lada has a violating record written a month before its day and
+    # never replaced. user_a had a violating record that was replaced on 2023-12-31, the day before
+    # its first day here, by one within the guardrails that stays in effect. Every other user has
+    # no record, and passes.
+    setup_settings_in_effect_table(spark, SETTINGS_TABLE, [
+        ("user_lada", date(2023, 12, 1), date(9999, 12, 31), 1),
+        ("user_a", date(2023, 12, 1), date(2023, 12, 20), 0),
+        ("user_a", date(2023, 12, 20), date(2023, 12, 31), 3),
+        ("user_a", date(2023, 12, 31), date(9999, 12, 31), 0),
+    ])
 
     run(
         spark,
@@ -138,6 +150,7 @@ try:
         loop_cbg_table=LOOP_CBG_TABLE,
         user_dates_table=USER_DATES_TABLE,
         diagnosis_table=DIAGNOSIS_TABLE,
+        settings_table=SETTINGS_TABLE,
     )
 
     result = read_test_output(spark, OUTPUT_TABLE)
@@ -202,9 +215,22 @@ try:
     assert pd.isna(by_key[("user_kid", date(2024, 1, 1))]["first_eligible_ab_day"])
     print("PASS: per-user first_eligible_ab_day")
 
+    # 6b. The pump settings in effect on the day (2026-12-03): a violating record written before
+    #     the day and still in effect makes the day ineligible; one replaced before the day does not;
+    #     a day with no record in effect passes.
+    lada_day = by_key[("user_lada", date(2024, 1, 1))]
+    assert not bool(lada_day["is_settings_within_guardrails"]) and int(lada_day["guardrail_violations_in_effect"]) == 1
+    assert bool(lada_day["is_ab_day"]) and not bool(lada_day["is_eligible_ab_day"]) and not bool(lada_day["is_outcome_day"])
+    assert bool(jan1["is_settings_within_guardrails"]) and int(jan1["settings_records_in_effect"]) == 1, \
+        "user_a's violating record ended on 2023-12-31, the day its replacement was written"
+    t2_day = by_key[("user_t2", date(2024, 1, 1))]
+    assert int(t2_day["settings_records_in_effect"]) == 0 and bool(t2_day["is_settings_within_guardrails"])
+    print("PASS: the settings in effect on the day are a term of day eligibility")
+
     # 7. The predicates equal the flags they combine, on every row.
     for _, row in result.iterrows():
-        eligible = bool(row["is_ab_day"]) and bool(row["is_version_eligible"]) and bool(row["is_age_eligible"])
+        eligible = (bool(row["is_ab_day"]) and bool(row["is_version_eligible"]) and bool(row["is_age_eligible"])
+                    and bool(row["is_settings_within_guardrails"]))
         assert bool(row["is_eligible_ab_day"]) == eligible, (row["_userId"], row["day"])
         assert bool(row["is_outcome_day"]) == (eligible and bool(row["is_coverage_ok"])), (row["_userId"], row["day"])
     print("PASS: the eligible and outcome predicates equal their flags")

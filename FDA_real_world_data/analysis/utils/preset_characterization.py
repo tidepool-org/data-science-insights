@@ -19,6 +19,8 @@ Two parameters generalize what IR-1 hard-coded:
 import numpy as np
 import pandas as pd
 
+from .data_loading import PRESET_NEEDS_WITH_NO_FACTOR
+
 
 S_PER_HOUR = 3_600  # override durations are stored in seconds
 
@@ -174,17 +176,14 @@ def derive_insulin_needs(activations: pd.DataFrame) -> pd.DataFrame:
     basal = f, and CR = ISF = 1/f (verified 100% in IR-1f). The basal factor
     therefore IS the insulin-needs multiplier, while the CR/ISF factors are its
     RECIPROCAL — a CR factor of 10 means ten times the carb ratio, i.e. 10% of
-    normal insulin, not 1000%. Reading the three factors as one scale would
-    invert two of them, so everything collapses to this single quantity:
-    basal factor when present, else 1/CR, else 1/ISF; x100 to read directly
-    against the guardrail bounds (15-200%) and the mitigation threshold (170%).
+    normal insulin, not 1000%. The three move together, so one is read: the
+    basal factor, and 100% when the preset records none (it changes the
+    target only); x100 to read directly against the guardrail bounds
+    (15-200%) and the mitigation threshold (170%). The staging's twin is
+    cohort_constants.preset_insulin_needs_sql (MC, 2026-12-03).
     """
-    brsf = activations["basalRateScaleFactor"]
-    crsf = activations["carbRatioScaleFactor"]
-    issf = activations["insulinSensitivityScaleFactor"]
-    needs = brsf.where(brsf > 0)
-    needs = needs.fillna(1.0 / crsf.where(crsf > 0))
-    needs = needs.fillna(1.0 / issf.where(issf > 0))
+    brsf = pd.to_numeric(activations["basalRateScaleFactor"], errors="coerce")
+    needs = brsf.where(brsf > 0).fillna(PRESET_NEEDS_WITH_NO_FACTOR)
     activations["insulin_needs_pct"] = needs * 100.0
     return activations
 

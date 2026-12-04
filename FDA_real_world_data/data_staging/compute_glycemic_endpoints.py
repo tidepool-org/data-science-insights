@@ -1,8 +1,19 @@
 import argparse
+import os
+import sys
 
 import pandas as pd
 from pyspark.sql import functions as F
 from pyspark.sql.types import StructType, StructField, StringType, IntegerType
+
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    _HERE = "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/data_staging"
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from cohort_constants import HYPOGLYCEMIC_EVENT_MAX_GAP_MINUTES  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -10,21 +21,27 @@ from pyspark.sql.types import StructType, StructField, StringType, IntegerType
 # ---------------------------------------------------------------------------
 
 def _compute_hypo_events(spark, cbg_df, group_cols, threshold_start=54, threshold_end=70,
-                         consec=3, max_gap_minutes=None):
+                         consec=3, max_gap_minutes=HYPOGLYCEMIC_EVENT_MAX_GAP_MINUTES):
     """
     Count hypoglycemic events per group using applyInPandas.
 
     An event begins after `consec` consecutive readings < threshold_start (54 mg/dL).
-    An event ends after `consec` consecutive readings > threshold_end (70 mg/dL).
+    An event ends after `consec` consecutive readings >= threshold_end (70 mg/dL):
+    at or above, as the issued reports state and the 2017 consensus on continuous
+    glucose monitoring has it (NMA decision D51, 2026-12-04; until then a reading
+    of exactly 70 did not count toward the end).
 
-    max_gap_minutes: when set, readings separated by more than this are NOT
-    treated as consecutive — the run counters reset and any open event is
-    closed. "Consecutive" otherwise means adjacent rows in timestamp order
-    regardless of elapsed time, so a sensor dropout can join readings hours
-    apart into one run. Left as None (the original behavior) for the
-    transition / stable / override modes so their published results are
-    unchanged; mode=ab_days sets it, because an outcome day only needs 201 of
-    288 samples and can therefore carry gaps of over an hour.
+    max_gap_minutes: readings separated by more than this are NOT treated as
+    consecutive — the run counters reset and any open event is closed, so a
+    sensor dropout cannot join readings hours apart into one run. The limit
+    is cohort_constants.HYPOGLYCEMIC_EVENT_MAX_GAP_MINUTES in every population
+    since 2026-12-04 (NMA decision D43). Until then only mode=ab_days and the
+    dose-response episodes applied it, and the transition, stable, override,
+    and user-day endpoints counted adjacent rows whatever the time between them.
+
+    Events are detected over all the readings of a group in time order, in
+    every mode (NMA decision D47). The gap limit is what keeps a run from
+    joining two days of mode=ab_days that are not next to each other.
     """
 
     # Infer schema from the actual DataFrame types
@@ -41,14 +58,11 @@ def _compute_hypo_events(spark, cbg_df, group_cols, threshold_start=54, threshol
         streak_below = 0
         streak_above = 0
 
-        gap_limit = (
-            pd.Timedelta(minutes=max_gap_minutes)
-            if max_gap_minutes is not None else None
-        )
+        gap_limit = pd.Timedelta(minutes=max_gap_minutes)
         prev_ts = None
 
         for ts, val in zip(pdf["cbg_timestamp"], pdf["cbg_mg_dl"].astype(float)):
-            if gap_limit is not None and prev_ts is not None and (ts - prev_ts) > gap_limit:
+            if prev_ts is not None and (ts - prev_ts) > gap_limit:
                 # Dropout: the next reading cannot continue a run, and an open
                 # event cannot be assumed to have persisted across the gap.
                 in_event = False
@@ -65,7 +79,7 @@ def _compute_hypo_events(spark, cbg_df, group_cols, threshold_start=54, threshol
                 else:
                     streak_below = 0
             else:
-                if val > threshold_end:
+                if val >= threshold_end:
                     streak_above += 1
                     if streak_above >= consec:
                         in_event = False
@@ -84,8 +98,7 @@ def _compute_hypo_events(spark, cbg_df, group_cols, threshold_start=54, threshol
 # Glycemic endpoints (range metrics + hypo events)
 # ---------------------------------------------------------------------------
 
-def compute_glycemic_endpoints(spark, cbg_df, group_cols=None, hypo_group_cols=None,
-                               hypo_max_gap_minutes=None):
+def compute_glycemic_endpoints(spark, cbg_df, group_cols=None):
     """
     Compute glycemic endpoints (TIR, TBR, TAR, CV, mean glucose) and
     hypoglycemic event counts per group.
@@ -96,19 +109,12 @@ def compute_glycemic_endpoints(spark, cbg_df, group_cols=None, hypo_group_cols=N
     cbg_df : DataFrame
         Must contain `cbg_mg_dl`, `cbg_timestamp`, and all group_cols.
     group_cols : list of str, default ['_userId', 'segment']
-        Columns to group by.
-    hypo_group_cols : list of str, optional
-        When given, hypo events are DETECTED within these (finer) groups and
-        then summed to group_cols — consecutive-reading runs cannot span the
-        boundary between the finer groups. Must be a superset of group_cols.
-        Used by mode=ab_days for within-day detection over pooled
-        non-contiguous days (PLN IR-1002 §7.4); default = group_cols
-        (detection at the output grain, the pre-existing behavior).
+        Columns to group by. The range metrics are computed over the
+        readings of each group and the hypoglycemic events are detected
+        within each group.
     """
     if group_cols is None:
         group_cols = ["_userId", "segment"]
-    if hypo_group_cols is None:
-        hypo_group_cols = group_cols
 
     group_clause = ", ".join(group_cols)
 
@@ -131,13 +137,7 @@ def compute_glycemic_endpoints(spark, cbg_df, group_cols=None, hypo_group_cols=N
     ;
     """)
 
-    hypo_events = _compute_hypo_events(
-        spark, cbg_df, hypo_group_cols, max_gap_minutes=hypo_max_gap_minutes
-    )
-    if hypo_group_cols != group_cols:
-        hypo_events = hypo_events.groupBy(*group_cols).agg(
-            F.sum("hypo_events").cast("int").alias("hypo_events")
-        )
+    hypo_events = _compute_hypo_events(spark, cbg_df, group_cols)
 
     return range_endpoints.join(hypo_events, on=group_cols, how="left").withColumn(
         "hypo_events", F.coalesce(F.col("hypo_events"), F.lit(0))
@@ -166,7 +166,7 @@ MODE_CONFIG = {
         # for window_hours / hypo rate; the validity and starting-glucose
         # flags are per-activation properties the analysis filters on).
         "group_cols": [
-            "_userId", "override_time", "duration",
+            "_userId", "override_time", "duration", "outcome_window_seconds",
             "overridePreset",
             "brsf", "btl", "bth", "crsf", "issf",
             "segment",
@@ -184,15 +184,12 @@ MODE_CONFIG = {
         "default_input_table": f"{CATALOG}.ab_day_cbg",
         "default_output_table": f"{CATALOG}.glycemic_endpoints_ab_days",
         # One pooled row per user over all outcome-eligible AB days (PLN
-        # IR-1002 §7.4). Hypo events are detected per (user, day) so
-        # consecutive-reading runs never span the gap between non-adjacent
-        # pooled days, then summed per user.
+        # IR-1002 §7.4). Hypo events are detected over the user's pooled
+        # readings in time order, as in every other mode (NMA decision D47,
+        # 2026-12-04; until then they were detected within each day and
+        # summed). The gap limit ends a run at a day that is not an outcome
+        # day, and a run continues from one outcome day into the next.
         "group_cols": ["_userId"],
-        "hypo_group_cols": ["_userId", "day"],
-        # An outcome day needs only 201 of 288 samples, so a day can carry
-        # dropouts of over an hour; readings either side of one are not
-        # "consecutive" for event detection.
-        "hypo_max_gap_minutes": 15,
     },
 }
 
@@ -210,8 +207,6 @@ def run(spark, mode="transition", input_table=None, output_table=None):
         spark,
         cbg_df,
         group_cols=cfg["group_cols"],
-        hypo_group_cols=cfg.get("hypo_group_cols"),
-        hypo_max_gap_minutes=cfg.get("hypo_max_gap_minutes"),
     )
     endpoints.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(output_table)
 

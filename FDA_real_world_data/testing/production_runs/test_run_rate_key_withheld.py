@@ -173,15 +173,17 @@ def test_suffixed_8_1_run_titles_the_build():
     spec.loader.exec_module(a81)
     notes = []
     frame = pd.DataFrame({"diagnosis_group": ["type1"]})
-    restores = [patched(a81, "load_data", lambda spark, suffix="", diagnosis_groups=None: frame),
+    restores = [patched(a81, "load_data", lambda spark, suffix="", diagnosis_groups=None, coverage_rule="period": frame),
                 patched(a81, "write_outputs", lambda df, df_all, output_dir, cohort_note="": notes.append(cohort_note))]
     try:
         a81.run_analysis(object(), output_dir="unused", suffix="_rate_key_withheld")
         a81.run_analysis(object(), output_dir="unused", suffix="")
+        a81.run_analysis(object(), output_dir="unused", suffix="", coverage_rule="daily")
     finally:
         for restore in restores:
             restore()
     assert "_rate_key_withheld" in notes[0] and notes[1] == "", notes
+    assert "day coverage floor" in notes[2], "a run under the per-day coverage rule names itself too"
     print("PASS: a suffixed 8-1 run names the build on its figures, the production run nothing")
 
 

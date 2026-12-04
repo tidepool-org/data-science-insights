@@ -32,8 +32,9 @@ unobserved). The OUTCOME window is that whole span, pre-activation hour
 included (settled 2026-08-24); the pre / during / post split is reported as
 companion columns, never used to filter.
 
-Starting glucose = the single latest plausible CGM reading strictly before
-t0, within a 30-minute lookback (the pipeline's 8-2/8-3 convention).
+Starting glucose = the single latest plausible CGM reading in the 30 minutes
+up to and including t0 (the pipeline's 8-2/8-3 convention; the reading at t0
+counts since 2026-12-04, NMA decision D46).
 
 Retention filters (each scored, every exclusion counted in the funnel, which
 is reported per series x axis x finite/indefinite as in the Phase 0 SQL):
@@ -112,6 +113,7 @@ from utils.cohort_flow import (  # noqa: E402
     widen_flow,
 )
 from utils.data_loading import (  # noqa: E402
+    PRESET_NEEDS_WITH_NO_FACTOR,
     load_dose_response_candidates,
     load_dose_response_episodes,
     load_dose_response_staged_checks,
@@ -696,7 +698,8 @@ def create_metric_table(summary, metric_key):
 def create_full_stack_table(episodes, axis):
     """The full IR-6 endpoint stack at (series, level). Mean glucose is
     time-pooled (reading-weighted); CV is the mean of per-episode CVs and is
-    named so; the hypo rate's denominator is valid CGM hours and is named so."""
+    named so; the hypo rate's denominator is the hours of the episodes, whatever
+    glucose data they hold (NMA decision D49), and is named so."""
     level_column = AXES[axis]
     retained = episodes[episodes["is_retained"]
                         & episodes[level_column].notna()]
@@ -711,6 +714,7 @@ def create_full_stack_table(episodes, axis):
             for level, group in in_bin.groupby(level_column):
                 valid = group["n_valid"].sum()
                 hours = valid * READING_MINUTES / 60.0
+                episode_hours = group["window_minutes"].sum() / 60.0
                 pooled_mean_glucose = (
                     (group["mean_glucose"] * group["n_valid"]).sum() / valid
                     if valid else np.nan)
@@ -728,8 +732,9 @@ def create_full_stack_table(episodes, axis):
                     "mean_glucose_pooled": round(float(pooled_mean_glucose), 1),
                     "mean_episode_cv": round(float(group["cv"].mean()), 1),
                     "hypo_events": int(group["hypo_events"].sum()),
-                    "hypo_events_per_valid_cgm_hour":
-                        round(group["hypo_events"].sum() / hours, 4) if hours else np.nan,
+                    "episode_hours": round(episode_hours, 1),
+                    "hypo_events_per_episode_hour":
+                        round(group["hypo_events"].sum() / episode_hours, 4) if episode_hours else np.nan,
                 })
     return pd.DataFrame(rows).sort_values(["series", "starting_bin", "level"]) \
         if rows else pd.DataFrame(rows)
@@ -747,6 +752,9 @@ def create_data_checks(spark, episodes, parity, summary):
     add("episodes truncated at 24h (retained)", int(retained["is_truncated"].sum()))
     add("episodes from indefinite activations (retained)",
         int(retained["is_indefinite"].sum()))
+    add("activations of the transition windows outside the guardrail or the mitigation, "
+        "left out of the transition-window series (NMA decision D53)",
+        load_dose_response_staged_checks(spark)["window_activations_outside_guardrails"])
     add("C1b episodes also in C2 (series overlap, by design)",
         int((retained["in_series_C1b"] & retained["in_series_C2"]).sum()))
 
@@ -759,12 +767,9 @@ def create_data_checks(spark, episodes, parity, summary):
         round(float((retained["anchor_age_seconds"] / 60.0).median()), 1))
     add("share of anchors older than 10 min (%)",
         round(float((retained["anchor_age_seconds"] > 600).mean() * 100), 1))
-    fallback = retained["needs_source"].isin(["cr_fallback", "isf_fallback"])
-    beyond = ((retained["needs_fraction"] < NEEDS_GUARDRAIL_LOW_PCT / 100.0)
-              | (retained["needs_fraction"] > NEEDS_GUARDRAIL_HIGH_PCT / 100.0))
-    add("retained episodes whose needs came from the CR/ISF fallback "
-        "(of which beyond the 15%/200% guardrail)",
-        f"{int(fallback.sum())} ({int((fallback & beyond).sum())})")
+    no_factor = retained["needs_source"].ne("basal")
+    add("retained episodes whose preset records no basal rate scale factor "
+        "(insulin needs taken as 100%)", int(no_factor.sum()))
 
     # anchor footprint per starting-glucose bin — the circularity disclosure
     # in plan section 3, at the grain a reviewer will ask about
@@ -775,15 +780,12 @@ def create_data_checks(spark, episodes, parity, summary):
             "(median / worst case, %)",
             f"{share.median():.2f} / {share.max():.2f}" if len(in_bin) else "no episodes")
 
-    # needs parity: recompute the derive_insulin_needs convention in pandas
-    # from the raw factors and compare to the SQL derivation — same rule,
-    # different engine, so a divergence means one implementation drifted
+    # needs parity: recompute the needs in pandas from the basal rate scale
+    # factor (1 when none is recorded) and compare to the SQL derivation —
+    # same rule, different engine, so a divergence means one implementation
+    # drifted
     basal = retained["basal_rate_scale_factor"]
-    carb_ratio = retained["carb_ratio_scale_factor"]
-    sensitivity = retained["insulin_sensitivity_scale_factor"]
-    pandas_needs = basal.where(basal > 0)
-    pandas_needs = pandas_needs.fillna(1.0 / carb_ratio.where(carb_ratio > 0))
-    pandas_needs = pandas_needs.fillna(1.0 / sensitivity.where(sensitivity > 0))
+    pandas_needs = basal.where(basal > 0).fillna(PRESET_NEEDS_WITH_NO_FACTOR)
     needs_difference = (pandas_needs - retained["needs_fraction"]).abs()
     both_present = needs_difference.dropna()
     add("needs parity: max |pandas-recomputed - SQL needs fraction|",
@@ -793,11 +795,9 @@ def create_data_checks(spark, episodes, parity, summary):
             int((pandas_needs.isna() != retained["needs_fraction"].isna()).sum()))
 
     # C1 subset tie-out against the staged 8-2/8-3 starting_glucose (closest
-    # reading within 30 min). Two known, benign divergence sources when
-    # reading the agreement rate: the staged convention includes a reading
-    # exactly AT t0 (ours is strictly before), and the staged CTE does not
-    # filter is_plausible (ours does) — so disagreement on real data is not
-    # by itself an implementation bug
+    # reading within 30 min). Both take plausible readings only (since
+    # 2026-12-03) and both count a reading exactly at t0 (since 2026-12-04,
+    # NMA decision D46), so the two are expected to agree
     anchor_comparison = load_staged_starting_glucose(spark)
     if len(anchor_comparison):
         joined = retained[retained["in_c1"]].merge(

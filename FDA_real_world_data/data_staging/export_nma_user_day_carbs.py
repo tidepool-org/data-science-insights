@@ -44,7 +44,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import carb_entries_sql  # noqa: E402
+from cohort_constants import carb_entries_sql, day_of_time_sql  # noqa: E402
 
 
 def run(
@@ -52,8 +52,12 @@ def run(
     input_table="dev.default.bddp_sample_all_2",
     loop_recommendations_table="dev.fda_510k_rwd.loop_recommendations",
     output_table="dev.fda_510k_rwd.nma_user_day_carbs",
+    day_shift_hours=0,
 ):
     carb_entries = carb_entries_sql(input_table)
+    # The day an entry falls on; a day-shifted build (NMA decision D45) passes
+    # the shift and the day table built with it.
+    entry_day = day_of_time_sql("carb_timestamp", day_shift_hours)
     spark.sql(f"""
 --begin-sql
 CREATE OR REPLACE TABLE {output_table} AS
@@ -61,7 +65,7 @@ CREATE OR REPLACE TABLE {output_table} AS
 WITH deduped_carbs AS (
   SELECT
     _userId,
-    CAST(carb_timestamp AS DATE) AS local_day,
+    {entry_day} AS local_day,
     carb_grams
   FROM {carb_entries}
 ),

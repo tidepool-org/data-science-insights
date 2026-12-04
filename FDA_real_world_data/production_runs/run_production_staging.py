@@ -34,6 +34,14 @@ builds, in the same order:
               IR-1002 chain, extreme_preset_activations and
               extreme_preset_cohort (IR-6) and dose_response_candidates and
               dose_response_episodes (IR-6B)
+  nma_day_boundary  the day boundary sensitivity of the PLN-1008 chain (NMA
+              decision D45): for each shift of cohort_constants.
+              DAY_BOUNDARY_SHIFT_HOURS, the day table, the settings in effect,
+              the day cohort table, and the PLN-1008 chain rebuilt with the day
+              beginning that many hours after midnight UTC, each table named
+              with the shift's suffix (`_dayshift3h`), and a snapshot of each
+              shifted cohort table beside the primary's. The dose table and the
+              cleaned glucose table are the primary's.
   issued      the issued vintage's cohort tables beside the corrected ones
               (transition_cohort_issued{suffix}): the same cohort script on
               the `_vintage_2026_10_29` copies under the version gate the
@@ -89,6 +97,7 @@ import export_nma_user_day_classification  # noqa: E402
 import export_nma_user_day_tdd  # noqa: E402
 import compute_nma_user_day_glycemic_endpoints  # noqa: E402
 import export_override_guardrail_flags  # noqa: E402
+import export_pump_settings_in_effect  # noqa: E402
 import export_overrides_all  # noqa: E402
 import export_dose_response_episodes  # noqa: E402
 import export_extreme_preset_cohort  # noqa: E402
@@ -101,6 +110,7 @@ import export_user_diagnosis_type  # noqa: E402
 import run_all_boxes  # noqa: E402
 import run_progress  # noqa: E402
 import run_all_coverages  # noqa: E402
+from cohort_constants import DAY_BOUNDARY_SHIFT_HOURS, day_shift_suffix  # noqa: E402
 
 # CLI spelling for the production (empty-suffix) build in --boxes / --coverages.
 PROD_TOKEN = run_all_boxes.PROD_TOKEN
@@ -156,6 +166,10 @@ def build_base(spark):
     export_cbg_from_loop.run(spark)
     _say("base", "user_diagnosis_type over the classifier's users")
     export_user_diagnosis_type.run(spark)
+    # Every population's guardrail criterion reads this table (2026-12-03),
+    # so it is built before any of them.
+    _say("base", "pump_settings_in_effect: every Loop user's settings records, checked once")
+    export_pump_settings_in_effect.run(spark)
 
 
 def build_transition(spark, boxes=None):
@@ -212,29 +226,95 @@ def build_cohorts(spark, boxes=None):
     export_dose_response_episodes.run(spark)
 
 
-def build_nma(spark):
+def nma_table_names(day_shift_hours=0):
+    """The tables of the PLN-1008 chain for one day shift: the production
+    names for no shift, the same names with the shift's suffix otherwise. The
+    dose table and the cleaned glucose table hold records, not days, and are
+    the production ones in every build."""
+    suffix = day_shift_suffix(day_shift_hours)
+    shifted = ("loop_recommendations", "pump_settings_in_effect", "ab_day_cohort",
+               "nma_user_day_glycemic_endpoints", "nma_user_day_bolus_classification",
+               "nma_user_day_bolus_counts", "nma_user_day_carbs", "nma_user_day_tdd",
+               "nma_user_day_age", "nma_user_day_classification", "nma_user_day_analysis_ready")
+    return {name: f"{CATALOG}.{name}{suffix}" for name in shifted}
+
+
+def build_nma(spark, day_shift_hours=0, step="nma"):
     """The PLN-1008 chain (the NMA, one report of the submission since 2026-11-03)
     on the base tables, in fda_analysis_pipeline.yml's Phase 6 order: the user-day
     endpoints off the cleaned CGM table, the bolus counts by the FDA verdict, carbohydrates,
     total daily dose, age, the day classification (its coverage flag from the autobolus-day
     cohort table, so the ab_days step comes first), then the analysis-ready table,
-    which is the NMA cohort table and writes the CSV snapshot the local analyses read."""
-    _say("nma", "nma_user_day_glycemic_endpoints")
-    compute_nma_user_day_glycemic_endpoints.run(spark)
-    _say("nma", "nma_user_day_bolus_classification (the FDA verdict per user-day)")
-    export_nma_user_day_bolus_classification.run(spark)
-    _say("nma", "nma_user_day_bolus_counts")
-    export_nma_user_day_bolus_counts.run(spark)
-    _say("nma", "nma_user_day_carbs")
-    export_nma_user_day_carbs.run(spark)
-    _say("nma", "nma_user_day_tdd")
-    export_nma_user_day_tdd.run(spark)
-    _say("nma", "nma_user_day_age")
-    export_nma_user_day_age.run(spark)
-    _say("nma", "nma_user_day_classification")
-    export_nma_user_day_classification.run(spark)
-    _say("nma", "nma_user_day_analysis_ready (the cohort table) and its CSV snapshot")
-    export_nma_user_day_analysis_ready.run(spark)
+    which is the NMA cohort table and writes the CSV snapshot the local analyses read.
+
+    With `day_shift_hours` the same chain is built on the tables of that shift
+    (nma_table_names), every script assigning its records to the shifted day."""
+    t = nma_table_names(day_shift_hours)
+    suffix = day_shift_suffix(day_shift_hours)
+
+    def arguments(**of_a_shifted_build):
+        """A script's arguments: its production defaults for the primary build, the shifted
+        tables (and the shift, where the script assigns records to days) otherwise."""
+        return of_a_shifted_build if day_shift_hours else {}
+
+    _say(step, f"nma_user_day_glycemic_endpoints{suffix}")
+    compute_nma_user_day_glycemic_endpoints.run(spark, **arguments(
+        output_table=t["nma_user_day_glycemic_endpoints"],
+        loop_recommendations_table=t["loop_recommendations"], day_shift_hours=day_shift_hours))
+    _say(step, f"nma_user_day_bolus_classification{suffix} (the FDA verdict per user-day)")
+    export_nma_user_day_bolus_classification.run(spark, **arguments(
+        anchor_table=t["loop_recommendations"],
+        output_table=t["nma_user_day_bolus_classification"], day_shift_hours=day_shift_hours))
+    _say(step, f"nma_user_day_bolus_counts{suffix}")
+    export_nma_user_day_bolus_counts.run(spark, **arguments(
+        bolus_classification_table=t["nma_user_day_bolus_classification"],
+        output_table=t["nma_user_day_bolus_counts"]))
+    _say(step, f"nma_user_day_carbs{suffix}")
+    export_nma_user_day_carbs.run(spark, **arguments(
+        loop_recommendations_table=t["loop_recommendations"],
+        output_table=t["nma_user_day_carbs"], day_shift_hours=day_shift_hours))
+    _say(step, f"nma_user_day_tdd{suffix}")
+    export_nma_user_day_tdd.run(spark, **arguments(
+        output_table=t["nma_user_day_tdd"], day_shift_hours=day_shift_hours))
+    _say(step, f"nma_user_day_age{suffix}")
+    export_nma_user_day_age.run(spark, **arguments(
+        loop_recommendations_table=t["loop_recommendations"], output_table=t["nma_user_day_age"]))
+    _say(step, f"nma_user_day_classification{suffix}")
+    export_nma_user_day_classification.run(spark, **arguments(
+        loop_recommendations_table=t["loop_recommendations"], ab_day_cohort_table=t["ab_day_cohort"],
+        bolus_counts_table=t["nma_user_day_bolus_counts"], carbs_table=t["nma_user_day_carbs"],
+        output_table=t["nma_user_day_classification"]))
+    _say(step, f"nma_user_day_analysis_ready{suffix} (the cohort table) and its CSV snapshot")
+    export_nma_user_day_analysis_ready.run(spark, **arguments(
+        loop_recommendations_table=t["loop_recommendations"],
+        classification_table=t["nma_user_day_classification"],
+        bolus_classification_table=t["nma_user_day_bolus_classification"],
+        endpoints_table=t["nma_user_day_glycemic_endpoints"], tdd_table=t["nma_user_day_tdd"],
+        age_table=t["nma_user_day_age"], output_table=t["nma_user_day_analysis_ready"]))
+
+
+def build_nma_day_boundary(spark):
+    """The day boundary sensitivity of the PLN-1008 analysis (NMA decision D45;
+    MC, 2026-12-04): for each shift, the day table, the settings in effect on
+    each day, and the day cohort table rebuilt with the day beginning that
+    many hours after midnight UTC, then the PLN-1008 chain on them. The
+    production tables are not touched: every table written carries the shift's
+    suffix. Needs the base step's dose table and cleaned glucose table."""
+    step = "nma_day_boundary"
+    for hours in DAY_BOUNDARY_SHIFT_HOURS:
+        t = nma_table_names(hours)
+        suffix = day_shift_suffix(hours)
+        _say(step, f"loop_recommendations{suffix}: the day table with the day beginning {hours} hours after midnight UTC")
+        export_loop_recommendations.run(spark, output_table=t["loop_recommendations"], day_shift_hours=hours)
+        _say(step, f"pump_settings_in_effect{suffix}")
+        export_pump_settings_in_effect.run(
+            spark, output_table=t["pump_settings_in_effect"],
+            loop_recommendations_table=t["loop_recommendations"], day_shift_hours=hours)
+        _say(step, f"ab_day_cohort{suffix}: coverage, settings, Loop version, and age on each shifted day")
+        export_ab_day_cohort.run(
+            spark, output_table=t["ab_day_cohort"], loop_recommendations_table=t["loop_recommendations"],
+            settings_table=t["pump_settings_in_effect"], day_shift_hours=hours)
+        build_nma(spark, day_shift_hours=hours, step=step)
 
 
 def build_issued_cohorts(spark, boxes=None):
@@ -256,6 +336,7 @@ STEPS = [
     ("durability", build_durability),
     ("ab_days", build_ab_days),
     ("nma", build_nma),
+    ("nma_day_boundary", build_nma_day_boundary),
     ("cohorts", build_cohorts),
     ("issued", build_issued_cohorts),
 ]

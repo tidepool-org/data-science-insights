@@ -72,7 +72,7 @@ PLUGIN32_START = date(2025, 1, 6)
 PLUGIN32_VERSION = "3.2.0"
 
 DEFAULT_VERSION = "3.2.0"
-MMOL_PER_MGDL = 1.0 / 18.018
+MMOL_PER_MGDL = 1.0 / 18.01559
 TZ_OFFSET_MIN = -300  # UTC-5 (EST); single TZ for all synthetic users
 
 # Every BDDP column the staging scripts read. Rows are dicts; we fill missing
@@ -380,24 +380,24 @@ def _pump_settings_row(
         activeSchedule="Default",
         bgTargets=json.dumps({
             "Default": schedule_entry(
-                low=bg_target_low_mgdl / 18.018,
-                high=bg_target_high_mgdl / 18.018,
+                low=bg_target_low_mgdl / 18.01559,
+                high=bg_target_high_mgdl / 18.01559,
             ),
         }),
         insulinSensitivities=json.dumps({
-            "Default": schedule_entry(amount=isf_mgdl_per_u / 18.018),
+            "Default": schedule_entry(amount=isf_mgdl_per_u / 18.01559),
         }),
         carbRatios=json.dumps({
             "Default": schedule_entry(amount=cir_g_per_u),
         }),
         basal=json.dumps({"rateMaximum": {"value": 5.0}}),
         bolus=json.dumps({"amountMaximum": {"value": 10.0}}),
-        bgSafetyLimit=80.0 / 18.018,
+        bgSafetyLimit=80.0 / 18.01559,
         bgTargetPreprandial=json.dumps({
-            "Default": schedule_entry(low=85.0 / 18.018, high=110.0 / 18.018),
+            "Default": schedule_entry(low=85.0 / 18.01559, high=110.0 / 18.01559),
         }),
         bgTargetPhysicalActivity=json.dumps({
-            "Default": schedule_entry(low=130.0 / 18.018, high=180.0 / 18.018),
+            "Default": schedule_entry(low=130.0 / 18.01559, high=180.0 / 18.01559),
         }),
     )
 
@@ -413,8 +413,8 @@ def _override_row(
     bg_target = None
     if target_low_mgdl is not None and target_high_mgdl is not None:
         bg_target = json.dumps({
-            "low": target_low_mgdl / 18.018,
-            "high": target_high_mgdl / 18.018,
+            "low": target_low_mgdl / 18.01559,
+            "high": target_high_mgdl / 18.01559,
         })
     return _row(
         _userId=user_id,
@@ -455,7 +455,7 @@ def _cbg_day_at_target_tir(tir_pct, hypo_idxs=()):
 def _cbg_day_with_hypo_event():
     """288 readings shaped to produce exactly 1 fully-formed hypo event.
 
-    A hypo event is 3 consecutive <54 followed by 3 consecutive >70 (exit).
+    A hypo event is 3 consecutive <54 followed by 3 consecutive >=70 (exit).
     Indices 100..102 -> 50 mg/dL (hypo entry); 110..112 -> 100 mg/dL (exit);
     everything else 100 mg/dL.
     """
@@ -573,9 +573,11 @@ def _archetype_age_filtered(user_id="int_user_07"):
 
 
 # Days within each segment (0-indexed) where int_user_08 / int_user_09 carry
-# cbg + override activations. Three days per segment → 864 cbg readings per
-# segment, well below 8-1's 2,822-reading coverage threshold, so 08/09 drop
-# out of 8-1's cohort while still providing per-activation glucose for 8-2.
+# override activations. Both users carry cbg on every day of every segment, so
+# their window passes the period coverage requirement and is the window the
+# comparison analyzes: the preset analyses use that window's activations and no
+# other (NMA decision D40, 2026-12-04). Until then the two carried cbg on these
+# three days only and were in a preset cohort of their own, outside 8-1's.
 _PRESET_ACTIVATION_DAYS = (2, 7, 12)
 
 # Three preset names, each emitted twice per segment so all three satisfy
@@ -596,15 +598,14 @@ _PRESET_SLOTS = (
 
 
 def _emit_workout_segment(user_id, seg_start, day_event_rows_fn):
-    """Build 14 days within one segment for int_user_08: events on every day
-    (for transition classification), cbg + preset activations on the three
-    activation days.
+    """Build 14 days within one segment for int_user_08: events and cbg on every
+    day (transition classification and period coverage), preset activations on
+    the three activation days.
     """
     rows = []
     for d_idx in range(14):
         day = seg_start + timedelta(days=d_idx)
-        if d_idx in _PRESET_ACTIVATION_DAYS:
-            rows.extend(_cbg_rows(user_id, day, _cbg_day_at_target_tir(100.0)))
+        rows.extend(_cbg_rows(user_id, day, _cbg_day_at_target_tir(100.0)))
         for slot_day, slot_hour, preset in _PRESET_SLOTS:
             if slot_day == d_idx:
                 rows.append(_override_row(
@@ -624,8 +625,8 @@ def _archetype_multi_preset(user_id="int_user_08"):
     in seg1, seg2, and seg3 — so every preset satisfies both
     is_valid_name_only_seg2 and is_valid_name_only_seg3. After aggregation,
     8-2 sees three paired groups (one per preset name) in `_all`, clearing
-    build_datasets' ≥3 threshold. Sparse cbg (3 days / segment) drops 08 from
-    8-1's cohort via the 70% coverage gate.
+    build_datasets' ≥3 threshold. Full cbg at 100% time in range, so 08 is in
+    the transition cohort and its window is the one the preset analyses use.
     """
     rows = [_pump_settings_row(user_id)]
     rows.extend(_emit_workout_segment(user_id, SEG1_START, _temp_basal_day_rows))
@@ -638,22 +639,20 @@ def _archetype_single_preset_ab_only(user_id="int_user_09"):
     """One Workout activation, in seg2 only — fails 8-2's name-validity gate.
 
     is_valid_name_only_seg2=FALSE (0 seg1 activations); is_valid_name_only_seg3=FALSE.
-    Excluded from 8.2b and 8.2c primary tables. Shares 08's sparse-cbg pattern,
-    so likewise drops out of 8-1's cohort.
+    Excluded from 8.2b and 8.2c primary tables. Shares 08's full cbg, so it is
+    in the transition cohort as well.
     """
     rows = [_pump_settings_row(user_id)]
-    # seg1: TB events + cbg on activation days, but no Workouts (this is the
+    # seg1: TB events + cbg on every day, but no Workouts (this is the
     # excluded archetype's defining characteristic).
     for d_idx in range(14):
         day = SEG1_START + timedelta(days=d_idx)
-        if d_idx in _PRESET_ACTIVATION_DAYS:
-            rows.extend(_cbg_rows(user_id, day, _cbg_day_at_target_tir(100.0)))
+        rows.extend(_cbg_rows(user_id, day, _cbg_day_at_target_tir(100.0)))
         rows.extend(_temp_basal_day_rows(user_id, day, n_events=20))
     # seg2: one Workout, on the first activation day.
     for d_idx in range(14):
         day = SEG2_START + timedelta(days=d_idx)
-        if d_idx in _PRESET_ACTIVATION_DAYS:
-            rows.extend(_cbg_rows(user_id, day, _cbg_day_at_target_tir(100.0)))
+        rows.extend(_cbg_rows(user_id, day, _cbg_day_at_target_tir(100.0)))
         if d_idx == _PRESET_ACTIVATION_DAYS[0]:
             rows.append(_override_row(
                 user_id,
@@ -664,11 +663,10 @@ def _archetype_single_preset_ab_only(user_id="int_user_09"):
                 duration_seconds=3600,
             ))
         rows.extend(_autobolus_day_rows(user_id, day, n_events=20))
-    # seg3: AB events + cbg on activation days, no Workouts.
+    # seg3: AB events + cbg on every day, no Workouts.
     for d_idx in range(14):
         day = SEG3_START + timedelta(days=d_idx)
-        if d_idx in _PRESET_ACTIVATION_DAYS:
-            rows.extend(_cbg_rows(user_id, day, _cbg_day_at_target_tir(100.0)))
+        rows.extend(_cbg_rows(user_id, day, _cbg_day_at_target_tir(100.0)))
         rows.extend(_autobolus_day_rows(user_id, day, n_events=20))
     return rows
 

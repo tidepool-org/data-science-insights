@@ -168,7 +168,8 @@ def test_the_loaders_never_ask_a_spark_frame_for_true_or_false():
         "override_time": pd.to_datetime(["2025-01-01"] * 3), "duration": [60, 60, 60],
         "cbg_timestamp": pd.to_datetime(["2025-01-01 00:05", "2025-01-01 00:10", "2025-01-01 00:05"]),
         "cbg_mg_dl": [110.0, 120.0, 130.0], "is_valid_name_only_seg2": [True, True, False],
-        "is_starting_glucose_in_range": [True, True, True]})
+        "is_starting_glucose_in_range": [True, True, True],
+        "passes_outcome_window_coverage": [True, True, True]})
     session = _ConnectSession({"valid_override_cbg": readings,
                                "dose_response_episodes": pd.DataFrame({"_userId": ["u1"], "t0": ["2025-01-01 00:00:00"]})})
     traces = data_loading.load_override_cbg_traces(session, ["u1", "u2"], "Run")

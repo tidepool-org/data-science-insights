@@ -40,7 +40,7 @@ OUTPUT_TABLE = f"{TEST_SCHEMA}._test_cbg_output"
 ALL_TABLES = [INPUT_TABLE, LOOP_RECS_TABLE, OUTPUT_TABLE]
 
 # --- Constants ---
-MMOL_PER_MGDL = 1 / 18.018
+MMOL_PER_MGDL = 1 / 18.01559
 
 # --- Test data ---
 # Input mimics bddp_sample_all_2 schema: _userId, time_string, type, reason, value, created_timestamp
@@ -150,7 +150,8 @@ try:
     print("PASS: only Loop users included")
 
     # 3. mg/dL conversion correct — dedup kept 130 (row 2, later timestamp) not 120 (row 1)
-    mg_values = sorted(result["cbg_mg_dl"].round(0).tolist())
+    # The staged value is the whole mg/dL itself, with no remainder of the conversion (2026-12-03).
+    mg_values = sorted(result["cbg_mg_dl"].tolist())
     assert mg_values == [37.0, 130.0, 139.0, 150.0, 501.0], f"expected [37, 130, 139, 150, 501], got {mg_values}"
     print("PASS: mmol/L → mg/dL conversion correct, out-of-range values retained")
 

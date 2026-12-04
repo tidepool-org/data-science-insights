@@ -37,9 +37,10 @@ spark = SparkSession.builder.getOrCreate()
 BDDP_TABLE = f"{TEST_SCHEMA}._test_or_trans_bddp"
 SEGMENTS_TABLE = f"{TEST_SCHEMA}._test_or_trans_segments"
 LOOP_CBG_TABLE = f"{TEST_SCHEMA}._test_or_trans_loop_cbg"
+COHORT_TABLE = f"{TEST_SCHEMA}._test_or_trans_cohort"
 OUTPUT_TABLE = f"{TEST_SCHEMA}._test_or_trans_output"
 
-ALL_TABLES = [BDDP_TABLE, SEGMENTS_TABLE, LOOP_CBG_TABLE, OUTPUT_TABLE]
+ALL_TABLES = [BDDP_TABLE, SEGMENTS_TABLE, LOOP_CBG_TABLE, COHORT_TABLE, OUTPUT_TABLE]
 
 # --- Test data ---
 segments_rows = [
@@ -53,6 +54,47 @@ segments_rows = [
         "tb_to_ab_seg3_end": date(2025, 2, 11),
         "segment_rank": 1,
     },
+    # user_b: the rank-1 window (December) is not the window the comparison analyzes; the
+    # rank-2 window (January) is. The activations staged are those of the January window.
+    {
+        "_userId": "user_b",
+        "tb_to_ab_seg1_start": date(2024, 12, 1),
+        "tb_to_ab_seg1_end": date(2024, 12, 14),
+        "tb_to_ab_seg2_start": date(2024, 12, 15),
+        "tb_to_ab_seg2_end": date(2024, 12, 28),
+        "tb_to_ab_seg3_start": date(2024, 12, 29),
+        "tb_to_ab_seg3_end": date(2025, 1, 11),
+        "segment_rank": 1,
+    },
+    {
+        "_userId": "user_b",
+        "tb_to_ab_seg1_start": date(2025, 1, 1),
+        "tb_to_ab_seg1_end": date(2025, 1, 14),
+        "tb_to_ab_seg2_start": date(2025, 1, 15),
+        "tb_to_ab_seg2_end": date(2025, 1, 28),
+        "tb_to_ab_seg3_start": date(2025, 1, 29),
+        "tb_to_ab_seg3_end": date(2025, 2, 11),
+        "segment_rank": 2,
+    },
+    # user_c: a rank-1 window that is in no cohort, so no activation of this user is staged.
+    {
+        "_userId": "user_c",
+        "tb_to_ab_seg1_start": date(2025, 1, 1),
+        "tb_to_ab_seg1_end": date(2025, 1, 14),
+        "tb_to_ab_seg2_start": date(2025, 1, 15),
+        "tb_to_ab_seg2_end": date(2025, 1, 28),
+        "tb_to_ab_seg3_start": date(2025, 1, 29),
+        "tb_to_ab_seg3_end": date(2025, 2, 11),
+        "segment_rank": 1,
+    },
+]
+
+# The cohort table's two columns the staging reads: which window of a user is analyzed.
+cohort_rows = [
+    {"_userId": "user_a", "tb_to_ab_seg1_start": date(2025, 1, 1), "in_transition_cohort": True},
+    {"_userId": "user_b", "tb_to_ab_seg1_start": date(2024, 12, 1), "in_transition_cohort": False},
+    {"_userId": "user_b", "tb_to_ab_seg1_start": date(2025, 1, 1), "in_transition_cohort": True},
+    {"_userId": "user_c", "tb_to_ab_seg1_start": date(2025, 1, 1), "in_transition_cohort": False},
 ]
 
 # Exercise preset: 3 in seg1 + 2 in seg2 + 3 in seg3, same params → valid for
@@ -109,6 +151,13 @@ bddp_rows = [
     {"_userId": "user_a", "time_string": "2025-01-16 22:00:00", "created_timestamp": "2025-01-16 22:00:01", **SLEEP},
     # Outside segments — excluded (Feb 12 is past seg3 end Feb 11)
     {"_userId": "user_a", "time_string": "2025-02-12 10:00:00", "created_timestamp": "2025-02-12 10:00:01", **EXERCISE},
+    # user_b, preset "Walk": Dec 20 lies in the rank-1 window only and is not staged; Jan 10
+    # lies in both windows (the third period of rank 1, the first period of rank 2) and is
+    # staged once, in the first period of the analyzed window.
+    {"_userId": "user_b", "time_string": "2024-12-20 10:00:00", "created_timestamp": "2024-12-20 10:00:01", **{**EXERCISE, "overridePreset": "Walk"}},
+    {"_userId": "user_b", "time_string": "2025-01-10 10:00:00", "created_timestamp": "2025-01-10 10:00:01", **{**EXERCISE, "overridePreset": "Walk"}},
+    # user_c: no window in the cohort, so this activation is not staged.
+    {"_userId": "user_c", "time_string": "2025-01-05 10:00:00", "created_timestamp": "2025-01-05 10:00:01", **{**EXERCISE, "overridePreset": "Walk"}},
     # Null preset — excluded by WHERE overridePreset IS NOT NULL
     {
         "_userId": "user_a",
@@ -154,34 +203,70 @@ for _row in loop_cbg_rows:
 loop_cbg_rows.append({"_userId": "user_a", "cbg_timestamp": datetime(2025, 1, 3, 9, 58), "cbg_mg_dl": 600.0,
                       "is_plausible": False})
 
+# Jan 3 10:00 Exercise activation (one hour): its outcome window runs to 13:00, three hours, which
+# would hold 36 readings. 26 plausible readings from 10:05 put it over 70% (25.2); a 27th outside the
+# plausible range is not counted. The Jan 5 10:00 activation has no reading in its window.
+from datetime import timedelta  # noqa: E402
+
+for _step in range(26):
+    loop_cbg_rows.append({"_userId": "user_a", "cbg_timestamp": datetime(2025, 1, 3, 10, 5) + timedelta(minutes=5 * _step),
+                          "cbg_mg_dl": 110.0, "is_plausible": True})
+loop_cbg_rows.append({"_userId": "user_a", "cbg_timestamp": datetime(2025, 1, 3, 12, 15), "cbg_mg_dl": 20.0,
+                      "is_plausible": False})
+
+# A preset is matched on its covered activations. Four more Exercise activations get the same 26
+# readings from five minutes after activation (so no starting glucose moves): Jan 5 in the first
+# period, Jan 17 in the second, Jan 31 and Feb 2 in the third. Exercise then has two covered
+# activations in the first period (Jan 3, Jan 5), one in the second (Jan 17; Jan 19 has no reading
+# in its window), and two in the third. It is matched for the third-period pairing and not for the
+# second, though it has two activations by name in every period.
+for _day in (datetime(2025, 1, 5, 10, 5), datetime(2025, 1, 17, 10, 5), datetime(2025, 1, 31, 10, 5), datetime(2025, 2, 2, 10, 5)):
+    for _step in range(26):
+        loop_cbg_rows.append({"_userId": "user_a", "cbg_timestamp": _day + timedelta(minutes=5 * _step),
+                              "cbg_mg_dl": 110.0, "is_plausible": True})
+
 # --- Run test ---
 try:
     setup_test_table(spark, SEGMENTS_TABLE, segments_rows)
     setup_test_table(spark, BDDP_TABLE, bddp_rows)
     setup_test_table(spark, LOOP_CBG_TABLE, loop_cbg_rows)
+    setup_test_table(spark, COHORT_TABLE, cohort_rows)
 
     run(
         spark,
         output_table=OUTPUT_TABLE,
         bddp_table=BDDP_TABLE,
         transition_segments_table=SEGMENTS_TABLE,
+        transition_cohort_table=COHORT_TABLE,
         loop_cbg_table=LOOP_CBG_TABLE,
     )
 
     result = read_test_output(spark, OUTPUT_TABLE)
 
-    # 1. 11 rows: 8 Exercise (3 seg1 + 2 seg2 + 3 seg3) + 3 Sleep (1 seg1 + 2 seg2);
-    #    outside-segments and null-preset excluded.
-    assert_row_count(result, 11, "overrides within transition segments")
+    # 1. 12 rows: 8 Exercise (3 seg1 + 2 seg2 + 3 seg3) + 3 Sleep (1 seg1 + 2 seg2) of user_a,
+    #    and 1 Walk of user_b; outside-segments and null-preset excluded.
+    assert_row_count(result, 12, "overrides within the analyzed transition windows")
 
-    # 2. Exercise: valid for both seg2 and seg3 pairings (≥2 each in seg1, seg2, seg3).
+    # 1b. The window is the one the comparison analyzes, not the rank-1 window.
+    walk = result[result["overridePreset"] == "Walk"]
+    assert set(walk["_userId"]) == {"user_b"}, "a user with no window in the cohort has no activation staged"
+    assert len(walk) == 1 and str(walk.iloc[0]["override_time"])[:10] == "2025-01-10", walk
+    assert walk.iloc[0]["segment"] == "tb_to_ab_seg1" and str(walk.iloc[0]["tb_to_ab_seg1_start"])[:10] == "2025-01-01", \
+        "the activation is placed in the analyzed window (rank 2), where it falls in the first period"
+
+    # 2. Exercise: at least 2 activations by name in every period, and matched on the covered ones:
+    #    2 covered in seg1, 1 in seg2, 2 in seg3, so matched for the seg3 pairing only.
     exercise = result[result["overridePreset"] == "Exercise"]
     assert len(exercise) == 8, f"expected 8 Exercise rows, got {len(exercise)}"
-    assert all(exercise["is_valid_name_only_seg2"]), "Exercise should be valid_name_only_seg2"
+    assert set(exercise["n_seg1_name"]) == {3} and set(exercise["n_seg2_name"]) == {2} and set(exercise["n_seg3_name"]) == {3}
+    assert set(exercise["n_seg1_name_covered"]) == {2}, set(exercise["n_seg1_name_covered"])
+    assert set(exercise["n_seg2_name_covered"]) == {1}, set(exercise["n_seg2_name_covered"])
+    assert set(exercise["n_seg3_name_covered"]) == {2}, set(exercise["n_seg3_name_covered"])
+    assert not any(exercise["is_valid_name_only_seg2"]), "one covered activation in seg2: not matched"
     assert all(exercise["is_valid_name_only_seg3"]), "Exercise should be valid_name_only_seg3"
     assert all(exercise["is_valid_full_seg2"]), "Exercise should be valid_full_seg2"
     assert all(exercise["is_valid_full_seg3"]), "Exercise should be valid_full_seg3"
-    print("PASS: Exercise preset valid for both seg2 and seg3 pairings")
+    print("PASS: Exercise preset matched on its covered activations (seg3 pairing only)")
 
     # 3. Sleep: 1 in seg1 + 2 in seg2 + 0 in seg3 → invalid for both pairings
     #    (name-only validity needs ≥2 in seg1 as well).
@@ -204,7 +289,7 @@ try:
     # 5. bg_target values converted to mg/dL (deterministic mmol → mg/dL conversion).
     ex_row = exercise.iloc[0]
     btl = float(ex_row["bg_target_low"])
-    expected_btl = 8.3 * 18.018
+    expected_btl = round(8.3 * 18.01559, 1)
     assert abs(btl - expected_btl) < 0.001, f"bg_target_low: expected {expected_btl}, got {btl}"
     print(f"PASS: bg_target_low converted to mg/dL ({btl:.4f})")
 
@@ -232,6 +317,27 @@ try:
     )
     assert not bool(jan19["is_starting_glucose_in_range"]), "Jan 19 should be out-of-range (NULL)"
     print("PASS: starting_glucose + is_starting_glucose_in_range correctly attached")
+
+    # 6b. Glucose coverage of the outcome window (activation to two hours after its end).
+    assert int(jan3["outcome_window_expected_readings"]) == 36, jan3["outcome_window_expected_readings"]
+    assert int(jan3["outcome_window_readings"]) == 26, "the implausible reading is not counted"
+    assert bool(jan3["passes_outcome_window_coverage"]), "26 of 36 is over 70%"
+    assert int(jan5["outcome_window_readings"]) == 26 and bool(jan5["passes_outcome_window_coverage"])
+    assert int(jan19["outcome_window_readings"]) == 0 and not bool(jan19["passes_outcome_window_coverage"])
+    for _, r in result.iterrows():
+        expected = float(r["outcome_window_seconds"]) // 300
+        assert int(r["outcome_window_expected_readings"]) == expected, r["override_time"]
+        assert float(r["outcome_window_seconds"]) <= float(r["duration"]) + 7200, r["override_time"]
+    # The outcome window is the effective duration plus two hours, cut at the end of the period.
+    assert float(jan3["outcome_window_seconds"]) == 3600.0 + 7200.0, "an activation well inside its period keeps the two hours"
+    cut = result[result["override_time"].astype(str).str.startswith("2025-02-11 20:00")].iloc[0]
+    assert float(cut["outcome_window_seconds"]) == 14400.0, (
+        f"an activation that runs to the end of its period has no time after it, got {cut['outcome_window_seconds']}")
+    assert str(cut["period_end"])[:10] == "2025-02-11"
+    for _, r in result.iterrows():
+        expected = float(r["outcome_window_seconds"]) // 300
+        assert bool(r["passes_outcome_window_coverage"]) == (int(r["outcome_window_readings"]) >= 0.70 * expected)
+    print("PASS: outcome window coverage counted and judged per activation")
 
     # 7. stated_duration carries the as-programmed value; duration is the
     #    effective (gap-truncated) value. Jan 16 20:00 Sleep states 28800 s but

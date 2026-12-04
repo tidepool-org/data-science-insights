@@ -61,8 +61,11 @@ def test_table_8_4a_ce0_bele1_ab_low_tir():
     # Composite same-user-set gate: keep only users present in all 4 (stratum × strategy) cells, so the
     # cells are apples-to-apples (equal user set). Then per-user mean TIR in the Low × AB cell, averaged.
     need = {("Low", "autobolus_on"), ("Low", "temp_basal_only"), ("High", "autobolus_on"), ("High", "temp_basal_only")}
-    present = arm.groupby("_userId").apply(lambda d: need <= set(zip(d["stratum"], d["delivery_strategy"])))
-    keep = present[present].index
+    # One row per user and (stratum, strategy) pair the user has; a user is kept with all four.
+    pairs = arm[["_userId", "stratum", "delivery_strategy"]].drop_duplicates()
+    needed_pairs = pairs[[pair in need for pair in zip(pairs["stratum"], pairs["delivery_strategy"])]]
+    pairs_per_user = needed_pairs.groupby("_userId").size()
+    keep = pairs_per_user[pairs_per_user == len(need)].index
     g = arm[arm["_userId"].isin(keep)]
     cell = g[(g["stratum"] == "Low") & (g["delivery_strategy"] == "autobolus_on")]
     recompute = cell.groupby("_userId")["tir"].mean().mean()
@@ -111,8 +114,11 @@ def test_table_8_4b_ce0_bele1_interaction_tir():
     # apples-to-apples gate). Then fit outcome ~ stratum * delivery_strategy + (1|user) on that frame;
     # the interaction term is the estimand. (Re-derived inline here — not shared with the 8.4a test.)
     need = {("Low", "autobolus_on"), ("Low", "temp_basal_only"), ("High", "autobolus_on"), ("High", "temp_basal_only")}
-    present = arm.groupby("_userId").apply(lambda d: need <= set(zip(d["stratum"], d["delivery_strategy"])))
-    keep = present[present].index
+    # One row per user and (stratum, strategy) pair the user has; a user is kept with all four.
+    pairs = arm[["_userId", "stratum", "delivery_strategy"]].drop_duplicates()
+    needed_pairs = pairs[[pair in need for pair in zip(pairs["stratum"], pairs["delivery_strategy"])]]
+    pairs_per_user = needed_pairs.groupby("_userId").size()
+    keep = pairs_per_user[pairs_per_user == len(need)].index
 
     d = arm[arm["_userId"].isin(keep)].dropna(subset=["tir"])
     with warnings.catch_warnings():

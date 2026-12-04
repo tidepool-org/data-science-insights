@@ -56,6 +56,7 @@ from cohort_constants import (  # noqa: E402
     jaeb_link_sql,
     loop_version_gate_sql,
 )
+from export_pump_settings_in_effect import PUMP_SETTINGS_IN_EFFECT_TABLE, violations_in_effect_sql  # noqa: E402
 
 CATALOG = "dev.fda_510k_rwd"
 
@@ -69,7 +70,13 @@ def run(
     diagnosis_table=f"{CATALOG}.user_diagnosis_type",
     jaeb_table="dev.default.jaeb_upload_to_userid",
     bddp_table="dev.default.bddp_sample_all_2",
+    settings_table=PUMP_SETTINGS_IN_EFFECT_TABLE,
 ):
+    # The pump-settings guardrail violations in effect on any day of the
+    # period, including a record written before it (MC, 2026-12-03).
+    period_settings = violations_in_effect_sql(
+        f"SELECT _userId, segment_start AS unit_start, segment_end AS unit_end FROM {segments_table}",
+        settings_table)
     primary_groups = ", ".join(f"'{g}'" for g in PRIMARY_DIAGNOSIS_GROUPS)
     diagnosis_group = diagnosis_group_sql(
         "d.diagnosis_type", is_lada_sql("d.diagnosis_patients", "d.diagnosis_seagull")
@@ -90,6 +97,10 @@ def run(
         s.age_years,
         s.years_lwd,
         s.max_loop_version_int,
+        -- how the period was chosen (export_stable_autobolus_segments.py): its place
+        -- among the user's candidate periods, 1 being the earliest
+        s.period_number,
+        s.candidate_periods,
         {loop_version_gate_sql("s.max_loop_version_int", "s.segment_end")} AS passes_loop_version_gate,
         {age_gate_sql("s.age_years")} AS passes_age_gate
       FROM {segments_table} s
@@ -107,6 +118,8 @@ def run(
       FROM {guardrails_table}
       GROUP BY _userId
     ),
+
+    period_settings AS ({period_settings}),
 
     diagnosis AS (
       SELECT d._userId, {diagnosis_group} AS diagnosis_group
@@ -127,20 +140,25 @@ def run(
         COALESCE(e.cbg_count, 0) >= {MIN_CBG_COUNT} AS passes_cgm_coverage,
         COALESCE(v.guardrail_violations, 0) AS guardrail_violations,
         COALESCE(v.guardrail_violations, 0) = 0 AS no_guardrail_violation,
+        COALESCE(ps.settings_records_in_effect, 0) AS settings_records_in_effect,
+        COALESCE(ps.guardrail_violations_in_effect, 0) AS guardrail_violations_in_effect,
+        COALESCE(ps.guardrail_violations_in_effect, 0) = 0 AS no_guardrail_violation_in_effect,
         j.jaeb_pt_id,
         j.jaeb_pt_id IS NOT NULL AS is_jaeb_linked
       FROM segments s
       LEFT JOIN endpoints e ON s._userId = e._userId
       LEFT JOIN violations v ON s._userId = v._userId
+      LEFT JOIN period_settings ps ON s._userId = ps._userId AND s.segment_start = ps.unit_start
       LEFT JOIN diagnosis dg ON s._userId = dg._userId
       LEFT JOIN jaeb j ON s._userId = j._userId
     )
 
     SELECT
       *,
-      passes_loop_version_gate AND has_endpoints AND passes_cgm_coverage AND passes_age_gate AS in_stable_cohort,
       passes_loop_version_gate AND has_endpoints AND passes_cgm_coverage AND passes_age_gate
-        AND is_jaeb_linked AS in_jaeb_cohort
+        AND no_guardrail_violation_in_effect AS in_stable_cohort,
+      passes_loop_version_gate AND has_endpoints AND passes_cgm_coverage AND passes_age_gate
+        AND no_guardrail_violation_in_effect AND is_jaeb_linked AS in_jaeb_cohort
     FROM criteria
     ;
     """)

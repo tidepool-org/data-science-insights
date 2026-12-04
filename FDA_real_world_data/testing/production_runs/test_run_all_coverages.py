@@ -32,11 +32,11 @@ def _with_recorder(fn):
     originals = (run_all_coverages.durability.run, run_all_coverages.event_times.run,
                  run_all_coverages._run_analysis)
 
-    def fake_durability(spark, output_table, min_coverage):
-        calls.append(("durability", output_table, min_coverage))
+    def fake_durability(spark, output_table, min_coverage, apply_version_gate):
+        calls.append(("durability", output_table, min_coverage, apply_version_gate))
 
-    def fake_event_times(spark, output_table, durability_table):
-        calls.append(("event_times", output_table, durability_table))
+    def fake_event_times(spark, output_table, durability_table, apply_version_gate):
+        calls.append(("event_times", output_table, durability_table, apply_version_gate))
 
     def fake_analysis(spark, suffix):
         calls.append(("analysis", suffix))
@@ -52,11 +52,11 @@ def _with_recorder(fn):
          run_all_coverages._run_analysis) = originals
 
 
-def _expected(suffix, min_coverage, run_analysis=True):
+def _expected(suffix, min_coverage, run_analysis=True, apply_version_gate=True):
     steps = [
-        ("durability", f"{CATALOG}.autobolus_durability{suffix}", min_coverage),
+        ("durability", f"{CATALOG}.autobolus_durability{suffix}", min_coverage, apply_version_gate),
         ("event_times", f"{CATALOG}.autobolus_event_times{suffix}",
-         f"{CATALOG}.autobolus_durability{suffix}"),
+         f"{CATALOG}.autobolus_durability{suffix}", apply_version_gate),
     ]
     if run_analysis:
         steps.append(("analysis", suffix))
@@ -70,9 +70,23 @@ def test_runs_every_coverage_in_order():
             _expected("", 0.80)             # report primary, unsuffixed
             + _expected("_cov070", 0.70)
             + _expected("_cov090", 0.90)
+            # the sensitivity with no Loop version criterion, at the primary threshold (MC, 2026-12-04)
+            + _expected("_allversions", 0.80, apply_version_gate=False)
         ), calls
     _with_recorder(check)
     print("PASS: test_runs_every_coverage_in_order")
+
+
+def test_only_the_build_without_a_version_criterion_drops_the_gate():
+    builds = {suffix: (min_coverage, gate) for suffix, min_coverage, gate in run_all_coverages.BUILDS}
+    assert [suffix for suffix, (_, gate) in builds.items() if not gate] == [run_all_coverages.NO_VERSION_CRITERION_SUFFIX]
+    assert builds["_allversions"] == (run_all_coverages.durability.DEFAULT_MIN_COVERAGE, False)
+    for name in ("export_autobolus_durability.py", "export_autobolus_event_times.py"):
+        with open(os.path.join(_here, "..", "..", "data_staging", name)) as handle:
+            code = handle.read()
+        assert 'loop_version_gate_sql("version_int", "day") if apply_version_gate else "TRUE"' in code, name
+        assert "apply_version_gate=True," in code, f"{name}: the gate must be on unless a build turns it off"
+    print("PASS: test_only_the_build_without_a_version_criterion_drops_the_gate")
 
 
 def test_primary_matches_the_staging_default():
@@ -150,6 +164,7 @@ def test_analysis_loaders_read_the_suffixed_tables():
 
 if __name__ == "__main__":
     test_runs_every_coverage_in_order()
+    test_only_the_build_without_a_version_criterion_drops_the_gate()
     test_primary_matches_the_staging_default()
     test_only_subset_and_skip_analysis()
     test_unknown_suffix_raises()

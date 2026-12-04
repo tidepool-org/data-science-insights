@@ -152,8 +152,9 @@ def transition_stages(primary_gate=False):
               lambda f: (f["has_endpoints_seg1"] & f["passes_cgm_coverage_seg1"])
               | (f["has_endpoints_seg2"] & f["passes_cgm_coverage_seg2"])),
         Stage("Guardrail exclusion",
-              "No pump-settings guardrail violation during the segment",
-              lambda f: f["no_guardrail_violation"]),
+              "No guardrail violation in the pump settings in effect during the segment "
+              "(NMA decision D54; the issued table checked the records dated within it)",
+              lambda f: f["no_guardrail_violation_in_effect"]),
         Stage("Paired TB/AB halves",
               "Both the temp-basal and autobolus 14-day periods pass all per-period filters",
               lambda f: f["has_endpoints_seg1"] & f["passes_cgm_coverage_seg1"]
@@ -181,29 +182,33 @@ def activation_stages(ab_segment="seg2"):
     temp-basal period for the paired-outcome stages."""
     assert ab_segment in ("seg2", "seg3"), ab_segment
     return [
-        Stage("Preset activations in rank-1 windows",
-              "Every preset activation in a user's rank-1 transition window, any period",
+        Stage("Preset activations in the analyzed windows",
+              "Every preset activation staged for a user's analyzed transition window, any period",
               every_row),
-        Stage("Window in the preset cohort",
-              "The window passes the Loop version gate, the age gate, and the guardrail check",
-              lambda f: f["window_in_preset_cohort"]),
+        Stage("Window in the transition cohort",
+              "The window is the user's best-ranked window that passes every criterion of the comparison "
+              "(Loop version, age, glucose coverage of both periods, pump settings)",
+              lambda f: f["window_in_transition_cohort"]),
         Stage("Activation in the compared periods",
               f"The activation falls in the temp-basal period or the {ab_segment} autobolus period",
               lambda f: f["is_in_period_seg1"] | f[f"is_in_period_{ab_segment}"]),
         Stage("Starting glucose in range",
               "A plausible CGM reading within 30 minutes before activation between 70 and 180 mg/dL",
               lambda f: f["is_starting_glucose_in_range"]),
+        Stage("Glucose coverage of the outcome window",
+              "At least 70% of the readings the window would hold, from activation to two hours after its end",
+              lambda f: f["passes_outcome_window_coverage"]),
         Stage("Preset valid by name in both periods",
-              f"At least two activations of the preset name in the temp-basal period and in the "
-              f"{ab_segment} autobolus period",
+              f"At least two activations of the preset name with glucose coverage of the outcome window "
+              f"in the temp-basal period and in the {ab_segment} autobolus period",
               lambda f: f[f"is_valid_name_only_{ab_segment}"]),
     ]
 
 
-def stable_stages(with_guardrail=False):
-    """Analysis 8-6's population; `with_guardrail=True` adds the guardrail
-    check 8-6 does not apply, before the JAEB stage, to show what it would
-    remove (docs/pipeline_map.md section 8, item 6)."""
+def stable_stages():
+    """Analysis 8-6's population. The pump-settings guardrail criterion is
+    applied since 2026-12-03, asked of the settings in effect during the
+    period; until then the flow showed it as a check 8-6 did not apply."""
     stages = [
         Stage("Stable-autobolus segment found",
               "The earliest 14-day window of autobolus days starting at least 30 days after the "
@@ -223,10 +228,9 @@ def stable_stages(with_guardrail=False):
               "Age ≥ 6 y at segment start or unknown",
               lambda f: f["passes_age_gate"]),
     ]
-    if with_guardrail:
-        stages.append(Stage("No guardrail violation (not applied by analysis 8-6)",
-                            "No pump-settings guardrail violation during the segment",
-                            lambda f: f["no_guardrail_violation"]))
+    stages.append(Stage("Pump settings within guardrails",
+                        "No guardrail violation in the pump settings in effect during the segment",
+                        lambda f: f["no_guardrail_violation_in_effect"]))
     stages.append(Stage("JAEB study linkage",
                         "The user carries a JAEB participant identifier (the socioeconomic hand-off)",
                         lambda f: f["is_jaeb_linked"]))
@@ -247,8 +251,9 @@ def ab_day_stages(primary_gate=False):
                             "Diagnosis group type 1 (a JAEB member whose profile reads LADA included)",
                             lambda f: f["is_primary_diagnosis"]))
     stages += [
-        Stage("≥1 eligible AB day (AB × version/date × age)",
-              "An autobolus day (≥ 3 automated boluses) on a version- or date-eligible day at age ≥ 6",
+        Stage("≥1 eligible AB day (AB × version/date × age × settings)",
+              "An autobolus day (≥ 3 automated boluses) on a version- or date-eligible day at age ≥ 6, "
+              "with the pump settings in effect within the guardrails",
               lambda f: f["is_eligible_ab_day"]),
         Stage("≥1 outcome-eligible (≥70% CGM-coverage) AB day",
               "An eligible AB day with ≥ 201 plausible CGM readings",

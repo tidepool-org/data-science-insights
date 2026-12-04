@@ -21,7 +21,7 @@ DAYS = 28
 INTERVAL_MIN = 5
 INTERVALS_PER_DAY = 288
 ORIGIN = json.dumps({"version": "3.2.0"})
-MMOL_PER_MGDL = 1 / 18.018  # value column is mmol/L
+MMOL_PER_MGDL = 1 / 18.01559  # value column is mmol/L
 
 USER_TRANSITION = "test_user_transition"
 USER_NO_TRANSITION = "test_user_no_transition"

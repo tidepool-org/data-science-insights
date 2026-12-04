@@ -61,7 +61,6 @@ DAY_CLASSES = f"{STAGING}/export_nma_user_day_classification.py"
 STATISTICS = f"{ANALYSIS}/utils/statistics.py"
 LOADERS = f"{ANALYSIS}/utils/data_loading.py"
 SUBGROUPS = f"{ANALYSIS}/analysis_8-5_demographic_subgroup_analysis.py"
-NO_ANNOUNCEMENT = f"{ANALYSIS}/analysis_nma_8-1_glycemic_outcomes_vs_carb_entry.py"
 INSULIN_STRATA = f"{ANALYSIS}/analysis_nma_8-3_tdd_stratified.py"
 STRATA = f"{ANALYSIS}/utils/strata.py"
 ACTIVATIONS = f"{STAGING}/export_overrides_from_transitions.py"
@@ -71,6 +70,7 @@ EXTREME_PRESETS = f"{STAGING}/export_extreme_preset_cohort.py"
 EPISODES = f"{STAGING}/export_dose_response_episodes.py"
 EPISODE_ANALYSIS = f"{ANALYSIS}/analysis_ir-6b_dose_response.py"
 COMPARISON = f"{ANALYSIS}/analysis_8-1_comparative_clinical_performance_and_safety_of_autobolus_vs_temporary_basal_dosing_strategies.py"
+DIAGNOSIS_SERIES = f"{ANALYSIS}/utils/diagnosis_series.py"
 CARBOHYDRATE_CONSISTENCY = f"{ANALYSIS}/analysis_8-8_carbohydrate_consumption_consistency.py"
 FILTER_BUILDS = f"{RUNS}/run_all_boxes.py"
 COVERAGE_BUILDS = f"{RUNS}/run_all_coverages.py"
@@ -177,7 +177,7 @@ def collect():
     from_constant("pediatric_age_limit_years", COHORT, "PEDIATRIC_AGE_CUTOFF_YEARS", "age below which a user-day is pediatric, years")
     from_constant("minimum_days_per_user", COHORT, "MIN_USER_ELIGIBLE_DAYS", "days with enough glucose data a user must contribute")
     from_literal("days_per_year", COHORT, r"DATEDIFF\(\{day\}, \{dob\}\) / ([0-9.]+)\)", "days per year in the computation of an age")
-    from_constant("minimum_users_reported", COMPARISON, "MIN_USERS_PER_SERIES", "users below which a diagnosis group's statistics are withheld")
+    from_constant("minimum_users_reported", DIAGNOSIS_SERIES, "MIN_USERS_PER_SERIES", "users below which a diagnosis group's statistics are withheld")
 
     # --- the transition window
     from_constant("period_days", COHORT, "SEGMENT_DAYS", "days in each period of a transition window")
@@ -205,9 +205,11 @@ def collect():
     from_literal("range_target_maximum", ENDPOINTS, r"cbg_mg_dl >= \d+ AND cbg_mg_dl <= (\d+) THEN 1 ELSE 0 END\) \* 100\.0 / COUNT\(\*\) AS tir", "upper bound of the target range, mg/dL")
     from_literal("range_very_high", ENDPOINTS, r"cbg_mg_dl > (\d+) THEN 1 ELSE 0 END\) \* 100\.0 / COUNT\(\*\) AS tar_very_high", "lower bound of very high glucose, mg/dL")
     add("hypoglycemic_event_start", default_argument(ENDPOINTS, "_compute_hypo_events", "threshold_start"), "glucose below which readings start a hypoglycemic event, mg/dL", ENDPOINTS)
-    add("hypoglycemic_event_end", default_argument(ENDPOINTS, "_compute_hypo_events", "threshold_end"), "glucose above which readings end a hypoglycemic event, mg/dL", ENDPOINTS)
+    add("hypoglycemic_event_end", default_argument(ENDPOINTS, "_compute_hypo_events", "threshold_end"), "glucose at or above which readings end a hypoglycemic event, mg/dL", ENDPOINTS)
     add("hypoglycemic_event_readings", default_argument(ENDPOINTS, "_compute_hypo_events", "consec"), "consecutive readings that start or end a hypoglycemic event", ENDPOINTS)
-    from_literal("hypoglycemic_event_gap_minutes", ENDPOINTS, r'"hypo_max_gap_minutes": (\d+)', "gap between readings that breaks a run in the autobolus-day analyses, minutes")
+    from_constant("hypoglycemic_event_gap_minutes", COHORT, "HYPOGLYCEMIC_EVENT_MAX_GAP_MINUTES", "gap between readings that breaks a run of readings in hypoglycemic-event detection, minutes")
+    from_constant("day_boundary_first_shift_hours", COHORT, "DAY_BOUNDARY_SHIFT_HOURS", "hours after midnight UTC at which a day begins in the first day boundary build", lambda shifts: shifts[0])
+    from_constant("day_boundary_second_shift_hours", COHORT, "DAY_BOUNDARY_SHIFT_HOURS", "hours after midnight UTC at which a day begins in the second day boundary build", lambda shifts: shifts[1])
 
     # --- user-days with and without meal announcement
     from_literal("high_announcement_carbohydrate_entries", DAY_CLASSES, r"carb_entry_count >= (\d+) AND bolus_entry_count >= \d+\) AS in_ce_ge3_be_ge3", "carbohydrate entries of a high meal-announcement day")
@@ -229,8 +231,9 @@ def collect():
     from_constant("starting_glucose_lookback_minutes", ACTIVATIONS, "STARTING_GLUCOSE_LOOKBACK_MINUTES", "minutes before an activation in which its starting glucose is read")
     from_constant("starting_glucose_minimum", ACTIVATIONS, "_STARTING_GLUCOSE_LOW", "lowest starting glucose of an activation analyzed for outcomes, mg/dL")
     from_constant("starting_glucose_maximum", ACTIVATIONS, "_STARTING_GLUCOSE_HIGH", "highest starting glucose of an activation analyzed for outcomes, mg/dL")
-    from_literal("matched_preset_minimum_activations", ACTIVATIONS, r"vn\.n_seg1_name >= (\d+) AND vn\.n_seg2_name >= \d+ THEN TRUE ELSE FALSE END AS is_valid_name_only_seg2", "activations of a preset each period needs for the preset to be matched")
-    from_literal("activation_tail_hours", ACTIVATION_GLUCOSE, r"INTERVAL '(\d+)' HOUR", "hours after the end of an activation included in its window")
+    from_constant("matched_preset_minimum_activations", COHORT, "MATCHED_PRESET_MINIMUM_ACTIVATIONS", "covered activations of a preset each period needs for the preset to be matched")
+    from_constant("activation_tail_hours", COHORT, "ACTIVATION_TAIL_HOURS", "hours after the end of an activation included in its window")
+    from_constant("preset_needs_with_no_factor", COHORT, "PRESET_NEEDS_WITH_NO_FACTOR", "insulin needs of a preset that records no basal rate scale factor, as a fraction")
     from_constant("preset_target_minimum", PRESET_GUARDRAILS, "GUARDRAIL_TARGET_LOW", "lower limit of a preset's glucose target, mg/dL")
     from_constant("preset_target_maximum", PRESET_GUARDRAILS, "GUARDRAIL_TARGET_HIGH", "upper limit of a preset's glucose target, mg/dL")
     from_constant("preset_needs_minimum", PRESET_GUARDRAILS, "GUARDRAIL_NEEDS_MIN", "lower limit of a preset's insulin needs, as a fraction")
@@ -244,15 +247,14 @@ def collect():
     from_constant("episode_hours_before", EPISODES, "PRE_WINDOW_HOURS", "hours before an activation included in its episode")
     from_constant("episode_hours_after", EPISODES, "POST_WINDOW_HOURS", "hours after the end of an activation included in its episode")
     from_constant("episode_maximum_hours", EPISODES, "MAX_DURATION_HOURS", "hours of an activation after which its episode is cut")
-    from_constant("episode_starting_glucose_lookback_minutes", EPISODES, "START_LOOKBACK_MINUTES", "minutes before an activation in which an episode's starting glucose is read")
-    from_constant("episode_gap_minutes", EPISODES, "HYPO_MAX_GAP_MINUTES", "gap between readings that breaks a run within an episode, minutes")
+    from_constant("episode_starting_glucose_lookback_minutes", EPISODES, "START_LOOKBACK_MINUTES", "minutes up to and including an activation in which an episode's starting glucose is read")
     from_constant("episode_minimum_users_for_line", EPISODE_ANALYSIS, "MIN_USERS_FOR_LINE", "users a group of episodes needs to be drawn as a filled point")
 
     # --- statistics
     add("non_inferiority_margin", default_argument(STATISTICS, "paired_non_inferiority", "margin"), "non-inferiority margin, percentage points of time in range", STATISTICS)
     add("significance_level", default_argument(STATISTICS, "paired_non_inferiority", "alpha"), "significance level", STATISTICS)
     from_constant("subgroup_significance_level", SUBGROUPS, "ALPHA_BONFERRONI", "significance level for the comparisons across demographic subgroups")
-    from_constant("bootstrap_resamples", NO_ANNOUNCEMENT, "BOOTSTRAP_N", "bootstrap resamples")
+    add("bootstrap_resamples", default_argument(STATISTICS, "cluster_bootstrap_ci", "n_boot"), "bootstrap resamples", STATISTICS)
 
     # derived from two constants of one file, so the text never multiplies
     readings_per_day, _ = constant(COHORT, "SAMPLES_PER_DAY")

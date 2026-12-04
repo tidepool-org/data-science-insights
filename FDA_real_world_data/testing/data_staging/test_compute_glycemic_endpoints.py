@@ -77,10 +77,18 @@ seg2_values = [50.0, 50.0, 65.0, 65.0, 120.0, 120.0, 120.0, 120.0, 200.0, 300.0]
 # Expected: hypo_events == 1.
 user_b_seg1_values = [50.0, 50.0, 50.0, 100.0, 100.0, 100.0]
 
+# user_c seg1: the same six values as user_b, with a gap of one hour after the second reading.
+# The two readings before the gap and the one after it are not consecutive, so no event begins
+# (the gap limit applies in every population since 2026-12-04).
+user_c_rows = _cbg_rows("user_c", "tb_to_ab_seg1", user_b_seg1_values)
+for _row in user_c_rows[2:]:
+    _row["cbg_timestamp"] = _row["cbg_timestamp"] + timedelta(minutes=60)
+
 cbg_rows = (
     _cbg_rows("user_a", "tb_to_ab_seg1", seg1_values)
     + _cbg_rows("user_a", "tb_to_ab_seg2", seg2_values)
     + _cbg_rows("user_b", "tb_to_ab_seg1", user_b_seg1_values)
+    + user_c_rows
 )
 
 
@@ -97,8 +105,12 @@ try:
         if col in result.columns:
             result[col] = result[col].astype(float)
 
-    # 1. Three rows: user_a × 2 segments + user_b × 1 segment
-    assert_row_count(result, 3, "glycemic endpoint rows (1 per (user, segment))")
+    # 1. Four rows: user_a × 2 segments + user_b × 1 segment + user_c × 1 segment
+    assert_row_count(result, 4, "glycemic endpoint rows (1 per (user, segment))")
+    user_c_seg1 = result[result["_userId"] == "user_c"].iloc[0]
+    assert user_c_seg1["hypo_events"] == 0, (
+        f"user_c: a gap of an hour breaks the run of readings below 54, got {user_c_seg1['hypo_events']}")
+    print("PASS: user_c hypo events = 0 (the gap limit breaks the run)")
 
     # 2. Seg1: 100% TIR, all zeros elsewhere
     seg1 = result[(result["_userId"] == "user_a") & (result["segment"] == "tb_to_ab_seg1")].iloc[0]

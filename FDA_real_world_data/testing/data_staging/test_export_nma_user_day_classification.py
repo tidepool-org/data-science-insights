@@ -4,7 +4,7 @@ eligibility.
 
 Covers: the four nested classifications (CE=0/BE=0 ⊆ CE=0/BE<=1 ⊆ CE=0/BE<=inf; CE>0 comparator),
 the CE>=3/BE>=3 HMA flag, day_eligible (the autobolus-day cohort's is_coverage_ok, COALESCE FALSE when no row),
-and user_eligible (>=10 eligible user-days). Counts coalesce to 0 (zero-entry days surface).
+(the minimum days per user is counted in the analysis-ready step). Counts coalesce to 0 (zero-entry days surface).
 
 Run on Databricks. Silent on success.
 """
@@ -46,9 +46,8 @@ def _d(n):
     return date(2025, 1, n)
 
 
-# user_a: 12 days. d1-5 exercise the classifications; d6-10 CE=0/BE=0 filler (→ 10 eligible days →
-# user_eligible). d11 coverage-ineligible, d12 has no coverage row (→ day_eligible FALSE via COALESCE).
-# user_b: 3 eligible days (< 10 → user_eligible FALSE).
+# user_a: 12 days. d1-5 exercise the classifications; d6-10 CE=0/BE=0 filler. d11 coverage-ineligible,
+# d12 has no coverage row (→ day_eligible FALSE via COALESCE). user_b: 3 eligible days.
 RECS = (
     make_loop_recs("user_a", _d(1), 12, "autobolus")
     + make_loop_recs("user_b", _d(1), 3, "autobolus")
@@ -68,9 +67,9 @@ CARBS = [
 # The autobolus-day cohort rows (the per-day coverage flag): user_a d1-10 covered, d11 not,
 # d12 omitted (→ COALESCE FALSE).
 COVERAGE = (
-    [{"_userId": "user_a", "day": _d(n), "is_coverage_ok": True} for n in range(1, 11)]
-    + [{"_userId": "user_a", "day": _d(11), "is_coverage_ok": False}]
-    + [{"_userId": "user_b", "day": _d(n), "is_coverage_ok": True} for n in range(1, 4)]
+    [{"_userId": "user_a", "day": _d(n), "is_coverage_ok": True, "is_settings_within_guardrails": True} for n in range(1, 11)]
+    + [{"_userId": "user_a", "day": _d(11), "is_coverage_ok": False, "is_settings_within_guardrails": True}]
+    + [{"_userId": "user_b", "day": _d(n), "is_coverage_ok": True, "is_settings_within_guardrails": True} for n in range(1, 4)]
 )
 
 try:
@@ -99,9 +98,8 @@ try:
     assert bool(by[("user_a", _d(11))]["day_eligible"]) is False
     assert bool(by[("user_a", _d(12))]["day_eligible"]) is False
 
-    # user_eligible: user_a has 10 eligible days (>=10 → TRUE); user_b has 3 (< 10 → FALSE).
-    assert bool(by[("user_a", _d(1))]["user_eligible"]) is True
-    assert bool(by[("user_b", _d(1))]["user_eligible"]) is False
+    # The minimum days per user is no longer counted here (2026-12-04, D39).
+    assert "user_eligible" not in res.columns, "the days-per-user criterion belongs to the analysis-ready step"
 
 finally:
     teardown_test_tables(spark, *ALL_TABLES)

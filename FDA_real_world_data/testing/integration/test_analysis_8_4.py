@@ -57,6 +57,8 @@ try:
         expected_outputs = (
             "table_8_4a_parametric.csv",
             "table_8_4a_nonparametric.csv",
+            "table_8_4a_parametric_by_diagnosis_group.csv",
+            "table_8_4a_nonparametric_by_diagnosis_group.csv",
             "figure_8_4a_paired_duration.png",
             "figure_8_4b_distribution.png",
         )

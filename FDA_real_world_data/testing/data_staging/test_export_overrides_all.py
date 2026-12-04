@@ -166,11 +166,11 @@ try:
     print("PASS: dedup keeps latest created_timestamp")
 
     # 3. Numeric params + mmol->mg/dL conversion: brsf 0.5 (DOUBLE),
-    #    bg_target_low 6.0 * 18.018 = 108.108.
+    #    bg_target_low 6.0 * 18.01559 rounded to one decimal = 108.1.
     assert abs(float(jan2_10["basalRateScaleFactor"]) - 0.5) < 1e-9, (
         f"basalRateScaleFactor: {jan2_10['basalRateScaleFactor']}"
     )
-    expected_btl = 6.0 * 18.018
+    expected_btl = round(6.0 * 18.01559, 1)
     assert abs(float(jan2_10["bg_target_low"]) - expected_btl) < 0.001, (
         f"bg_target_low: expected {expected_btl}, got {jan2_10['bg_target_low']}"
     )

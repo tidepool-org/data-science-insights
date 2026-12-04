@@ -16,7 +16,9 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import MMOL_TO_MGDL  # noqa: E402
+from cohort_constants import (  # noqa: E402
+    ACTIVATION_TAIL_HOURS, CGM_SAMPLE_SECONDS, MATCHED_PRESET_MINIMUM_ACTIVATIONS, MIN_CGM_COVERAGE, setting_mgdl_sql,
+)
 
 
 CATALOG = "dev.fda_510k_rwd"
@@ -38,6 +40,7 @@ def run(
     output_table=f"{CATALOG}.overrides_by_segment",
     bddp_table="dev.default.bddp_sample_all_2",
     transition_segments_table=f"{CATALOG}.valid_transition_segments",
+    transition_cohort_table=f"{CATALOG}.transition_cohort",
     loop_cbg_table=f"{CATALOG}.loop_cbg",
     starting_glucose_low=_STARTING_GLUCOSE_LOW,
     starting_glucose_high=_STARTING_GLUCOSE_HIGH,
@@ -55,8 +58,8 @@ def run(
         CAST(TRY_CAST(time_string AS TIMESTAMP) AS DATE) AS override_day,
         overridePreset,
         basalRateScaleFactor,
-        bgTarget:low * {MMOL_TO_MGDL} AS bg_target_low,
-        bgTarget:high * {MMOL_TO_MGDL} AS bg_target_high,
+        {setting_mgdl_sql('bgTarget:low')} AS bg_target_low,
+        {setting_mgdl_sql('bgTarget:high')} AS bg_target_high,
         carbRatioScaleFactor,
         insulinSensitivityScaleFactor,
         TRY_CAST(duration AS BIGINT) AS duration,
@@ -187,10 +190,19 @@ def run(
         t.tb_to_ab_seg3_start,
         t.tb_to_ab_seg3_end
 
+      -- The window of each user is the one the comparison of the dosing
+      -- strategies analyzes (transition_cohort.in_transition_cohort: the
+      -- user's best-ranked window that passes every criterion), so a user's
+      -- preset results and comparison results come from the same days
+      -- (2026-12-04, NMA decision D40). Until then it was the rank-1 window,
+      -- whatever it passed. The window search holds the third period's dates.
       FROM {transition_segments_table} t
+      INNER JOIN {transition_cohort_table} w
+        ON t._userId = w._userId
+       AND t.tb_to_ab_seg1_start = w.tb_to_ab_seg1_start
+       AND w.in_transition_cohort
       INNER JOIN overrides o ON t._userId = o._userId
-      WHERE t.segment_rank = 1
-        AND o.override_day BETWEEN t.tb_to_ab_seg1_start AND t.tb_to_ab_seg3_end
+      WHERE o.override_day BETWEEN t.tb_to_ab_seg1_start AND t.tb_to_ab_seg3_end
     ),
 
     overrides_clean AS (
@@ -201,9 +213,65 @@ def run(
         COALESCE(TRY_CAST(bg_target_low AS DOUBLE), -1) AS btl,
         COALESCE(TRY_CAST(bg_target_high AS DOUBLE), -1) AS bth,
         COALESCE(TRY_CAST(carbRatioScaleFactor AS DOUBLE), -1) AS crsf,
-        COALESCE(TRY_CAST(insulinSensitivityScaleFactor AS DOUBLE), -1) AS issf
+        COALESCE(TRY_CAST(insulinSensitivityScaleFactor AS DOUBLE), -1) AS issf,
+        -- The last day of the activation's period, and the length of its
+        -- outcome window in seconds: the effective duration plus
+        -- {ACTIVATION_TAIL_HOURS} hours, cut at the end of the period (MC,
+        -- 2026-12-04: "the time should be cut at the end of the period";
+        -- NMA decision D44). Until then the time after an activation could
+        -- run past the period by up to {ACTIVATION_TAIL_HOURS} hours. The
+        -- glucose selection, the coverage, and the hours of the event rate
+        -- all use this one length.
+        CASE segment WHEN 'tb_to_ab_seg1' THEN tb_to_ab_seg1_end
+                     WHEN 'tb_to_ab_seg2' THEN tb_to_ab_seg2_end
+                     ELSE tb_to_ab_seg3_end END AS period_end,
+        LEAST(
+          duration + {ACTIVATION_TAIL_HOURS} * 3600,
+          UNIX_TIMESTAMP(CAST(DATE_ADD(
+            CASE segment WHEN 'tb_to_ab_seg1' THEN tb_to_ab_seg1_end
+                         WHEN 'tb_to_ab_seg2' THEN tb_to_ab_seg2_end
+                         ELSE tb_to_ab_seg3_end END, 1) AS TIMESTAMP))
+            - UNIX_TIMESTAMP(override_time)
+        ) AS outcome_window_seconds
       FROM overrides_with_segments
       WHERE segment IS NOT NULL
+    ),
+
+    -- The plausible readings in each activation's outcome window, the same
+    -- window export_cbg_from_overrides.py reads the outcomes from: the
+    -- activation to {ACTIVATION_TAIL_HOURS} hours after its end. The cleaned glucose table
+    -- holds one reading per five-minute interval. An activation with no
+    -- reading has no row here and counts as zero.
+    outcome_window_cbg AS (
+      SELECT
+        o._userId,
+        o.override_time,
+        COUNT(*) AS outcome_window_readings
+      FROM overrides_clean o
+      INNER JOIN {loop_cbg_table} c
+        ON c._userId = o._userId
+       AND c.cbg_timestamp >= o.override_time
+       AND c.cbg_timestamp <= o.override_time + o.outcome_window_seconds * INTERVAL '1' SECOND
+       AND CAST(c.cbg_timestamp AS DATE) <= o.period_end
+       AND c.is_plausible
+      GROUP BY o._userId, o.override_time
+    ),
+
+    -- Each activation with the coverage of its outcome window: the readings
+    -- it holds against the readings its length would hold at one per five
+    -- minutes. The presets are matched on the covered activations below.
+    overrides_covered AS (
+      SELECT
+        o.*,
+        COALESCE(ow.outcome_window_readings, 0) AS outcome_window_readings,
+        FLOOR(o.outcome_window_seconds / {CGM_SAMPLE_SECONDS}) AS outcome_window_expected_readings,
+        COALESCE(ow.outcome_window_readings, 0)
+          >= {MIN_CGM_COVERAGE} * FLOOR(o.outcome_window_seconds / {CGM_SAMPLE_SECONDS})
+          AS passes_outcome_window_coverage
+      FROM overrides_clean o
+      LEFT JOIN outcome_window_cbg ow
+        ON ow._userId = o._userId
+        AND ow.override_time = o.override_time
     ),
 
     config_counts AS (
@@ -216,11 +284,15 @@ def run(
        , brsf, btl, bth, crsf, issf
     ),
 
+    -- A preset's activations by name in each period: all of them, and those
+    -- whose outcome window is covered. A preset is matched across two
+    -- periods on the covered ones (coverage before matching, 2026-12-04).
     config_counts_name_only AS (
       SELECT
         _userId, preset_key, segment,
-        COUNT(*) AS n
-      FROM overrides_clean
+        COUNT(*) AS n,
+        SUM(CASE WHEN passes_outcome_window_coverage THEN 1 ELSE 0 END) AS n_covered
+      FROM overrides_covered
       GROUP BY _userId, preset_key, segment
     ),
 
@@ -229,7 +301,10 @@ def run(
         _userId, preset_key,
         MAX(CASE WHEN segment = 'tb_to_ab_seg1' THEN n ELSE 0 END) AS n_seg1_name,
         MAX(CASE WHEN segment = 'tb_to_ab_seg2' THEN n ELSE 0 END) AS n_seg2_name,
-        MAX(CASE WHEN segment = 'tb_to_ab_seg3' THEN n ELSE 0 END) AS n_seg3_name
+        MAX(CASE WHEN segment = 'tb_to_ab_seg3' THEN n ELSE 0 END) AS n_seg3_name,
+        MAX(CASE WHEN segment = 'tb_to_ab_seg1' THEN n_covered ELSE 0 END) AS n_seg1_name_covered,
+        MAX(CASE WHEN segment = 'tb_to_ab_seg2' THEN n_covered ELSE 0 END) AS n_seg2_name_covered,
+        MAX(CASE WHEN segment = 'tb_to_ab_seg3' THEN n_covered ELSE 0 END) AS n_seg3_name_covered
       FROM config_counts_name_only
       GROUP BY _userId, preset_key
     ),
@@ -297,23 +372,34 @@ def run(
       vn.n_seg1_name,
       vn.n_seg2_name,
       vn.n_seg3_name,
+      vn.n_seg1_name_covered,
+      vn.n_seg2_name_covered,
+      vn.n_seg3_name_covered,
+      -- A preset is matched by name on its covered activations in each period.
       -- Each AB segment has its own pairing with TB. is_valid_name_only_seg2
       -- gates Analysis 8-2 Table 8.2b (TB vs initial AB); _seg3 gates Table 8.2c
       -- (TB vs second AB). A user can satisfy one and not the other.
-      CASE WHEN vn.n_seg1_name >= 2 AND vn.n_seg2_name >= 2 THEN TRUE ELSE FALSE END AS is_valid_name_only_seg2,
-      CASE WHEN vn.n_seg1_name >= 2 AND vn.n_seg3_name >= 2 THEN TRUE ELSE FALSE END AS is_valid_name_only_seg3,
+      vn.n_seg1_name_covered >= {MATCHED_PRESET_MINIMUM_ACTIVATIONS}
+        AND vn.n_seg2_name_covered >= {MATCHED_PRESET_MINIMUM_ACTIVATIONS} AS is_valid_name_only_seg2,
+      vn.n_seg1_name_covered >= {MATCHED_PRESET_MINIMUM_ACTIVATIONS}
+        AND vn.n_seg3_name_covered >= {MATCHED_PRESET_MINIMUM_ACTIVATIONS} AS is_valid_name_only_seg3,
       v.n_seg1,
       v.n_seg2,
       v.n_seg3,
-      CASE WHEN v.n_seg1 >= 2 AND v.n_seg2 >= 2 THEN TRUE ELSE FALSE END AS is_valid_full_seg2,
-      CASE WHEN v.n_seg1 >= 2 AND v.n_seg3 >= 2 THEN TRUE ELSE FALSE END AS is_valid_full_seg3,
+      v.n_seg1 >= {MATCHED_PRESET_MINIMUM_ACTIVATIONS} AND v.n_seg2 >= {MATCHED_PRESET_MINIMUM_ACTIVATIONS} AS is_valid_full_seg2,
+      v.n_seg1 >= {MATCHED_PRESET_MINIMUM_ACTIVATIONS} AND v.n_seg3 >= {MATCHED_PRESET_MINIMUM_ACTIVATIONS} AS is_valid_full_seg3,
       sc.starting_glucose,
       CASE
         WHEN sc.starting_glucose BETWEEN {starting_glucose_low} AND {starting_glucose_high}
           THEN TRUE
         ELSE FALSE
-      END AS is_starting_glucose_in_range
-    FROM overrides_clean o
+      END AS is_starting_glucose_in_range,
+      o.period_end,
+      o.outcome_window_seconds,
+      o.outcome_window_readings,
+      o.outcome_window_expected_readings,
+      o.passes_outcome_window_coverage
+    FROM overrides_covered o
     JOIN config_validity_name_only vn
       ON o._userId = vn._userId
       AND o.preset_key = vn.preset_key

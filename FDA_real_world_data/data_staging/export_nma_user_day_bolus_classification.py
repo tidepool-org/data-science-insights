@@ -37,6 +37,18 @@ Maps to PLN-1008:
 """
 
 import argparse
+import os
+import sys
+
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    # Databricks notebook-view of a .py file doesn't define __file__.
+    _HERE = "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/data_staging"
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from cohort_constants import day_of_time_sql  # noqa: E402
 
 
 def run(
@@ -44,7 +56,12 @@ def run(
     dose_table="dev.fda_510k_rwd.loop_dose_classification",
     anchor_table="dev.fda_510k_rwd.loop_recommendations",
     output_table="dev.fda_510k_rwd.nma_user_day_bolus_classification",
+    day_shift_hours=0,
 ):
+    # The day of a bolus: the dose table's own day, or in a day-shifted build
+    # (NMA decision D45) the day its time falls on, to match the anchor table
+    # built with the same shift.
+    dose_day = "day" if day_shift_hours == 0 else day_of_time_sql("dose_time", day_shift_hours)
     spark.sql(f"""
 --begin-sql
 CREATE OR REPLACE TABLE {output_table} AS
@@ -53,14 +70,14 @@ CREATE OR REPLACE TABLE {output_table} AS
 WITH day_counts AS (
   SELECT
     _userId,
-    day AS local_day,
+    {dose_day} AS local_day,
     COUNT(*)                                                               AS total_bolus_count,
     SUM(CASE WHEN is_automated = 0 THEN 1 ELSE 0 END)                      AS manual_bolus_count,
     SUM(CASE WHEN is_automated = 0 AND has_normal_subtype = 1 THEN 1 ELSE 0 END) AS manual_normal_bolus_count,
     SUM(CASE WHEN is_automated = 1 THEN 1 ELSE 0 END)                      AS automatic_bolus_count
   FROM {dose_table}
   WHERE type = 'bolus'
-  GROUP BY _userId, day
+  GROUP BY _userId, {dose_day}
 )
 
 SELECT

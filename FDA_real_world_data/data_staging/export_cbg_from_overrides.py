@@ -1,5 +1,20 @@
 import argparse
+import os
+import sys
 
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    # Databricks notebook-view of a .py file doesn't define __file__.
+    _HERE = os.path.join(
+        os.environ.get(
+            "FDA_RWD_ROOT",
+            "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data",
+        ),
+        "data_staging",
+    )
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
 
 CATALOG = "dev.fda_510k_rwd"
 
@@ -18,6 +33,9 @@ def run(
         c._userId,
         o.override_time,
         o.duration,
+        -- the length of the outcome window: the effective duration plus the
+        -- time after it, cut at the end of the period (staged with the activation)
+        o.outcome_window_seconds,
         o.overridePreset,
         COALESCE(TRY_CAST(o.basalRateScaleFactor AS DOUBLE), -1) AS brsf,
         COALESCE(TRY_CAST(o.bg_target_low AS DOUBLE), -1) AS btl,
@@ -33,12 +51,14 @@ def run(
         c.cbg_timestamp,
         o.is_valid_name_only_seg2,
         o.is_valid_name_only_seg3,
-        o.is_starting_glucose_in_range
+        o.is_starting_glucose_in_range,
+        o.passes_outcome_window_coverage
     FROM {overrides_table} o
     INNER JOIN {loop_cbg_table} c
         ON o._userId = c._userId
         AND c.cbg_timestamp >= o.override_time
-        AND c.cbg_timestamp <= o.override_time + o.duration * INTERVAL '1' SECOND + INTERVAL '2' HOUR
+        AND c.cbg_timestamp <= o.override_time + o.outcome_window_seconds * INTERVAL '1' SECOND
+        AND CAST(c.cbg_timestamp AS DATE) <= o.period_end
         -- plausible readings only, as in every population (2026-12-03)
         AND c.is_plausible
     ;

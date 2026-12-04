@@ -26,7 +26,10 @@ aggregate_override_endpoints):
 
 Per-activation endpoints are computed in compute_glycemic_endpoints (override
 mode); the analysis aggregates them up to the requested grain — primary
-(preset name) or sensitivity (preset name + exact parameter set).
+(preset name) or sensitivity (preset name + exact parameter set). The
+sensitivity is the stricter match of Test Methods Section 11.9 (NMA decision
+D55): a preset is its name and its parameters, and it is matched when each of
+the two periods holds at least two of the user's covered activations of it.
 
 Outputs:
 - Table 8.2a: Sample characteristics (users, activations/segment, hours/segment)
@@ -37,6 +40,13 @@ Outputs:
   - Primary + sensitivity files mirroring 8.2b
 - Figure 8.2a: Paired differences for the primary TB vs initial AB analysis
 - Figure 8.2b: Example glucose traces during preset activation, anonymized
+- By diagnosis group (MC, 2026-12-03): Tables 8.2a, 8.2b, and 8.2c once per
+  diagnosis series over every diagnosis group, the endpoint tables at the
+  primary grain and pooled across preset names
+  (`table_8_2a_by_diagnosis_group.csv`,
+  `table_8_2b_parametric_by_diagnosis_group.csv` / `..._nonparametric_...`,
+  `table_8_2c_parametric_by_diagnosis_group.csv` / `..._nonparametric_...`);
+  a series below MIN_USERS_PER_SERIES users carries its counts and no statistic
 =============================================================================
 """
 
@@ -54,8 +64,10 @@ from utils.constants import (
     STARTING_GLUCOSE_LOW, STARTING_GLUCOSE_HIGH,
 )
 from utils.data_loading import (
+    MATCH_BY_NAME, MATCH_BY_NAME_AND_PARAMETERS, PRIMARY_DIAGNOSIS_GROUPS,
     load_activation_cohort, load_override_cbg_traces, load_override_endpoints, aggregate_override_endpoints,
 )
+from utils.diagnosis_series import attach_diagnosis_group, tables_by_diagnosis_series
 from utils.statistics import compute_paired_statistics, format_p
 
 
@@ -70,6 +82,13 @@ AB2 = "tb_to_ab_seg3"  # second AB, days 14–28
 # to count temp-basal vs autobolus activations).
 DOSING_TB = "temp_basal"
 DOSING_AB = "autobolus"
+
+# The key and the "Override Type" label of the dataset that pools every preset
+# name; the by-diagnosis-group endpoint tables report this dataset only.
+POOLED_PRESETS = "_all"
+# The first row of Table 8.2a, and the one row a diagnosis series below the
+# minimum number of users keeps in the by-group Table 8.2a.
+USERS_IN_BOTH_PERIODS_LABEL = "Users with preset use in both periods"
 
 ENDPOINTS = [
     ("Time <54 mg/dL (%)",                "tbr_very_low_seg1",  "tbr_very_low_seg2",  "%"),
@@ -94,13 +113,14 @@ def build_datasets(
     activations_endpoints: pd.DataFrame,
     ab_segment: str,
     grain: str,
+    match: str = MATCH_BY_NAME,
 ) -> Dict[str, pd.DataFrame]:
     """
     Aggregate per-activation endpoints to the requested grain, pair TB vs the
     requested AB segment, and split by overridePreset for per-type analysis.
     The "_all" key pools across preset types.
     """
-    wide = aggregate_override_endpoints(activations_endpoints, ab_segment, grain)
+    wide = aggregate_override_endpoints(activations_endpoints, ab_segment, grain, match=match)
     if wide.empty:
         return {}
 
@@ -118,10 +138,10 @@ def build_datasets(
     return result
 
 
-def load_activations(spark, suffix: str = "") -> pd.DataFrame:
+def load_activations(spark, suffix: str = "", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS) -> pd.DataFrame:
     """
     Per-activation rows for Table 8.2a (counts and hours) and Figure 8.2b
-    (glucose traces): every activation of a window in the preset cohort
+    (glucose traces): every activation of a window in the transition cohort
     (transition_activation_cohort{suffix}: the version gate, the age gate,
     the guardrail check, rank 1) with a starting glucose in range, any
     period, with the columns of overrides_by_segment joined on. The two
@@ -132,10 +152,15 @@ def load_activations(spark, suffix: str = "") -> pd.DataFrame:
     included: the 2026-07-30 decision to keep Table 8.2a's numbers stable
     ended when every number regenerated on the corrected classifier
     (docs/pipeline_map.md section 8, item 4).
+
+    The default diagnosis groups are the primary cohort; None keeps every
+    group for the by-group outputs.
     """
-    activations = load_activation_cohort(spark, suffix=suffix, predicate="in_activation_cohort")
-    activations = activations[activations["is_starting_glucose_in_range"].eq(True)].copy()
-    print(f"  Starting glucose in range: {len(activations)} activations, "
+    activations = load_activation_cohort(spark, suffix=suffix, predicate="in_activation_cohort",
+                                         diagnosis_groups=diagnosis_groups)
+    activations = activations[activations["is_starting_glucose_in_range"].eq(True)
+                              & activations["passes_outcome_window_coverage"].eq(True)].copy()
+    print(f"  Starting glucose in range and outcome window covered: {len(activations)} activations, "
           f"{activations['_userId'].nunique()} users")
     return activations
 
@@ -144,13 +169,10 @@ def load_activations(spark, suffix: str = "") -> pd.DataFrame:
 # Table 8.2a — Sample characteristics
 # =============================================================================
 
-def create_table_8_2a(activations: pd.DataFrame) -> pd.DataFrame:
-    """
-    Sample characteristics covering all three segments. "Both periods" means
-    a user has at least one activation in TB and at least one in any AB
-    segment (initial OR second). Per-segment counts are reported separately
-    so the reader can see seg2 and seg3 cohort sizes side-by-side.
-    """
+def users_with_preset_use_in_both_periods(activations: pd.DataFrame) -> pd.Index:
+    """The users with at least one activation in the temp-basal period and at
+    least one in either autobolus period (initial or second): the users Table
+    8.2a describes."""
     by_user_seg = (
         activations.groupby(["_userId", "segment"])
         .size()
@@ -162,13 +184,21 @@ def create_table_8_2a(activations: pd.DataFrame) -> pd.DataFrame:
     has_tb  = by_user_seg[TB]  > 0
     has_ab1 = by_user_seg[AB1] > 0
     has_ab2 = by_user_seg[AB2] > 0
-    n_both = int(((has_ab1 | has_ab2) & has_tb).sum())
+    return by_user_seg.index[(has_ab1 | has_ab2) & has_tb]
 
-    cohort_users = by_user_seg.index[(has_ab1 | has_ab2) & has_tb]
+
+def create_table_8_2a(activations: pd.DataFrame) -> pd.DataFrame:
+    """
+    Sample characteristics covering all three segments. "Both periods" means
+    a user has at least one activation in TB and at least one in any AB
+    segment (initial OR second). Per-segment counts are reported separately
+    so the reader can see seg2 and seg3 cohort sizes side-by-side.
+    """
+    cohort_users = users_with_preset_use_in_both_periods(activations)
+    n_both = len(cohort_users)
+
     cohort = activations[activations["_userId"].isin(cohort_users)].copy()
-    cohort["window_hours"] = (
-        pd.to_numeric(cohort["duration"], errors="coerce") + 7200
-    ) / 3600.0
+    cohort["window_hours"] = pd.to_numeric(cohort["outcome_window_seconds"], errors="coerce") / 3600.0
 
     def _median_iqr(series: pd.Series) -> str:
         if series.empty:
@@ -185,7 +215,7 @@ def create_table_8_2a(activations: pd.DataFrame) -> pd.DataFrame:
         return float(cohort.loc[cohort["segment"] == seg, "window_hours"].sum())
 
     rows = [
-        ("Users with preset use in both periods", str(n_both)),
+        (USERS_IN_BOTH_PERIODS_LABEL, str(n_both)),
         ("Preset activations per user, temp basal period",
             _median_iqr(_per_user_count(TB))),
         ("Preset activations per user, initial autobolus period",
@@ -239,6 +269,87 @@ def create_endpoint_table(
                 "N":                        s["n_pairs"],
             })
     return pd.DataFrame(parametric_rows), pd.DataFrame(nonparametric_rows)
+
+
+# =============================================================================
+# By diagnosis group (MC, 2026-12-03)
+# =============================================================================
+
+def create_table_8_2a_by_diagnosis(activations_all_groups: pd.DataFrame, series=None) -> pd.DataFrame:
+    """Table 8.2a once per diagnosis series.
+
+    Reads the per-activation rows of every diagnosis group
+    (load_activations with diagnosis_groups=None), keeps the users with
+    preset use in both periods (the users Table 8.2a describes), and builds
+    Table 8.2a on the users of each series. A series with fewer than
+    MIN_USERS_PER_SERIES such users keeps the count of them and no other row.
+    """
+    in_both_periods = activations_all_groups[
+        activations_all_groups["_userId"].isin(users_with_preset_use_in_both_periods(activations_all_groups))
+    ]
+
+    def count_rows(frame):
+        return ([{"Characteristic": USERS_IN_BOTH_PERIODS_LABEL,
+                  "N or Median [IQR]": str(frame["_userId"].nunique())}],)
+
+    (table,) = tables_by_diagnosis_series(
+        in_both_periods, lambda frame: (create_table_8_2a(frame),), count_rows, series, user_column="_userId")
+    return table
+
+
+def pooled_endpoint_pairs_all_groups(activations_endpoints_all_groups: pd.DataFrame, ab_segment: str) -> pd.DataFrame:
+    """The paired endpoint rows of every diagnosis group at the primary grain.
+
+    Reads the per-activation endpoints of every diagnosis group
+    (load_override_endpoints with diagnosis_groups=None), averages them to
+    one row per user and preset name with the temp-basal period beside the
+    requested autobolus period (the aggregation of the primary tables), and
+    writes each user's diagnosis group onto the rows.
+    """
+    pairs = aggregate_override_endpoints(activations_endpoints_all_groups, ab_segment, "name")
+    return attach_diagnosis_group(pairs, activations_endpoints_all_groups)
+
+
+def create_endpoint_table_by_diagnosis(
+    pairs_all_groups: pd.DataFrame,
+    label: str,
+    series=None,
+) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Table 8.2b or 8.2c (parametric and nonparametric) once per diagnosis
+    series, on the rows pooled across preset names.
+
+    `pairs_all_groups` is the frame of pooled_endpoint_pairs_all_groups. The
+    per-preset-name rows of the primary tables are not repeated by series: a
+    preset name is user-entered text and a name within one diagnosis series
+    is a small subgroup. A series with fewer than MIN_USERS_PER_SERIES users
+    gets one row per endpoint with its N of paired rows and no statistic.
+    """
+    def build_tables(frame):
+        return create_endpoint_table({POOLED_PRESETS: frame.reset_index(drop=True)}, label)
+
+    def count_rows(frame):
+        rows = [{"Override Type": POOLED_PRESETS, "Endpoint": name,
+                 "N": int((frame[c1].notna() & frame[c2].notna()).sum())}
+                for name, c1, c2, _ in ENDPOINTS if c1 in frame.columns and c2 in frame.columns]
+        return rows, rows
+
+    return tables_by_diagnosis_series(pairs_all_groups, build_tables, count_rows, series, user_column="_userId")
+
+
+def write_by_diagnosis_outputs(
+    activations_all_groups: pd.DataFrame,
+    activations_endpoints_all_groups: pd.DataFrame,
+    output_dir: str,
+) -> Dict[str, pd.DataFrame]:
+    """Every by-group table into output_dir: Table 8.2a, and Tables 8.2b and
+    8.2c (parametric and nonparametric), each once per diagnosis series."""
+    tables = {"table_8_2a": create_table_8_2a_by_diagnosis(activations_all_groups)}
+    for stem, ab_segment, label in (("table_8_2b", AB1, "Autobolus"), ("table_8_2c", AB2, "Autobolus (2nd)")):
+        pairs = pooled_endpoint_pairs_all_groups(activations_endpoints_all_groups, ab_segment)
+        tables[f"{stem}_parametric"], tables[f"{stem}_nonparametric"] = create_endpoint_table_by_diagnosis(pairs, label)
+    for stem, table in tables.items():
+        table.to_csv(f"{output_dir}/{stem}_by_diagnosis_group.csv", index=False)
+    return tables
 
 
 # =============================================================================
@@ -447,11 +558,15 @@ def run_analysis(spark, output_dir=None, suffix: str = ""):
     print("   Table 8.2c primary (TB vs second AB):")
     ds_c_primary = build_datasets(activations_endpoints, AB2, "name")
 
-    print("\n4. Aggregating endpoints to (user, preset, params) sensitivity grain...")
+    # The sensitivity of Test Methods Section 11.9 (NMA decision D55): a preset is its
+    # name and its parameters, matched when each period holds the minimum number of
+    # covered activations of it. Until 2026-12-04 these tables took the presets matched
+    # by name and split them by parameters, whatever the number in each period.
+    print("\n4. Presets matched on name and parameters (the sensitivity)...")
     print("   Table 8.2b sensitivity:")
-    ds_b_config = build_datasets(activations_endpoints, AB1, "config")
+    ds_b_config = build_datasets(activations_endpoints, AB1, "config", match=MATCH_BY_NAME_AND_PARAMETERS)
     print("   Table 8.2c sensitivity:")
-    ds_c_config = build_datasets(activations_endpoints, AB2, "config")
+    ds_c_config = build_datasets(activations_endpoints, AB2, "config", match=MATCH_BY_NAME_AND_PARAMETERS)
 
     print("\n5. Building Table 8.2a (sample characteristics)...")
     table_a = create_table_8_2a(activations)
@@ -485,6 +600,14 @@ def run_analysis(spark, output_dir=None, suffix: str = ""):
     print("\n8. Creating Figure 8.2b (example glucose traces)...")
     create_figure_8_2b(spark, activations, output_dir, suffix=suffix)
 
+    print("\n9. By diagnosis group (every group loaded; Tables 8.2a, 8.2b, and 8.2c per series)...")
+    by_diagnosis_group = write_by_diagnosis_outputs(
+        load_activations(spark, suffix=suffix, diagnosis_groups=None),
+        load_override_endpoints(spark, suffix=suffix, diagnosis_groups=None),
+        output_dir,
+    )
+    print("\n" + by_diagnosis_group["table_8_2b_parametric"].to_string(index=False))
+
     print("\n" + "=" * 60)
     print("Analysis 8.2 Complete!")
     print("=" * 60)
@@ -496,6 +619,7 @@ def run_analysis(spark, output_dir=None, suffix: str = ""):
         "datasets_8_2c_primary":     ds_c_primary,
         "datasets_8_2c_sensitivity": ds_c_config,
         "activations": activations,
+        "by_diagnosis_group": by_diagnosis_group,
     }
 
 

@@ -26,10 +26,37 @@ def _window(user, rank, start, **flags):
         "passes_loop_version_gate": True, "passes_age_gate": True,
         "has_endpoints_seg1": True, "has_endpoints_seg2": True,
         "passes_cgm_coverage_seg1": True, "passes_cgm_coverage_seg2": True,
-        "no_guardrail_violation": True, "has_carb_data_seg1": True, "has_carb_data_seg2": True,
+        "passes_daily_cgm_coverage_seg1": True, "passes_daily_cgm_coverage_seg2": True,
+        "no_guardrail_violation_in_effect": True, "has_carb_data_seg1": True, "has_carb_data_seg2": True,
     }
     row.update(flags)
     return row
+
+
+def test_daily_coverage_rule_reselects_the_best_window():
+    """Under the per-day rule a user whose best window has a day short falls back to the next window
+    that passes, and a user with no such window leaves; the period rule's predicates do not move."""
+    frame = pd.DataFrame([
+        _window("a", 1, "2024-01-01", passes_daily_cgm_coverage_seg2=False),  # best by period, a day short
+        _window("a", 2, "2024-02-01"),                                        # the best under the per-day rule
+        _window("b", 1, "2024-01-01", passes_daily_cgm_coverage_seg1=False),  # only window, a day short
+        _window("c", 1, "2024-01-01", has_carb_data_seg1=False),              # every day covered, no carbs
+        _window("d", 1, "2024-01-01", passes_cgm_coverage_seg1=False),        # fails the period rule itself
+    ])
+    got = dl.transition_predicates(frame)
+    assert got["in_transition_cohort"].tolist() == [True, False, True, True, False]
+    assert got["passes_window_criteria_daily"].tolist() == [False, True, False, True, False]
+    assert got["is_best_window_daily"].tolist() == [False, True, False, True, False]
+    assert got["in_transition_cohort_daily"].tolist() == [False, True, False, True, False]
+    assert got["in_carb_cohort_daily"].tolist() == [False, True, False, False, False]
+    staged = pd.concat([frame, got], axis=1)
+    staged["diagnosis_group"] = "type1"
+    period = dl.prepare_transition_cohort(staged)
+    daily = dl.prepare_transition_cohort(staged, predicate="in_transition_cohort_daily")
+    assert period["_userId"].tolist() == ["a", "b", "c"] and period["segment_rank"].tolist() == [1, 1, 1]
+    assert daily["_userId"].tolist() == ["a", "c"] and daily["segment_rank"].tolist() == [2, 1]
+    assert dl.COVERAGE_RULE_PREDICATE_SUFFIX == {dl.PERIOD_COVERAGE: "", dl.DAILY_COVERAGE: "_daily"}
+    print("PASS: the per-day coverage rule re-selects the best window")
 
 
 def test_transition_predicates_and_best_window():
@@ -39,15 +66,13 @@ def test_transition_predicates_and_best_window():
         _window("a", 3, "2024-03-01"),                                    # passes but ranks lower
         _window("b", 1, "2024-01-01", has_carb_data_seg2=False),          # in the cohort, no carbs
         _window("c", 1, "2024-01-01", passes_loop_version_gate=False),    # out: version
-        _window("d", 1, "2024-01-01", no_guardrail_violation=False),      # out: guardrail
+        _window("d", 1, "2024-01-01", no_guardrail_violation_in_effect=False),  # out: settings in effect
         _window("e", 2, "2024-01-01"),                                    # passes, but rank 2 only
     ])
     got = dl.transition_predicates(frame)
     assert got["passes_window_criteria"].tolist() == [False, True, True, True, False, False, True]
     assert got["is_best_window"].tolist() == [False, True, False, True, False, False, True]
     assert got["in_transition_cohort"].tolist() == [False, True, False, True, False, False, True]
-    # the preset cohort needs rank 1, the version and age gates, and no violation
-    assert got["in_preset_cohort"].tolist() == [True, False, False, True, False, False, False]
     assert got["in_carb_cohort"].tolist() == [False, True, False, False, False, False, True]
     staged = pd.concat([frame, got], axis=1)
     dl.assert_transition_predicates(staged)
@@ -62,16 +87,36 @@ def test_transition_predicates_and_best_window():
         raise AssertionError("a wrong staged predicate was accepted")
 
 
+def test_outcome_window_coverage_is_a_criterion_of_the_paired_outcomes():
+    """An activation whose outcome window is not covered stays in the activation and duration cohorts
+    and leaves the paired-outcome cohorts and the activations analysis 8-2 reads (2026-12-03)."""
+    base = {"window_in_transition_cohort": True, "is_in_period_seg1": True, "is_in_period_seg2": False,
+            "is_in_period_seg3": False, "is_starting_glucose_in_range": True, "is_valid_name_only_seg2": True,
+            "is_valid_name_only_seg3": True, "diagnosis_group": "type1"}
+    frame = pd.DataFrame([
+        dict(base, _userId="a", passes_outcome_window_coverage=True),
+        dict(base, _userId="b", passes_outcome_window_coverage=False),
+    ])
+    got = dl.activation_predicates(frame)
+    assert got["in_activation_cohort"].tolist() == [True, True]
+    assert got["in_duration_cohort"].tolist() == [True, True]
+    assert got["in_paired_outcome_cohort_seg2"].tolist() == [True, False]
+    assert got["in_paired_outcome_cohort_seg3"].tolist() == [True, False]
+    staged = pd.concat([frame, got], axis=1)
+    assert dl.prepare_override_activations(staged)["_userId"].tolist() == ["a"]
+    print("PASS: outcome window coverage is a criterion of the paired outcomes")
+
+
 def test_activation_predicates():
     frame = pd.DataFrame([
-        {"_userId": "a", "window_in_preset_cohort": True, "is_in_period_seg1": True, "is_in_period_seg2": False,
-         "is_in_period_seg3": False, "is_starting_glucose_in_range": True, "is_valid_name_only_seg2": True,
+        {"_userId": "a", "window_in_transition_cohort": True, "is_in_period_seg1": True, "is_in_period_seg2": False,
+         "is_in_period_seg3": False, "is_starting_glucose_in_range": True, "passes_outcome_window_coverage": True, "is_valid_name_only_seg2": True,
          "is_valid_name_only_seg3": False},
-        {"_userId": "a", "window_in_preset_cohort": True, "is_in_period_seg1": False, "is_in_period_seg2": False,
-         "is_in_period_seg3": True, "is_starting_glucose_in_range": False, "is_valid_name_only_seg2": True,
+        {"_userId": "a", "window_in_transition_cohort": True, "is_in_period_seg1": False, "is_in_period_seg2": False,
+         "is_in_period_seg3": True, "is_starting_glucose_in_range": False, "passes_outcome_window_coverage": True, "is_valid_name_only_seg2": True,
          "is_valid_name_only_seg3": True},
-        {"_userId": "b", "window_in_preset_cohort": False, "is_in_period_seg1": True, "is_in_period_seg2": False,
-         "is_in_period_seg3": False, "is_starting_glucose_in_range": True, "is_valid_name_only_seg2": True,
+        {"_userId": "b", "window_in_transition_cohort": False, "is_in_period_seg1": True, "is_in_period_seg2": False,
+         "is_in_period_seg3": False, "is_starting_glucose_in_range": True, "passes_outcome_window_coverage": True, "is_valid_name_only_seg2": True,
          "is_valid_name_only_seg3": True},
     ])
     got = dl.activation_predicates(frame)
@@ -86,17 +131,20 @@ def test_activation_predicates():
 def test_stable_and_durability_predicates():
     stable = pd.DataFrame([
         {"_userId": "a", "passes_loop_version_gate": True, "has_endpoints": True, "passes_cgm_coverage": True,
-         "passes_age_gate": True, "is_jaeb_linked": True},
+         "passes_age_gate": True, "no_guardrail_violation_in_effect": True, "is_jaeb_linked": True},
         {"_userId": "b", "passes_loop_version_gate": True, "has_endpoints": True, "passes_cgm_coverage": True,
-         "passes_age_gate": False, "is_jaeb_linked": True},
+         "passes_age_gate": False, "no_guardrail_violation_in_effect": True, "is_jaeb_linked": True},
         {"_userId": "c", "passes_loop_version_gate": True, "has_endpoints": False, "passes_cgm_coverage": False,
-         "passes_age_gate": True, "is_jaeb_linked": False},
+         "passes_age_gate": True, "no_guardrail_violation_in_effect": True, "is_jaeb_linked": False},
         {"_userId": "d", "passes_loop_version_gate": False, "has_endpoints": True, "passes_cgm_coverage": True,
-         "passes_age_gate": True, "is_jaeb_linked": True},
+         "passes_age_gate": True, "no_guardrail_violation_in_effect": True, "is_jaeb_linked": True},
     ])
     got = dl.stable_predicates(stable)
     assert got["in_stable_cohort"].tolist() == [True, False, False, False], "the Loop version gate is one of the criteria"
     assert got["in_jaeb_cohort"].tolist() == [True, False, False, False]
+    violating = stable.assign(no_guardrail_violation_in_effect=[False, True, True, True])
+    assert dl.stable_predicates(violating)["in_stable_cohort"].tolist() == [False, False, False, False], \
+        "a period with a guardrail violation in the settings in effect is out (2026-12-03)"
     dl.assert_stable_predicates(pd.concat([stable, got], axis=1))
 
     durability = pd.DataFrame([
@@ -114,14 +162,17 @@ def test_stable_and_durability_predicates():
 
 def test_interactive_review_predicates():
     days = pd.DataFrame([
-        {"_userId": "a", "is_ab_day": True, "is_version_eligible": True, "is_age_eligible": True, "is_coverage_ok": True},
-        {"_userId": "a", "is_ab_day": True, "is_version_eligible": True, "is_age_eligible": True, "is_coverage_ok": False},
-        {"_userId": "b", "is_ab_day": False, "is_version_eligible": True, "is_age_eligible": True, "is_coverage_ok": True},
-        {"_userId": "c", "is_ab_day": True, "is_version_eligible": False, "is_age_eligible": None, "is_coverage_ok": True},
+        {"_userId": "a", "is_ab_day": True, "is_version_eligible": True, "is_age_eligible": True, "is_settings_within_guardrails": True, "is_coverage_ok": True},
+        {"_userId": "a", "is_ab_day": True, "is_version_eligible": True, "is_age_eligible": True, "is_settings_within_guardrails": True, "is_coverage_ok": False},
+        {"_userId": "b", "is_ab_day": False, "is_version_eligible": True, "is_age_eligible": True, "is_settings_within_guardrails": True, "is_coverage_ok": True},
+        {"_userId": "c", "is_ab_day": True, "is_version_eligible": False, "is_age_eligible": None, "is_settings_within_guardrails": True, "is_coverage_ok": True},
     ])
     got = dl.ab_day_predicates(days)
     assert got["is_eligible_ab_day"].tolist() == [True, True, False, False]
     assert got["is_outcome_day"].tolist() == [True, False, False, False]
+    violating = days.assign(is_settings_within_guardrails=[False, True, True, True])
+    assert dl.ab_day_predicates(violating)["is_eligible_ab_day"].tolist() == [False, True, False, False], \
+        "a day with a guardrail violation in the settings in effect is not an eligible autobolus day (2026-12-03)"
     dl.assert_ab_day_predicates(pd.concat([days, got], axis=1))
 
     groups = pd.DataFrame([
@@ -164,15 +215,17 @@ def test_interactive_review_predicates():
     dl.assert_extreme_preset_predicates(pd.concat([extreme, got], axis=1))
 
     candidates = pd.DataFrame([
-        {"_userId": "a", "in_c1": True, "in_c2": True, "is_phase_tb": True, "is_phase_ab": False},
-        {"_userId": "a", "in_c1": True, "in_c2": False, "is_phase_tb": False, "is_phase_ab": True},
-        {"_userId": "a", "in_c1": False, "in_c2": False, "is_phase_tb": None, "is_phase_ab": None},
+        {"_userId": "a", "in_c1": True, "in_c2": True, "is_phase_tb": True, "is_phase_ab": False, "is_within_guardrails": True},
+        {"_userId": "a", "in_c1": True, "in_c2": False, "is_phase_tb": False, "is_phase_ab": True, "is_within_guardrails": True},
+        {"_userId": "a", "in_c1": False, "in_c2": False, "is_phase_tb": None, "is_phase_ab": None, "is_within_guardrails": True},
+        # in a window and outside the guardrails: in no series (NMA decision D53)
+        {"_userId": "a", "in_c1": True, "in_c2": False, "is_phase_tb": True, "is_phase_ab": False, "is_within_guardrails": False},
     ])
     got = dl.dose_response_candidate_predicates(candidates)
-    assert got["in_candidate_pool"].tolist() == [True, True, False]
-    assert got["in_series_C1a"].tolist() == [True, False, False]
-    assert got["in_series_C1b"].tolist() == [False, True, False]
-    assert got["in_series_C2"].tolist() == [True, False, False]
+    assert got["in_candidate_pool"].tolist() == [True, True, False, False]
+    assert got["in_series_C1a"].tolist() == [True, False, False, False]
+    assert got["in_series_C1b"].tolist() == [False, True, False, False]
+    assert got["in_series_C2"].tolist() == [True, False, False, False]
     dl.assert_dose_response_candidate_predicates(pd.concat([candidates, got], axis=1))
 
     episodes = pd.DataFrame([
@@ -259,8 +312,10 @@ def test_prepare_transition_cohort_selects_rows_and_groups():
 
 if __name__ == "__main__":
     test_transition_predicates_and_best_window()
+    test_daily_coverage_rule_reselects_the_best_window()
     test_prepare_transition_cohort_selects_rows_and_groups()
     test_activation_predicates()
+    test_outcome_window_coverage_is_a_criterion_of_the_paired_outcomes()
     test_stable_and_durability_predicates()
     test_interactive_review_predicates()
     test_numeric_coercion_keeps_dates_labels_and_timestamps()
