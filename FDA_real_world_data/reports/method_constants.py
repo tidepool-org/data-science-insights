@@ -72,6 +72,7 @@ EPISODE_ANALYSIS = f"{ANALYSIS}/analysis_ir-6b_dose_response.py"
 COMPARISON = f"{ANALYSIS}/analysis_8-1_comparative_clinical_performance_and_safety_of_autobolus_vs_temporary_basal_dosing_strategies.py"
 DIAGNOSIS_SERIES = f"{ANALYSIS}/utils/diagnosis_series.py"
 CARBOHYDRATE_CONSISTENCY = f"{ANALYSIS}/analysis_8-8_carbohydrate_consumption_consistency.py"
+INSULIN_CLASS = f"{ANALYSIS}/analysis_rfai_insulin_class_outcomes.py"
 FILTER_BUILDS = f"{RUNS}/run_all_boxes.py"
 COVERAGE_BUILDS = f"{RUNS}/run_all_coverages.py"
 
@@ -249,6 +250,10 @@ def collect():
     from_constant("episode_maximum_hours", EPISODES, "MAX_DURATION_HOURS", "hours of an activation after which its episode is cut")
     from_constant("episode_starting_glucose_lookback_minutes", EPISODES, "START_LOOKBACK_MINUTES", "minutes up to and including an activation in which an episode's starting glucose is read")
     from_constant("episode_minimum_users_for_line", EPISODE_ANALYSIS, "MIN_USERS_FOR_LINE", "users a group of episodes needs to be drawn as a filled point")
+
+    # --- outcomes by confirmed insulin class
+    from_constant("insulin_class_sensitivity_minimum_days", INSULIN_CLASS, "MIN_DAYS_SENSITIVITY", "outcome days a user needs in a subgroup of the insulin class sensitivity analysis")
+    from_constant("insulin_class_minimum_users_reported", INSULIN_CLASS, "SMALL_SUBGROUP_USERS", "users below which the statistics of an insulin subgroup are withheld")
 
     # --- statistics
     add("non_inferiority_margin", default_argument(STATISTICS, "paired_non_inferiority", "margin"), "non-inferiority margin, percentage points of time in range", STATISTICS)
