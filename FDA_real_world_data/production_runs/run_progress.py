@@ -14,6 +14,8 @@ file is the record over time (production_runs/show_run_times.py summarises it) a
 the source of the estimate: the durations of the latest earlier run with the same
 label. With no earlier run the estimate is the mean of the steps finished so far
 times the steps left, when the number of steps is known, and is left out otherwise.
+A run can be given its own first estimates (`estimates`), used only when no earlier
+run has its label: the one-click run takes them from the records of its four steps.
 If the outputs folder cannot be written the file goes to the temp folder and the
 run says so; a failure to write never fails a run.
 
@@ -111,7 +113,7 @@ class RunProgress:
     a later run of the same selection finds this one's durations; `total` is the number of
     steps when it is known up front."""
 
-    def __init__(self, label, total=None, clock=time.monotonic, history=None, emit=print, now=None):
+    def __init__(self, label, total=None, clock=time.monotonic, history=None, emit=print, now=None, estimates=None):
         self.label = label
         self.total = total
         self._clock = clock
@@ -119,7 +121,9 @@ class RunProgress:
         self._history = history if history is not None else history_path()
         self._run_started_utc = (now if now is not None else dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
         earlier = runs_by_label(read_history(self._history)).get(label, [])
-        self._previous = earlier[-1]["steps"] if earlier else {}
+        # The durations the estimate is drawn from: the latest earlier run of this label, and
+        # the caller's own estimates when there is none.
+        self._previous = earlier[-1]["steps"] if earlier else dict(estimates or {})
         self._previous_total = earlier[-1]["total"] if earlier else None
         if self.total is None and self._previous:
             self.total = len(self._previous)

@@ -6,16 +6,25 @@ Checked:
   - a failing test stops the run before the production steps, which are recorded as not run
   - with the stop turned off the production steps run and the failure stays in the record
   - an unknown step is refused
+  - the first estimates come from the longest recorded run of each step, and a step with no record has none
+  - a run records its steps, and the next run of the same steps is estimated from it
+
+The run times go to a file in a temp folder (run_progress.HISTORY_PATH), never to outputs/.
 """
 
 import os
 import sys
+import tempfile
+import time
 
 _here = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.normpath(os.path.join(_here, "..", "..", "production_runs")))
 sys.path.insert(0, os.path.normpath(os.path.join(_here, "..")))
 from offline_test_helpers import run_tests  # noqa: E402
 import run_everything  # noqa: E402
+import run_progress  # noqa: E402
+
+run_progress.HISTORY_PATH = os.path.join(tempfile.mkdtemp(), "run_times.csv")
 
 
 def stub_runners(calls, tests_pass=True):
@@ -64,8 +73,38 @@ def test_every_step_has_its_file_and_its_runner():
         assert name in run_everything.STEP_RUNNERS, name
 
 
+def test_first_estimates_take_the_longest_recorded_run_of_each_step():
+    def row(started, label, step, seconds):
+        return {"run_started_utc": started, "run_label": label, "step": step, "seconds": seconds, "passed": True}
+    rows = [
+        row("2026-01-01T00:00:00+00:00", "integration_harness", "a", 60.0),
+        row("2026-01-01T00:00:00+00:00", "integration_harness", "b", 30.0),
+        row("2026-01-02T00:00:00+00:00", "production_staging:primary,nma", "primary", 500.0),
+        row("2026-01-03T00:00:00+00:00", "production_staging:nma", "nma", 40.0),
+        row("2026-01-04T00:00:00+00:00", "test_suite:integration", "t", 999.0),
+    ]
+    estimates = run_everything.first_estimates(run_everything.STEP_NAMES, rows)
+    assert estimates == {"test_catalog": 90.0, "production_staging": 500.0}, estimates
+
+
+def test_a_run_is_recorded_and_estimates_the_next():
+    run_progress.HISTORY_PATH = os.path.join(tempfile.mkdtemp(), "run_times.csv")
+    run_everything.run(None, runners=stub_runners([]))
+    runs = run_progress.runs_by_label(run_progress.read_history())
+    label = "run_everything:" + ",".join(run_everything.STEP_NAMES)
+    assert list(runs) == [label], list(runs)
+    assert list(runs[label][0]["steps"]) == run_everything.STEP_NAMES, runs[label][0]["steps"]
+    time.sleep(1.1)  # a run is keyed by its start time to the second
+    run_everything.run(None, runners=stub_runners([], tests_pass=False))
+    runs = run_progress.runs_by_label(run_progress.read_history())[label]
+    assert len(runs) == 2 and list(runs[1]["steps"]) == ["test_catalog", "tests"], runs
+    assert runs[1]["passed"] is False, runs[1]
+
+
 if __name__ == "__main__":
     run_tests([
+        test_first_estimates_take_the_longest_recorded_run_of_each_step,
+        test_a_run_is_recorded_and_estimates_the_next,
         test_the_steps_run_in_their_order,
         test_a_failing_test_stops_the_run_before_the_production_steps,
         test_the_stop_can_be_turned_off,

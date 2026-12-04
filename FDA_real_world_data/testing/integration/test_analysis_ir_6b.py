@@ -74,14 +74,11 @@ Databricks 2026-08-25, so the next run validates only the re-pinned deltas
 (symmetric filter-4 drop, the boundary pair, and the counts that shifted
 with them).
 
-C1 ANCHOR TIE-OUT (v3 data check): the staged overrides_by_segment anchor is
-the closest reading AT-OR-BEFORE t0 (BETWEEN t0-30min AND t0), IR-6B's is
-strictly BEFORE t0 — so for int_user_09's 10:00:00 activation on a
-full-cadence day the staged side picks the 10:00:00 reading and IR-6B picks
-09:55:00. Both readings on that flat-100 day carry the identical double, so
-the value-level agreement is 100% with n=1. Note the check is value-level:
-it can only expose the <=-vs-< convention difference when the t0 reading's
-VALUE differs from the t0-5min reading's.
+C1 ANCHOR TIE-OUT (v3 data check): the staged overrides_by_segment anchor and
+IR-6B's are both the closest reading AT-OR-BEFORE t0 (BETWEEN t0-30min AND
+t0; NMA decision D46, until which IR-6B's was strictly before t0) — so for
+int_user_09's 10:00:00 activation on a full-cadence day both sides pick the
+10:00:00 reading, and the agreement is 100% with n=1.
 
 Run on Databricks.
 """
@@ -227,8 +224,9 @@ try:
 
         # ── Case 1: per-episode band counts at two needs levels ──────────
         # A1 (int_user_33, day 2, needs 50%, 1 h): window 09:00–14:00 = 60
-        # readings; six 62s (09:30–09:55) + six 200s (12:30–12:55), rest 100
-        # → n_below/n_in/n_above = 6/48/6; anchor = the 09:55 reading = 62.
+        # readings; six 62s (09:35–10:00) + six 200s (12:30–12:55), rest 100
+        # → n_below/n_in/n_above = 6/48/6; anchor = the 10:00 reading = 62
+        # (the reading at the time of activation, NMA decision D46).
         a1 = _episode(episodes, "int_user_33", _ir6b_day(2))
         assert int(a1["needs_pct"]) == 50, a1["needs_pct"]
         assert int(a1["n_valid"]) == 60, a1["n_valid"]
@@ -261,7 +259,7 @@ try:
 
         # ── Case 2: user-cell pooling is sum-of-counts / sum-of-valid ────
         # A3 (day 8, needs 150%, 2 h): window 09:00–15:00 = 72 readings; six
-        # 260s (pre) + twelve 200s → 0/54/18; n_above250 = 6; TAR = 25%.
+        # 260s (09:35–10:00) + twelve 200s → 0/54/18; n_above250 = 6; TAR = 25%.
         a3 = _episode(episodes, "int_user_33", _ir6b_day(8))
         assert int(a3["needs_pct"]) == 150, a3["needs_pct"]
         assert int(a3["n_valid"]) == 72, a3["n_valid"]
@@ -288,9 +286,10 @@ try:
         assert _approx(cell_150["tir"], 108 * 100.0 / 132), cell_150["tir"]
         assert _approx(cell_150["tb70"], 0.0), cell_150["tb70"]
         # The pre-phase companions pool the two pre hours: A2's pre is twelve
-        # 100s (0 above), A3's pre is six 100s + six 260s (6 above) →
-        # tar_pre = 6*100/24 = 25.0 and tb70_pre = 0.
-        assert _approx(cell_150["tar_pre"], 25.0), cell_150["tar_pre"]
+        # 100s (0 above), A3's pre is seven 100s + five 260s (5 above; the
+        # sixth 260 is the 10:00 reading, in the during phase) →
+        # tar_pre = 5*100/24 = 20.83 and tb70_pre = 0.
+        assert _approx(cell_150["tar_pre"], 5 * 100.0 / 24), cell_150["tar_pre"]
         assert _approx(cell_150["tb70_pre"], 0.0), cell_150["tb70_pre"]
         print("PASS: case 2 — user cell pools counts (18.18%), not "
               "percentages (17.5%); pre-phase companions pool the same way")
@@ -302,14 +301,15 @@ try:
         assert _approx(a3["starting_glucose"], 260.0, tolerance=1e-9), \
             a3["starting_glucose"]
 
-        # A4 (day 11, needs 90%): the 09:30–09:55 readings were never emitted,
-        # so there is no reading in the 30-minute lookback. Coverage still
-        # passes (54 of 60 = 90% ≥ 70%) — the anchor alone is missing.
+        # A4 (day 11, needs 90%): the seven 09:30–10:00 readings were never
+        # emitted, so there is no reading in the 30-minute lookback, both ends
+        # included. Coverage still passes (53 of 60 = 88% ≥ 70%) — the anchor
+        # alone is missing.
         a4 = _episode(episodes, "int_user_33", _ir6b_day(11))
         assert not bool(a4["pass_start_bg"]), "A4 must fail filter 6"
         assert bool(a4["pass_coverage"]), "A4 must pass filter 7 (90% coverage)"
         assert not bool(a4["is_retained"]), "A4 must not be retained"
-        assert int(a4["n_valid"]) == 54, a4["n_valid"]
+        assert int(a4["n_valid"]) == 53, a4["n_valid"]
         # ...and its needs level must reach no user cell.
         assert 90.0 not in set(cells_needs["level"]), (
             "level 90 (the excluded A4) leaked into the user cells"
@@ -623,7 +623,7 @@ try:
         # ── Data checks: totals, anchor diagnostics, parity, spot checks ─
         # 18 filter-5 survivors (funnel derivation; int_user_09's episode is
         # one row carrying both C1b and C2), 17 retained after A4 drops.
-        # Every retained anchor is the reading 5 minutes before t0, every
+        # Every retained anchor is the reading at t0 (age 0), every
         # needs value comes from the basal factor (never the CR/ISF
         # fallback), and the spot recompute lands on the most-populated C2
         # level — 50, six episodes — where both paths give 6·100/360 = 1.67.
@@ -637,7 +637,7 @@ try:
         assert int(checks_by_name[
             "C1b episodes also in C2 (series overlap, by design)"]) == 1
         assert _approx(checks_by_name["median anchor age (minutes before t0)"],
-                       5.0)
+                       0.0)
         assert _approx(checks_by_name["share of anchors older than 10 min (%)"],
                        0.0)
         no_factor_key = ("retained episodes whose preset records no basal rate scale factor "
@@ -674,10 +674,8 @@ try:
             not in checks_by_name
 
         # C1 anchor tie-out (v3): int_user_09's lone C1 episode joins its
-        # staged overrides_by_segment row (n=1). The staged anchor convention
-        # is at-or-before t0 (picks the 10:00:00 reading), IR-6B's is
-        # strictly-before (picks 09:55:00) — but the flat-100 day gives both
-        # readings the identical double, so the value-level agreement is 100%.
+        # staged overrides_by_segment row (n=1). Both anchors are the reading
+        # at or before t0 (the 10:00:00 reading), so the agreement is 100%.
         anchor_key = ("C1 anchor agreement vs staged overrides_by_segment "
                       "starting_glucose (n=1)")
         assert checks_by_name[anchor_key] == "100.0%", checks_by_name[anchor_key]

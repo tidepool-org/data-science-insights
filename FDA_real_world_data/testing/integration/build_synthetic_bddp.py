@@ -1061,28 +1061,34 @@ def _archetype_ir6b_dose_response(user_id="int_user_33"):
     exclusion (test_analysis_ir_6b cases 1-3). All at 10:00, own target
     100–120 (midpoint 110), on separate days so filter 3 never binds.
 
-    day 2  A1  needs 50%,  1 h: the six 09:30–09:55 readings are 62 (so the
+    The starting glucose is the latest reading in the 30 minutes up to and
+    including 10:00 (NMA decision D46), so each engineered run before the
+    activation ends on the 10:00 reading.
+
+    day 2  A1  needs 50%,  1 h: the six 09:35–10:00 readings are 62 (so the
                anchor is 62 → bin <70) and six post readings are 200 →
                n_below/n_in/n_above = 6/48/6 of 60 (TB70 10%, TIR 80%, TAR 10%).
     day 5  A2  needs 150%, 1 h: six post readings at 200 → 0/54/6 of 60
                (TAR 10%); anchor 100 → bin 70-180.
-    day 8  A3  needs 150%, 2 h: six pre readings at 260 (anchor 260 → bin
-               >250; also n_above250 = 6) + twelve post readings at 200 →
+    day 8  A3  needs 150%, 2 h: the six 09:35–10:00 readings at 260 (anchor
+               260 → bin >250; also n_above250 = 6; five of them in the pre
+               hour) + twelve post readings at 200 →
                0/54/18 of 72 (TAR 25%). Pooled with A2 at the 150% level:
                TAR = (6+18)*100/132 = 18.18%, deliberately distinct from the
                mean of the two episode TARs (10+25)/2 = 17.5 — pinning
                reading-count pooling over percentage averaging.
-    day 11 A4  needs 90%,  1 h: the 09:30–09:55 readings are NOT emitted, so
-               no reading falls in the 30-minute lookback → filter 6 drops
-               the episode while its 54 of 60 window readings (90%) still
-               clear the 70% coverage gate — the anchor alone is missing.
+    day 11 A4  needs 90%,  1 h: the seven 09:30–10:00 readings are NOT
+               emitted, so no reading falls in the 30-minute lookback, both
+               ends included → filter 6 drops the episode while its 53 of 60
+               window readings (88%) still clear the 70% coverage gate — the
+               anchor alone is missing.
                Level 90 must therefore appear in no user cell.
     """
     rows = _ir6b_dosing_rows(user_id)
 
     # day 2 — A1 (needs 50%)
     values = [100.0] * 288
-    for index in range(114, 120):   # 09:30–09:55: six 62s in the pre hour
+    for index in range(115, 121):   # 09:35–10:00: six 62s ending on the activation
         values[index] = 62.0
     for index in range(150, 156):   # 12:30–12:55: six 200s in the post arm
         values[index] = 200.0
@@ -1104,7 +1110,7 @@ def _archetype_ir6b_dose_response(user_id="int_user_33"):
 
     # day 8 — A3 (needs 150%, 2 h — a longer window at the same level)
     values = [100.0] * 288
-    for index in range(114, 120):   # 09:30–09:55: six 260s (anchor >250)
+    for index in range(115, 121):   # 09:35–10:00: six 260s (anchor >250)
         values[index] = 260.0
     for index in range(150, 162):   # 12:30–13:25: twelve 200s in the post arm
         values[index] = 200.0
@@ -1116,7 +1122,7 @@ def _archetype_ir6b_dose_response(user_id="int_user_33"):
 
     # day 11 — A4 (needs 90%, no starting-glucose anchor)
     values = [100.0] * 288
-    for index in range(114, 120):   # 09:30–09:55: no readings at all
+    for index in range(114, 121):   # 09:30–10:00: no readings at all
         values[index] = None
     rows.extend(_cbg_rows_with_gaps(user_id, IR6B_START + timedelta(days=11), values))
     rows.append(_ir1002_override(
