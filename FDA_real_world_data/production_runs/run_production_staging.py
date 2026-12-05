@@ -10,6 +10,16 @@ Steps, in dependency order; each is a production staging run() with its
 production defaults, so the tables are the ones fda_analysis_pipeline.yml
 builds, in the same order:
 
+  loop_user_records  the copy of every Loop user's records out of the raw
+              device-data table (loop_user_records), which every later step
+              reads in place of the raw table, and one partner identifier per
+              user (jaeb_user_link); each is rebuilt only when its source
+              tables or its query changed (data_staging/
+              export_loop_user_records.py; FORCE_EXTRACT there rebuilds
+              regardless). With cohort_constants.READ_LOOP_USER_RECORDS off
+              the copy is skipped, the step says so, and every script reads
+              the raw table; the link table is still built, since the cohort
+              tables read it with either source.
   base        loop_dose_classification -> loop_recommendations -> loop_cbg
               -> user_diagnosis_type (the lookup now covers the classifier's
               users, execution plan Step 2 item 5)
@@ -52,9 +62,14 @@ builds, in the same order:
 
 No analysis runs here: production_runs/run_production_analyses.py runs them.
 
+Every run records which device-data source it read (run_progress.py) and
+closes with each table's build time beside the latest earlier build of the
+same table that read the raw table, the totals, the loop_user_records step's
+own time, and the number of runs that pay the copy's build back.
+
 Run (Databricks Run button = every step, the primary builds only):
   production_runs/run_production_staging.py
-  production_runs/run_production_staging.py --steps base,transition      # the §8-1 plots first
+  production_runs/run_production_staging.py --steps loop_user_records,base,transition   # the §8-1 plots first
   production_runs/run_production_staging.py --steps transition --boxes all   # the primary and both window variants
   production_runs/run_production_staging.py --boxes prod,_box070 --coverages all
   production_runs/run_production_staging.py --steps issued --boxes all   # the issued-vintage cohort tables
@@ -80,6 +95,7 @@ sys.path.insert(0, os.path.join(_FDA_ROOT, "data_staging"))
 sys.path.insert(0, os.path.join(_FDA_ROOT, "exploratory"))
 sys.path.insert(0, _HERE)
 
+import cohort_constants  # noqa: E402
 import compute_glycemic_endpoints  # noqa: E402
 import export_ab_day_cohort  # noqa: E402
 import export_cbg_from_ab_days  # noqa: E402
@@ -88,6 +104,7 @@ import export_cbg_from_stable  # noqa: E402
 import export_correction_range_history  # noqa: E402
 import export_loop_dose_classification  # noqa: E402
 import export_loop_recommendations  # noqa: E402
+import export_loop_user_records  # noqa: E402
 import export_nma_user_day_age  # noqa: E402
 import export_nma_user_day_analysis_ready  # noqa: E402
 import export_nma_user_day_bolus_classification  # noqa: E402
@@ -147,6 +164,8 @@ def issued_table_names(suffix):
 # The run's timing (run_progress.py): set by run() for the length of a run, so each table a
 # step announces carries the run's status and prints its duration when it is built.
 _PROGRESS = None
+# The start of the label a staging run records its times under (run_progress.py).
+RUN_LABEL_PREFIX = "production_staging:"
 
 
 def _say(step, what):
@@ -155,6 +174,35 @@ def _say(step, what):
         print(line)
     else:
         _PROGRESS.step(f"{step} | {what}", line=line)
+
+
+# The step that builds the copy of the Loop users' records, and what its tables are announced
+# as: the closing comparison keeps every table of this step out of its totals.
+EXTRACT_STEP = "loop_user_records"
+# Whether the copy was built in the run at hand (False when kept or skipped): set by the step,
+# read by the closing comparison, which computes a payback only for a run that built it.
+_EXTRACT_BUILT = False
+
+
+def device_data_source():
+    """The device-data source the staging scripts read, as run_progress records it."""
+    return (run_progress.SOURCE_LOOP_USER_RECORDS if cohort_constants.READ_LOOP_USER_RECORDS
+            else run_progress.SOURCE_RAW)
+
+
+def build_loop_user_records(spark):
+    """The copy of every Loop user's records and the link table of partner identifiers, each
+    rebuilt only when its sources or its query changed (export_loop_user_records.py)."""
+    global _EXTRACT_BUILT
+    force = export_loop_user_records.FORCE_EXTRACT
+    if cohort_constants.READ_LOOP_USER_RECORDS:
+        _say(EXTRACT_STEP, "loop_user_records: every record of every Loop user, from the raw device-data table")
+        _EXTRACT_BUILT = export_loop_user_records.build_loop_user_records(spark, force=force)["built"]
+    else:
+        print(f"[production staging | {EXTRACT_STEP}] loop_user_records is skipped: "
+              "cohort_constants.READ_LOOP_USER_RECORDS is False, so every staging script reads the raw device-data table")
+    _say(EXTRACT_STEP, "jaeb_user_link: one partner identifier per user, from the raw device-data table")
+    export_loop_user_records.build_jaeb_user_link(spark, force=force)
 
 
 def build_base(spark):
@@ -326,10 +374,12 @@ def build_issued_cohorts(spark, boxes=None):
         export_transition_cohort.run(spark, zero_version_is_missing=ISSUED_ZERO_VERSION_IS_MISSING, **names)
 
 
-# Every step in dependency order: base first, then the five independent
+# Every step in dependency order: the copy of the Loop users' records that
+# every other step reads (2026-12-04), then base, then the five independent
 # subtrees (the NMA chain among them since 2026-11-06), then the cohort
 # tables that close the PLN-1001 ones, then the issued vintage's.
 STEPS = [
+    (EXTRACT_STEP, build_loop_user_records),
     ("base", build_base),
     ("transition", build_transition),
     ("stable", build_stable),
@@ -351,6 +401,9 @@ DEFAULT_BOXES = [""]
 # with the run; the CLI's --steps overrides it. 2026-11-18: execution plan Step 4, every
 # step, so every population is staged on the rules settled on 2026-11-17.
 RUN_BUTTON_STEPS = None
+# Steps a run leaves out unless they are named in `steps` (MC, 2026-12-05: the insulin class
+# analysis is ignored until it is done). Empty the list to stage them with the rest.
+HELD_BACK_STEPS = ["insulin"]
 # CLI spelling for every build of a family.
 ALL_TOKEN = "all"
 # The window builds the Run button makes, standing in for --boxes (None means DEFAULT_BOXES,
@@ -379,9 +432,27 @@ def run(spark, steps=None, boxes=None, coverages=None):
         unknown = sorted(set(steps) - set(known))
         if unknown:
             raise ValueError(f"unknown step(s) {unknown}; known: {known}")
-    selected = [(name, build) for name, build in STEPS if steps is None or name in steps]
-    global _PROGRESS
-    _PROGRESS = run_progress.RunProgress("production_staging:" + ",".join(name for name, _ in selected))
+    selected = [(name, build) for name, build in STEPS
+                if ((name not in HELD_BACK_STEPS) if steps is None else (name in steps))]
+    held_back = [name for name, _ in STEPS if steps is None and name in HELD_BACK_STEPS]
+    if held_back:
+        print(f"[production staging] held back, not run: {', '.join(held_back)} (HELD_BACK_STEPS)")
+    global _PROGRESS, _EXTRACT_BUILT
+    _EXTRACT_BUILT = False
+    # A selection never run before has no earlier run to estimate the time left from, so the
+    # estimate is then drawn from each table's latest build in any earlier staging run. A table
+    # is announced as "<step> | <table>", so the selected steps' tables are those so prefixed.
+    earlier_builds = run_progress.latest_step_seconds(run_progress.read_history(), RUN_LABEL_PREFIX)
+    estimates = {table: seconds for table, seconds in earlier_builds.items()
+                 if table.split(" | ")[0] in {name for name, _ in selected}}
+    _PROGRESS = run_progress.RunProgress(RUN_LABEL_PREFIX + ",".join(name for name, _ in selected), estimates=estimates,
+                                         device_data_source=device_data_source())
+    if estimates:
+        print(f"[production staging] the latest build of each of these steps' tables took "
+              f"{run_progress.format_duration(sum(estimates.values()))} in all")
+    else:
+        print("[production staging] no earlier staging run is recorded, so the lines below give the time "
+              "elapsed and no estimate of the time left")
     for i, (name, build) in enumerate(selected, 1):
         _PROGRESS.end_step()      # the last step of the group before prints its time under its own heading
         print("=" * 72)
@@ -397,8 +468,14 @@ def run(spark, steps=None, boxes=None, coverages=None):
     print("=" * 72)
     print(f"[production staging] complete: {', '.join(name for name, _ in selected)}")
     print("=" * 72)
-    _PROGRESS.finish()
+    timing = _PROGRESS.finish()
     _PROGRESS = None
+    # The saving from the copy, measured against the recorded runs that read the raw table.
+    print("=" * 72)
+    run_progress.print_source_comparison(run_progress.compare_with_raw_source_builds(
+        run_progress.read_history(), timing["steps"], timing["run_started_utc"], RUN_LABEL_PREFIX,
+        device_data_source=device_data_source(), extract_step_prefix=f"{EXTRACT_STEP} | ",
+        extract_built=_EXTRACT_BUILT))
 
 
 def _suffixes(text):

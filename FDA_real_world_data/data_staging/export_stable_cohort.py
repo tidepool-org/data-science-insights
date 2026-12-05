@@ -19,7 +19,8 @@ JAEB study linkage the socioeconomic hand-off needs.
   no_guardrail_violation     no pump-settings guardrail violation in the
                              segment (valid_stable_guardrails); informational
   is_jaeb_linked             the user has a partner identifier
-                             (cohort_constants.jaeb_link_sql)
+                             (cohort_constants.jaeb_link_sql, staged once as
+                             jaeb_user_link by export_loop_user_records.py)
 
   in_stable_cohort           version, has_endpoints, coverage, age (8-6's
                              gates)
@@ -48,12 +49,12 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from cohort_constants import (  # noqa: E402
+    JAEB_USER_LINK_TABLE,
     MIN_CBG_COUNT,
     PRIMARY_DIAGNOSIS_GROUPS,
     age_gate_sql,
     diagnosis_group_sql,
     is_lada_sql,
-    jaeb_link_sql,
     loop_version_gate_sql,
 )
 from export_pump_settings_in_effect import PUMP_SETTINGS_IN_EFFECT_TABLE, violations_in_effect_sql  # noqa: E402
@@ -68,8 +69,7 @@ def run(
     endpoints_table=f"{CATALOG}.glycemic_endpoints_stable_autobolus",
     guardrails_table=f"{CATALOG}.valid_stable_guardrails",
     diagnosis_table=f"{CATALOG}.user_diagnosis_type",
-    jaeb_table="dev.default.jaeb_upload_to_userid",
-    bddp_table="dev.default.bddp_sample_all_2",
+    jaeb_link_table=JAEB_USER_LINK_TABLE,
     settings_table=PUMP_SETTINGS_IN_EFFECT_TABLE,
 ):
     # The pump-settings guardrail violations in effect on any day of the
@@ -126,8 +126,10 @@ def run(
       FROM {diagnosis_table} d
     ),
 
+    -- One partner identifier per user: the link table export_loop_user_records.py
+    -- builds from the raw device-data table with cohort_constants.jaeb_link_sql.
     jaeb AS (
-      {jaeb_link_sql(jaeb_table, bddp_table)}
+      SELECT _userId, jaeb_pt_id FROM {jaeb_link_table}
     ),
 
     criteria AS (
@@ -173,8 +175,7 @@ if __name__ == "__main__":
     _parser.add_argument("--endpoints_table", default=f"{CATALOG}.glycemic_endpoints_stable_autobolus")
     _parser.add_argument("--guardrails_table", default=f"{CATALOG}.valid_stable_guardrails")
     _parser.add_argument("--diagnosis_table", default=f"{CATALOG}.user_diagnosis_type")
-    _parser.add_argument("--jaeb_table", default="dev.default.jaeb_upload_to_userid")
-    _parser.add_argument("--bddp_table", default="dev.default.bddp_sample_all_2")
+    _parser.add_argument("--jaeb_link_table", default=JAEB_USER_LINK_TABLE)
     _args, _ = _parser.parse_known_args()
     run(
         spark,
@@ -183,6 +184,5 @@ if __name__ == "__main__":
         endpoints_table=_args.endpoints_table,
         guardrails_table=_args.guardrails_table,
         diagnosis_table=_args.diagnosis_table,
-        jaeb_table=_args.jaeb_table,
-        bddp_table=_args.bddp_table,
+        jaeb_link_table=_args.jaeb_link_table,
     )

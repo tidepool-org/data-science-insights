@@ -43,9 +43,27 @@ Mitigation fallback semantics (slot intersection):
 """
 
 import argparse
+import os
+import sys
 
-import pandas as pd
-from pyspark.sql import types as T
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    # Databricks notebook-view of a .py file doesn't define __file__.
+    _HERE = os.path.join(
+        os.environ.get(
+            "FDA_RWD_ROOT",
+            "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data",
+        ),
+        "data_staging",
+    )
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import pandas as pd  # noqa: E402
+from pyspark.sql import types as T  # noqa: E402
+
+from cohort_constants import DEVICE_DATA_TABLE  # noqa: E402
 
 
 CATALOG = "dev.fda_510k_rwd"
@@ -283,7 +301,7 @@ def run(
     overrides_table=f"{CATALOG}.overrides_all",
     correction_range_table=f"{CATALOG}.correction_range_history",
     ab_day_cohort_table=f"{CATALOG}.ab_day_cohort",
-    bddp_table="dev.default.bddp_sample_all_2",
+    bddp_table=DEVICE_DATA_TABLE,
 ):
     _resolve_fallback(spark, overrides_table, correction_range_table, bddp_table)
 

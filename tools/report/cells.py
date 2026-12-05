@@ -20,7 +20,7 @@ import os
 import re
 import unicodedata
 
-from report import change_classes, formats
+from report import change_classes, formats, significance
 from report.derived_values import check_derived_inputs
 from report.errors import (
     CellReferenceError, ColumnMissing, DataRootEscape, DuplicateRow, FormatError, KeyColumnMissing,
@@ -83,6 +83,22 @@ class _Source(object):
         self.header = header
         self.rows_by_key = rows_by_key    # tuple of labels -> {column: text}
         self.sha256 = sha256
+
+
+class _EvaluatedValue(object):
+    """One value that was looked up and formatted and is not yet printed.
+
+    A table decides whether a value is bold only after it has read the whole row, so the
+    look-up and the printing are two steps: `_evaluate` returns one of these, and
+    `_print_evaluated` records it in the cells log and returns its Markdown.
+    """
+
+    def __init__(self, record, previous_value_span, value_span, is_significant, is_withheld):
+        self.record = record                            # the sidecar record, complete except for `bold_significant`
+        self.previous_value_span = previous_value_span  # the previous value of a tracked change, shown deleted; else ""
+        self.value_span = value_span                    # the printed value in its style
+        self.is_significant = is_significant            # a p-value whose raw value is below its level
+        self.is_withheld = is_withheld                  # the source value is empty and the placeholder is printed
 
 
 class MarkdownValue(object):
@@ -247,8 +263,12 @@ def _span(text, style):
 
 
 def _evaluate(file_or_alias, row, column, format_name, part, missing, null, alpha, placement, table_fields, enclosing_mark,
-              named_kind=None):
-    """Look one value up, print it, record it, and return the Markdown that marks it."""
+              named_kind=None, significance_level=None):
+    """Look one value up and format it; returns an _EvaluatedValue, which `_print_evaluated` records and prints.
+
+    `significance_level` is the level of the table the value sits in, used for a p-value
+    whose reference names no `alpha` of its own.
+    """
     state = _state()
     base, _ = formats.parse_format(format_name)
     printed_as_text = base in ("text", "verbatim")
@@ -280,8 +300,11 @@ def _evaluate(file_or_alias, row, column, format_name, part, missing, null, alph
 
     if null is None and base == "signed":
         null = 0
-    if alpha is None and kind == "p_value":
-        alpha = change_classes.P_VALUE_ALPHA
+    if alpha is None and kind == significance.P_VALUE_KIND:
+        alpha = significance.SIGNIFICANCE_LEVEL if significance_level is None else significance_level
+    # Significance is read from the raw text of the source file, never from the printed text, so a
+    # value that prints as "<0.001" or that rounds to the level is judged by the number itself.
+    is_significant = kind == significance.P_VALUE_KIND and significance.is_significant(raw_value, alpha)
     row_key = dict(zip(declared.keys, label))
     identifier = reference_id(declared.name, row_key, "|".join(columns), part, format_name)
 
@@ -305,18 +328,34 @@ def _evaluate(file_or_alias, row, column, format_name, part, missing, null, alph
         "previous_printed": previous_printed, "change_class": status,
     }
     record.update(table_fields)
-    _append_to_log(record)
 
+    previous_value_span, value_span = "", _span(printed, CELL_VALUE_STYLE + (enclosing_mark or ""))
     if status and change_classes.is_marked(status, previous_printed != printed):
         # The new value in its class colour; the previous value beside it, to be shown deleted, only
         # for a class that needs attention.
         suffix = change_classes.CHANGE_MARKS[status]["style_suffix"]
-        previous_span = _span(previous_printed, FLAG_OLD_STYLE_PREFIX + suffix) if change_classes.is_tracked(status) else ""
-        return previous_span + _span(printed, FLAG_NEW_STYLE_PREFIX + suffix)
-    return _span(printed, CELL_VALUE_STYLE + (enclosing_mark or ""))
+        if change_classes.is_tracked(status):
+            previous_value_span = _span(previous_printed, FLAG_OLD_STYLE_PREFIX + suffix)
+        value_span = _span(printed, FLAG_NEW_STYLE_PREFIX + suffix)
+    return _EvaluatedValue(record, previous_value_span, value_span, is_significant, is_withheld=(kind == "missing"))
 
 
-def cell(file_or_alias, row, column, format, *, part=None, missing=None, null=None, alpha=None, kind=None, _enclosing_mark=None):
+def _print_evaluated(evaluated, bold_reason):
+    """Record one evaluated value in the cells log and return the Markdown that prints it.
+
+    `bold_reason` is one of the three values of significance.py: bold for the value's own
+    p-value, bold for its row, or not bold. Only the current value is made bold. The
+    previous value of a tracked change stays plain, and the change colour and the bold
+    then sit on the same run of the Word file.
+    """
+    evaluated.record["bold_significant"] = bold_reason
+    _append_to_log(evaluated.record)
+    value_span = significance.bold(evaluated.value_span) if bold_reason else evaluated.value_span
+    return evaluated.previous_value_span + value_span
+
+
+def cell(file_or_alias, row, column, format, *, part=None, missing=None, null=None, alpha=None, kind=None,
+         bold_significant=True, _enclosing_mark=None, _in_table_row=False):
     """Print one value of one CSV file (section 4.1).
 
     `row` is a label (or a tuple of labels, or a dictionary of key column to label);
@@ -327,11 +366,19 @@ def cell(file_or_alias, row, column, format, *, part=None, missing=None, null=No
     `kind` says what a value printed with the text or verbatim format holds (estimate,
     percent, p_value, interval, count, or estimate_and_interval), so a composite string
     such as "0.9 [-0.2, 1.8]" is classed by its numbers. The last three are used only by
-    the change classes. `_enclosing_mark` is set by the render driver for a reference that
-    sits inside a draft change mark.
+    the change classes, except that `alpha` is also the level a p-value in a table row is
+    judged at. `_enclosing_mark` is set by the render driver for a reference that sits
+    inside a draft change mark, and `_in_table_row` for a reference written in a row of a
+    pipe table.
+
+    A significant p-value is bold only in a table (significance.py). A reference in a
+    sentence is never bold. A reference in a table row is bold when its p-value is below
+    its level, unless `bold_significant=False`.
     """
-    return MarkdownValue(_evaluate(file_or_alias, row, column, format, part, missing, null, alpha,
-                                   "inline", {}, _enclosing_mark, named_kind=kind))
+    evaluated = _evaluate(file_or_alias, row, column, format, part, missing, null, alpha, "inline", {}, _enclosing_mark,
+                          named_kind=kind)
+    is_bold = _in_table_row and bold_significant and evaluated.is_significant
+    return MarkdownValue(_print_evaluated(evaluated, significance.BOLD_FOR_ITS_OWN_P_VALUE if is_bold else significance.NOT_BOLD))
 
 
 # ---------------------------------------------------------------- tables
@@ -341,7 +388,33 @@ def _table_line(cells):
     return "| " + " | ".join(cells) + " |"
 
 
-def table(label, file_or_alias, rows, columns, *, header_groups=None, row_header="", missing=None, label_column=None):
+def _column_is_a_p_value(column):
+    """Whether a table column, (header, column, format[, options]), is declared as a p-value: by its
+    format (`p`, `p_scientific`) or by `kind="p_value"` on a text or verbatim format."""
+    options = column[3] if len(column) > 3 else {}
+    return (options.get("kind") or formats.value_kind(column[2])) == significance.P_VALUE_KIND
+
+
+def _row_emphasis_column(label, columns, bold_rows):
+    """The position of the one p-value column `bold_rows` names, by its header or by its source column."""
+    named = [index for index, column in enumerate(columns)
+             if bold_rows == column[0] or (isinstance(column[1], str) and bold_rows == column[1])]
+    p_value_headers = ", ".join(repr(column[0]) for column in columns if _column_is_a_p_value(column)) or "none"
+    if not named:
+        raise CellReferenceError("table %r: bold_rows names %r, which is neither a header nor a source column of the table; "
+                                 "its p-value columns are: %s" % (label, bold_rows, p_value_headers))
+    named = [index for index in named if _column_is_a_p_value(columns[index])]
+    if not named:
+        raise CellReferenceError("table %r: bold_rows names %r, which is not a p-value column; the p-value columns are: %s" % (
+            label, bold_rows, p_value_headers))
+    if len(named) > 1:
+        raise CellReferenceError("table %r: bold_rows names %r, which fits %d p-value columns; name one by its source column" % (
+            label, bold_rows, len(named)))
+    return named[0]
+
+
+def table(label, file_or_alias, rows, columns, *, header_groups=None, row_header="", missing=None, label_column=None,
+          bold_significant=True, bold_rows=None, significance_level=None):
     """Print a table whose every body value is a cell reference (section 4.6).
 
     `rows` is a list of (row label to print, row of the source), or "all" for every row in
@@ -349,9 +422,24 @@ def table(label, file_or_alias, rows, columns, *, header_groups=None, row_header
     element, a dictionary of the `cell` options (part, null, alpha, kind, missing) for
     that column. `header_groups` is a list of (outer label, number of columns) and writes the
     two-level header form of STYLE.md section 3.2.
+
+    A significant p-value is bold (significance.py; STYLE.md section 3.2). Each cell of a
+    p-value column is judged alone, on its raw value, against `significance_level`, or
+    against the column's own `alpha` option when it has one; the default is the house
+    level. `bold_rows` names one p-value column, by its header or its source column, and
+    every cell of a row whose p-value in that column is significant is then bold, the row
+    label included. `bold_significant=False` prints the table with no bold. The placeholder
+    of a withheld value is never bold.
     """
     state = _state()
     declared = _find_source(file_or_alias)
+    try:
+        significance_level = None if significance_level is None else significance.check_level(significance_level)
+    except significance.SignificanceLevelError as error:
+        raise CellReferenceError("table %r: %s" % (label, error))
+    if bold_rows is not None and not bold_significant:
+        raise CellReferenceError("table %r: bold_rows asks for bold rows and bold_significant=False asks for no bold" % (label,))
+    row_emphasis_column = None if bold_rows is None else _row_emphasis_column(label, columns, bold_rows)
     if isinstance(rows, str):
         if rows != ALL_ROWS:
             raise CellReferenceError("table %r: rows is a list of (label, row) or the word %r" % (label, ALL_ROWS))
@@ -383,17 +471,30 @@ def table(label, file_or_alias, rows, columns, *, header_groups=None, row_header
     printed_labels = []
     for row_label, row in rows:
         printed_labels.append(row_label)
-        cells = []
+        # The whole row is read before any of it is printed, because row emphasis makes every cell
+        # depend on the p-value of one column.
+        evaluated_row = []
         for column in columns:
             header, column_name, format_name = column[0], column[1], column[2]
             options = dict(column[3]) if len(column) > 3 else {}
             options.setdefault("missing", missing)
             fields = {"table_label": label, "table_row_label": row_label, "table_column_header": header}
-            cells.append(_evaluate(file_or_alias, row, column_name, format_name, options.get("part"), options.get("missing"),
-                                   options.get("null"), options.get("alpha"), "table", fields, None,
-                                   named_kind=options.get("kind")))
+            evaluated_row.append(_evaluate(file_or_alias, row, column_name, format_name, options.get("part"), options.get("missing"),
+                                           options.get("null"), options.get("alpha"), "table", fields, None,
+                                           named_kind=options.get("kind"), significance_level=significance_level))
+        row_is_emphasised = row_emphasis_column is not None and evaluated_row[row_emphasis_column].is_significant
+        cells = []
+        for evaluated in evaluated_row:
+            if bold_significant and evaluated.is_significant:
+                bold_reason = significance.BOLD_FOR_ITS_OWN_P_VALUE
+            elif row_is_emphasised and not evaluated.is_withheld:
+                bold_reason = significance.BOLD_FOR_ITS_ROW
+            else:
+                bold_reason = significance.NOT_BOLD
+            cells.append(_print_evaluated(evaluated, bold_reason))
         is_new_row = bool(previous_rows) and row_label not in previous_rows
-        lines.append(_table_line([_span(row_label, NEW_ROW_STYLE) if is_new_row else escape_markdown(row_label)] + cells))
+        printed_label = _span(row_label, NEW_ROW_STYLE) if is_new_row else escape_markdown(row_label)
+        lines.append(_table_line([significance.bold(printed_label.strip()) if row_is_emphasised else printed_label] + cells))
     for gone_label, old_values in (previous_rows or {}).items():
         if gone_label not in printed_labels:
             lines.append(_table_line([_span(gone_label, GONE_ROW_STYLE)]

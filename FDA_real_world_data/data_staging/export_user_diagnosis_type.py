@@ -20,7 +20,11 @@ sources and a JAEB override:
 
 JAEB cohort membership is taken via either the direct userid column on
 jaeb_upload_to_userid or the canonical uploadID→bddp linkage used by Analyses
-8-6/8-7 (UNION of both, so a user counts as JAEB by either path).
+8-6/8-7 (UNION of both, so a user counts as JAEB by either path). The upload
+ids are read from cohort_constants.DEVICE_DATA_TABLE (the copy of every Loop
+user's records, or the raw device-data table with the switch off): a user of
+the lookup is a user of the dose classification, every one of whose records
+is in the copy, so the flag is the same from either table.
 
 NOTE: prod.default.seagull_profiles is assumed to expose a flat `diagnosisType`
 column keyed on `userid`. If the user-id column is named differently, adjust
@@ -45,7 +49,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import TYPE1_DX, diagnosis_group_sql, is_lada_sql  # noqa: E402
+from cohort_constants import DEVICE_DATA_TABLE, TYPE1_DX, diagnosis_group_sql, is_lada_sql  # noqa: E402
 
 
 CATALOG = "dev.fda_510k_rwd"
@@ -64,7 +68,7 @@ def run(
     patients_table="prod.default.patients",
     seagull_table="prod.default.seagull_profiles",
     jaeb_table="dev.default.jaeb_upload_to_userid",
-    bddp_table="dev.default.bddp_sample_all_2",
+    bddp_table=DEVICE_DATA_TABLE,
 ):
     spark.sql(f"""
     --begin-sql
@@ -153,7 +157,7 @@ if __name__ == "__main__":
     _parser.add_argument("--patients_table", default="prod.default.patients")
     _parser.add_argument("--seagull_table", default="prod.default.seagull_profiles")
     _parser.add_argument("--jaeb_table", default="dev.default.jaeb_upload_to_userid")
-    _parser.add_argument("--bddp_table", default="dev.default.bddp_sample_all_2")
+    _parser.add_argument("--bddp_table", default=DEVICE_DATA_TABLE)
     _args, _ = _parser.parse_known_args()
 
     run(

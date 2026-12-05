@@ -25,7 +25,8 @@ but can never turn a zero-food day into a meal day). See ../docs/carb_entry_iden
 A 0-gram food row (net carb = 0, non-null) is kept and IS a carb entry (a meal announcement).
 
 Inputs:
-    dev.default.bddp_sample_all_2          (food records)
+    cohort_constants.DEVICE_DATA_TABLE     (food records: the copy of every Loop user's
+                                           records, or the raw table with the switch off)
     dev.fda_510k_rwd.loop_recommendations  (anchor: cohort users; bounds the scan)
 
 Outputs:
@@ -39,11 +40,29 @@ Maps to PLN-1008:
 """
 
 import argparse
+import os
+import sys
+
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    # Databricks notebook-view of a .py file doesn't define __file__.
+    _HERE = os.path.join(
+        os.environ.get(
+            "FDA_RWD_ROOT",
+            "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data",
+        ),
+        "data_staging",
+    )
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+from cohort_constants import DEVICE_DATA_TABLE  # noqa: E402
 
 
 def run(
     spark,
-    input_table="dev.default.bddp_sample_all_2",
+    input_table=DEVICE_DATA_TABLE,
     anchor_table="dev.fda_510k_rwd.loop_recommendations",
     output_table="dev.fda_510k_rwd.nma_carb_events",
 ):
@@ -100,7 +119,7 @@ if __name__ == "__main__":
     spark = spark  # type: ignore[name-defined]  # noqa: F841
 
     _parser = argparse.ArgumentParser()
-    _parser.add_argument("--input_table", default="dev.default.bddp_sample_all_2")
+    _parser.add_argument("--input_table", default=DEVICE_DATA_TABLE)
     _parser.add_argument("--anchor_table", default="dev.fda_510k_rwd.loop_recommendations")
     _parser.add_argument("--output_table", default="dev.fda_510k_rwd.nma_carb_events")
     _args, _ = _parser.parse_known_args()

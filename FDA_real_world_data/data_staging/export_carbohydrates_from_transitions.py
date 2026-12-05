@@ -9,7 +9,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import carb_entries_sql  # noqa: E402
+from cohort_constants import DEVICE_DATA_TABLE, carb_entries_sql  # noqa: E402
 # The entries come through cohort_constants.carb_entries_sql (2026-11-17): the dedup and the
 # 1 to 150 g bounds are written once, for this export and PLN-1008's.
 
@@ -20,7 +20,7 @@ CATALOG = "dev.fda_510k_rwd"
 def run(
     spark,
     output_table=f"{CATALOG}.valid_transition_carbs",
-    bddp_table="dev.default.bddp_sample_all_2",
+    bddp_table=DEVICE_DATA_TABLE,
     transition_segments_table=f"{CATALOG}.valid_transition_segments",
 ):
     carb_entries = carb_entries_sql(bddp_table)
@@ -56,7 +56,7 @@ if __name__ == "__main__":
     spark = spark  # type: ignore[name-defined]  # noqa: F841
 
     _parser = argparse.ArgumentParser()
-    _parser.add_argument("--bddp_table", default="dev.default.bddp_sample_all_2")
+    _parser.add_argument("--bddp_table", default=DEVICE_DATA_TABLE)
     _args, _ = _parser.parse_known_args()
 
     run(spark, bddp_table=_args.bddp_table)

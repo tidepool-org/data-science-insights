@@ -166,7 +166,8 @@ def copy_in(source, data_root, scratch):
     """Step 3: copy the source, its included files, the data root, and the figures into scratch; never link.
 
     The scratch copy of each source file tells every reference inside a draft change mark
-    which mark it sits in. Returns (scratch source path, inputs for the manifest).
+    which mark it sits in, and every reference in a row of a pipe table that it is in a
+    table. Returns (scratch source path, inputs for the manifest).
     """
     source_folder = os.path.dirname(source)
     scratch_source = os.path.join(scratch, os.path.basename(source))
@@ -180,7 +181,7 @@ def copy_in(source, data_root, scratch):
         with open(original, encoding="utf-8") as handle:
             text = handle.read()
         with open(target, "w", encoding="utf-8") as handle:
-            handle.write(source_map.tell_references_their_enclosing_mark(text))
+            handle.write(source_map.tell_references_their_table_row(source_map.tell_references_their_enclosing_mark(text)))
         if relative != os.path.basename(source):
             inputs.append({"file": relative, "sha256": sidecar.file_sha256(original)})
     shutil.copytree(data_root, os.path.join(scratch, SCRATCH_DATA_FOLDER))

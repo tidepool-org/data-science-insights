@@ -28,11 +28,16 @@ REFERENCE_ID_LENGTH = 12
 
 # The columns of cells.csv, in order (section 4.5). `enclosing_mark` is added to the plan's
 # list: it names the draft change mark (Changed<N> or Deleted<N>) a value was printed inside.
+# `bold_significant` is the last column (MC, 2026-12-04): "cell" for a p-value printed bold in a
+# table because it is below its level (the `alpha` column), "row" for a value that is bold because
+# its table row is emphasised, and empty for a value that is not bold. A render record written
+# before that date has no such column. Nothing that compares two records reads it, so an older
+# record is compared as before.
 CELLS_COLUMNS = (
     "sequence", "reference_id", "placement", "value_kind", "source_file", "source_sha256", "row_key",
     "column", "part", "format", "null_value", "alpha", "raw_value", "printed",
     "table_label", "table_row_label", "table_column_header", "enclosing_mark",
-    "section_heading", "paragraph_index", "previous_printed", "change_class",
+    "section_heading", "paragraph_index", "previous_printed", "change_class", "bold_significant",
 )
 CHANGES_COLUMNS = (
     "reference_id", "occurrences", "value_kind", "source_file", "row_key", "column", "format",

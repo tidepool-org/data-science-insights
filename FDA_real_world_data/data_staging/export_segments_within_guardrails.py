@@ -37,7 +37,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import setting_mgdl  # noqa: E402
+from cohort_constants import DEVICE_DATA_TABLE, setting_mgdl  # noqa: E402
 
 GUARDRAILS = {
     # Correction Range
@@ -80,7 +80,7 @@ GUARDRAILS = {
 # =============================================================================
 
 def _parse_timestamp(value):
-    """Parse a timestamp value from bddp_sample_all_2.
+    """Parse a timestamp value from the device data.
 
     The `time_string` column is a plain string timestamp.
     After toPandas() it arrives as a pandas Timestamp or a string.
@@ -597,7 +597,7 @@ MODE_CONFIG = {
                     BETWEEN seg.tb_to_ab_seg1_start AND seg.tb_to_ab_seg2_end
         ;
         """,
-        "default_input_table": "dev.default.bddp_sample_all_2",
+        "default_input_table": DEVICE_DATA_TABLE,
         "default_segments_table": f"{CATALOG}.valid_transition_segments",
         "default_output_table": f"{CATALOG}.valid_transition_guardrails",
     },
@@ -621,7 +621,7 @@ MODE_CONFIG = {
                     BETWEEN sa.segment_start AND sa.segment_end
         ;
         """,
-        "default_input_table": "dev.default.bddp_sample_all_2",
+        "default_input_table": DEVICE_DATA_TABLE,
         "default_segments_table": f"{CATALOG}.stable_autobolus_segments",
         "default_output_table": f"{CATALOG}.valid_stable_guardrails",
     },

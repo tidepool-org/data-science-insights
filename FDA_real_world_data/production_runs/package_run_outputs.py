@@ -1,0 +1,343 @@
+"""One folder and one download for the results of a production run.
+
+The analysis results sit beside folders that are not results of the run at hand
+(the previous run, earlier stagings, exploratory exports), and in two places:
+an analysis writes to `outputs/` under the folder it is run from, which is
+production_runs/ for the production driver on Databricks and analysis/ for a
+local run or an analysis run by itself, and the no-meal-announcement analyses
+always write under analysis/outputs/nma/. This script gathers the results into
+one folder, FDA_real_world_data/outputs/run_package/, as zip files to download.
+
+What is read, from each folder of RESULTS_FOLDERS:
+  analysis_*/ and cohort_*/        the PLN-1001 and interactive-review results,
+                                   every window build and durability build
+  nma/analysis_*/                  the no-meal-announcement results
+  nma/csv_to_figure_map.csv        when present
+and the run manifests and outputs/run_times/run_times.csv. Where a result folder
+is in more than one place, the copy with the latest change is taken, and the
+index says where each folder came from and when it last changed.
+
+What is done:
+  1. Every file of those folders with a results extension (RESULT_EXTENSIONS) is
+     taken. A CSV file whose header has a column that looks like an identifier
+     (IDENTIFIER_COLUMN) is left out and named in the index: a user id or a
+     partner's participant id does not leave Databricks in this package.
+  2. The files of each sensitivity analysis of the Test Methods are found by the
+     patterns in SENSITIVITY_ANALYSES.
+  3. An index is written: each folder with its file count and latest change, each
+     sensitivity analysis with the files found for it, and every file left out.
+
+What is produced, in outputs/run_package/ (owned and wiped by this script):
+  analysis_results_<time>.zip      THE ONE FILE TO DOWNLOAD FOR THE REPORTS: every result
+                                   file, in its folder, with INDEX.md
+  sensitivity_results_<time>.zip   the files of the sensitivity analyses only, one
+                                   folder per sensitivity analysis, with INDEX.md
+  analysis_bundle_<time>.zip       the analysis bundle (the staged tables with ids
+                                   as aliases, export_analysis_bundle.py), when it
+                                   has been written
+  INDEX.md                         the index, to read without opening a zip
+
+The three snapshots of the meal-announcement cohort table (outputs/nma/*.csv.gz)
+are compressed already and are large; the index names them and they are
+downloaded as they are.
+
+Run on Databricks (the Run button) after the production analyses, or locally:
+  python production_runs/package_run_outputs.py
+"""
+
+import csv
+import datetime as dt
+import fnmatch
+import os
+import re
+import shutil
+import sys
+import tempfile
+import zipfile
+
+try:
+    _HERE = os.path.dirname(os.path.abspath(__file__))
+except NameError:
+    # Databricks notebook-view of a .py file doesn't define __file__.
+    _HERE = "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/production_runs"
+_FDA_ROOT = os.path.dirname(_HERE)
+
+# Where results are written, by path from FDA_real_world_data (see the docstring).
+RESULTS_FOLDERS = [os.path.join("production_runs", "outputs"), os.path.join("analysis", "outputs")]
+PACKAGE_FOLDER = os.path.join(_FDA_ROOT, "outputs", "run_package")
+BUNDLE_FOLDER = os.path.join(_FDA_ROOT, "outputs", "analysis_bundle")
+SNAPSHOT_FOLDER = os.path.join(_FDA_ROOT, "outputs", "nma")
+NMA_FOLDER = "nma"
+# A folder of results: an analysis or a cohort flow, with any build suffix.
+RESULT_FOLDER_NAME = re.compile(r"^(analysis|cohort)_")
+RESULT_EXTENSIONS = (".csv", ".png", ".json", ".md", ".txt")
+# Single files taken beside the result folders, by path from RESULTS_FOLDER.
+SINGLE_RESULT_FILES = [os.path.join(NMA_FOLDER, "csv_to_figure_map.csv")]
+# The records of the run, by path from FDA_real_world_data; each is taken when present.
+RUN_RECORD_FILES = [
+    os.path.join("outputs", "run_manifest.json"),
+    os.path.join("production_runs", "outputs", "run_manifest.json"),
+    os.path.join("analysis", "outputs", "run_manifest_local_bundle.json"),
+    os.path.join("analysis", "outputs", "run_manifest_local_nma.json"),
+    os.path.join("outputs", "run_times", "run_times.csv"),
+]
+# A column that names a person: a user id, a partner's participant id, or an alias of either.
+IDENTIFIER_COLUMN = re.compile(r"(^|_)(user_?id|userid|pt_?id|ptid|participant_?id|alias)($|_)", re.IGNORECASE)
+SNAPSHOT_PATTERN = "*.csv.gz"
+INDEX_NAME = "INDEX.md"
+SENSITIVITY_FOLDER = "sensitivity"
+TIME_FORMAT = "%Y-%m-%dT%H%M%SZ"
+
+# The sensitivity analyses of the Test Methods, in its order: (folder name in the
+# sensitivity zip, title, patterns of paths from RESULTS_FOLDER).
+SENSITIVITY_ANALYSES = [
+    ("01_segment_quality_filter", "Segment Quality Filter",
+     ["cohort_6_3*/*", "analysis_8_1/*", "analysis_8_1_box*/*"]),
+    ("02_durability_dosing_coverage", "Dosing Data Coverage in the Durability Analysis",
+     ["analysis_8_7/*", "analysis_8_7_cov*/*"]),
+    ("03_temporally_matched_comparator", "Temporally Matched Comparator",
+     ["nma/analysis_8_1/*/*12_1*"]),
+    ("04_total_daily_insulin_reference", "Reference for Total Daily Insulin",
+     ["nma/analysis_8_3/*/*"]),
+    ("05_missing_biological_sex", "Missing Biological Sex",
+     ["analysis_8_5/*8_5d*", "nma/analysis_8_1/*/sex_missingness_sensitivity.csv"]),
+    ("06_day_boundary", "Day Boundary",
+     ["nma/analysis_11_6/*/*"]),
+    ("07_daily_glucose_coverage", "Glucose Data Coverage on Each Day of the Window",
+     ["analysis_8_1_daily_coverage/*", "analysis_8_1/table_8_1a_*parametric.csv"]),
+    ("08_durability_loop_version", "Loop Version in the Durability Analysis",
+     ["analysis_8_7_allversions/*", "analysis_8_7/table_8_7a_*"]),
+    ("09_presets_matched_on_name_and_parameters", "Presets Matched on Name and Parameters",
+     ["analysis_8_2/*by_config*", "analysis_8_2/table_8_2[bc]_*parametric.csv"]),
+    ("10_time_zone_in_the_mitigation_check", "Time Zone in the Mitigation Check",
+     ["analysis_ir_2/table_ir2[bcd]*"]),
+]
+
+
+def identifier_columns(csv_path):
+    """The header columns of a CSV file that look like an identifier; an unreadable header counts as one."""
+    try:
+        with open(csv_path, encoding="utf-8-sig", errors="replace", newline="") as handle:
+            header = next(csv.reader(handle), [])
+    except OSError as error:
+        return [f"unreadable header ({type(error).__name__})"]
+    return [column for column in header if IDENTIFIER_COLUMN.search(column.strip())]
+
+
+def result_folders(results_folder):
+    """The folders of results, by path from `results_folder`, and the other folders found there."""
+    taken, others = [], []
+    for name in sorted(os.listdir(results_folder)):
+        if not os.path.isdir(os.path.join(results_folder, name)):
+            continue
+        if RESULT_FOLDER_NAME.match(name):
+            taken.append(name)
+        elif name == NMA_FOLDER:
+            for inner in sorted(os.listdir(os.path.join(results_folder, name))):
+                if os.path.isdir(os.path.join(results_folder, name, inner)):
+                    (taken if RESULT_FOLDER_NAME.match(inner) else others).append(os.path.join(name, inner))
+        else:
+            others.append(name)
+    return taken, others
+
+
+def merge_results(fda_root, scratch_folder, results_folders=None):
+    """Stage 0: copy each result folder from the place where it changed last into `scratch_folder`,
+    keeping the files' times. Returns {result folder: the place it was taken from}."""
+    results_folders = RESULTS_FOLDERS if results_folders is None else results_folders
+    newest = {}
+    for place in results_folders:
+        root = os.path.join(fda_root, place)
+        if not os.path.isdir(root):
+            continue
+        folders, _ = result_folders(root)
+        for folder in folders:
+            times = [os.path.getmtime(os.path.join(walked, name))
+                     for walked, _, names in os.walk(os.path.join(root, folder)) for name in names]
+            if times and (folder not in newest or max(times) > newest[folder][0]):
+                newest[folder] = (max(times), place)
+        for single in SINGLE_RESULT_FILES:
+            if os.path.isfile(os.path.join(root, single)):
+                changed = os.path.getmtime(os.path.join(root, single))
+                if single not in newest or changed > newest[single][0]:
+                    newest[single] = (changed, place)
+    for item, (_, place) in newest.items():
+        source, target = os.path.join(fda_root, place, item), os.path.join(scratch_folder, item)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if os.path.isdir(source):
+            shutil.copytree(source, target)
+        else:
+            shutil.copy2(source, target)
+    return {item: place for item, (_, place) in newest.items()}
+
+
+def folders_not_taken(fda_root, results_folders=None):
+    """The folders beside the results that are no result folder, with the place of each."""
+    results_folders = RESULTS_FOLDERS if results_folders is None else results_folders
+    others = []
+    for place in results_folders:
+        root = os.path.join(fda_root, place)
+        if os.path.isdir(root):
+            others += [os.path.join(place, other) for other in result_folders(root)[1]]
+    return others
+
+
+def collect_results(results_folder):
+    """Stage 1: (files taken, files left out, folders not taken). A file is its path from
+    `results_folder`; a file left out comes with the reason."""
+    folders, others = result_folders(results_folder)
+    taken, left_out = [], []
+    candidates = [path for path in SINGLE_RESULT_FILES if os.path.isfile(os.path.join(results_folder, path))]
+    for folder in folders:
+        for root, _, names in os.walk(os.path.join(results_folder, folder)):
+            for name in sorted(names):
+                candidates.append(os.path.relpath(os.path.join(root, name), results_folder))
+    for path in sorted(candidates):
+        if not path.lower().endswith(RESULT_EXTENSIONS):
+            left_out.append((path, "the extension is no result extension"))
+            continue
+        if path.lower().endswith(".csv"):
+            identifiers = identifier_columns(os.path.join(results_folder, path))
+            if identifiers:
+                left_out.append((path, "identifier column(s): " + ", ".join(identifiers)))
+                continue
+        taken.append(path)
+    return taken, left_out, others
+
+
+def sensitivity_files(taken):
+    """Stage 2: {folder name: (title, [files])} for the sensitivity analyses, from the files taken."""
+    found = {}
+    for folder, title, patterns in SENSITIVITY_ANALYSES:
+        files = sorted({path for path in taken for pattern in patterns
+                        if fnmatch.fnmatch(path.replace(os.sep, "/"), pattern)})
+        found[folder] = (title, files)
+    return found
+
+
+def latest_change(results_folder, files):
+    """The latest modification time of the files, in UTC, as text; blank for none."""
+    times = [os.path.getmtime(os.path.join(results_folder, path)) for path in files]
+    return dt.datetime.fromtimestamp(max(times), dt.timezone.utc).strftime("%Y-%m-%d %H:%M UTC") if times else ""
+
+
+def build_index(results_folder, taken, left_out, others, sensitivity, records, snapshots, packaged_at, places=None):
+    """Stage 3: the index as text."""
+    places = places or {}
+    lines = [f"# Results package of {packaged_at}", "",
+             f"Gathered by `production_runs/package_run_outputs.py` from "
+             + " and ".join(f"`FDA_real_world_data/{place}/`" for place in RESULTS_FOLDERS) + ". "
+             f"{len(taken)} files taken, {len(left_out)} left out.", "",
+             "A folder whose latest change is older than the run was not rewritten by it.", "",
+             "## Sensitivity analyses of the Test Methods", ""]
+    for folder, (title, files) in sensitivity.items():
+        lines.append(f"### {title} (`{SENSITIVITY_FOLDER}/{folder}/`)")
+        lines.append("")
+        if not files:
+            lines.append("- **Not found:** no file of this analysis is in the results.")
+        else:
+            lines.append(f"- **Latest change:** {latest_change(results_folder, files)}")
+            lines.extend(f"- `{path}`" for path in files)
+        lines.append("")
+    lines += ["## Result folders", "", "| Folder | Files | Latest change | Taken from |", "|---|---|---|---|"]
+    by_folder = {}
+    for path in taken:
+        parts = path.split(os.sep)
+        folder = os.sep.join(parts[:2]) if parts[0] == NMA_FOLDER and len(parts) > 2 else parts[0]
+        by_folder.setdefault(folder, []).append(path)
+    for folder in sorted(by_folder):
+        lines.append(f"| `{folder}` | {len(by_folder[folder])} | {latest_change(results_folder, by_folder[folder])} "
+                     f"| `{places.get(folder, '')}` |")
+    lines += ["", "## Records of the run", ""]
+    lines.extend([f"- `{path}`" for path in records] or ["- None found."])
+    lines += ["", "## Snapshots of the meal-announcement cohort table (downloaded as they are)", ""]
+    lines.extend([f"- `{path}`" for path in snapshots] or ["- None found."])
+    lines += ["", "## Files left out", ""]
+    lines.extend([f"- `{path}`: {reason}" for path, reason in left_out] or ["- None."])
+    lines += ["", "## Folders not taken (no result of this run)", ""]
+    lines.extend([f"- `{path}`" for path in others] or ["- None."])
+    return "\n".join(lines) + "\n"
+
+
+def write_zip(target, entries, index_text):
+    """Write a zip of (source path, name in the zip) entries with the index at its top. The zip is
+    built in a temporary folder and copied, because the Workspace does not allow the seeks a zip needs."""
+    with tempfile.TemporaryDirectory() as scratch:
+        scratch_zip = os.path.join(scratch, os.path.basename(target))
+        with zipfile.ZipFile(scratch_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(INDEX_NAME, index_text)
+            for source, name in entries:
+                archive.write(source, name.replace(os.sep, "/"))
+        shutil.copyfile(scratch_zip, target)
+    return os.path.getsize(target)
+
+
+def megabytes(size):
+    return f"{size / 1e6:.1f} MB"
+
+
+def run(package_folder=PACKAGE_FOLDER, bundle_folder=BUNDLE_FOLDER, snapshot_folder=SNAPSHOT_FOLDER,
+        fda_root=_FDA_ROOT, now=None):
+    """Gather, index, and zip. Returns the paths written and the counts."""
+    with tempfile.TemporaryDirectory() as merged:
+        return _package(merged, merge_results(fda_root, merged), package_folder, bundle_folder, snapshot_folder,
+                        fda_root, now or dt.datetime.now(dt.timezone.utc))
+
+
+def _package(results_folder, places, package_folder, bundle_folder, snapshot_folder, fda_root, now):
+    stamp = now.strftime(TIME_FORMAT)
+    taken, left_out, _ = collect_results(results_folder)
+    others = folders_not_taken(fda_root)
+    if not taken:
+        raise FileNotFoundError("no result file under " + " or ".join(os.path.join(fda_root, place) for place in RESULTS_FOLDERS))
+    sensitivity = sensitivity_files(taken)
+    records = [path for path in RUN_RECORD_FILES if os.path.isfile(os.path.join(fda_root, path))]
+    snapshots = ([os.path.join("outputs", "nma", name) for name in sorted(os.listdir(snapshot_folder))
+                  if fnmatch.fnmatch(name, SNAPSHOT_PATTERN)] if os.path.isdir(snapshot_folder) else [])
+    index_text = build_index(results_folder, taken, left_out, others, sensitivity, records, snapshots,
+                             now.strftime("%Y-%m-%d %H:%M UTC"), places)
+
+    shutil.rmtree(package_folder, ignore_errors=True)
+    os.makedirs(package_folder)
+    written = {}
+    with open(os.path.join(package_folder, INDEX_NAME), "w", encoding="utf-8") as handle:
+        handle.write(index_text)
+
+    result_entries = [(os.path.join(results_folder, path), os.path.join("results", path)) for path in taken]
+    result_entries += [(os.path.join(fda_root, path), os.path.join("run_records", path.replace(os.sep, "__"))) for path in records]
+    written["analysis_results"] = os.path.join(package_folder, f"analysis_results_{stamp}.zip")
+    size = write_zip(written["analysis_results"], result_entries, index_text)
+    print(f"[package] {written['analysis_results']}: {len(taken)} result files, {megabytes(size)}")
+
+    sensitivity_entries = [(os.path.join(results_folder, path), os.path.join(SENSITIVITY_FOLDER, folder, path))
+                           for folder, (_, files) in sensitivity.items() for path in files]
+    written["sensitivity_results"] = os.path.join(package_folder, f"sensitivity_results_{stamp}.zip")
+    size = write_zip(written["sensitivity_results"], sensitivity_entries, index_text)
+    print(f"[package] {written['sensitivity_results']}: {len(sensitivity_entries)} files, {megabytes(size)}")
+    for folder, (title, files) in sensitivity.items():
+        print(f"    {title}: " + (f"{len(files)} file(s), latest change {latest_change(results_folder, files)}"
+                                 if files else "NOT FOUND"))
+
+    if os.path.isdir(bundle_folder) and os.listdir(bundle_folder):
+        bundle_entries = [(os.path.join(root, name), os.path.join("analysis_bundle", os.path.relpath(os.path.join(root, name), bundle_folder)))
+                          for root, _, names in os.walk(bundle_folder) for name in sorted(names)]
+        written["analysis_bundle"] = os.path.join(package_folder, f"analysis_bundle_{stamp}.zip")
+        size = write_zip(written["analysis_bundle"], bundle_entries, index_text)
+        print(f"[package] {written['analysis_bundle']}: {len(bundle_entries)} files, {megabytes(size)}")
+    else:
+        print(f"[package] no analysis bundle at {bundle_folder}; run production_runs/export_analysis_bundle.py for one")
+
+    for path, reason in left_out:
+        print(f"[package] left out: {path} ({reason})")
+    print(f"[package] snapshots to download as they are: {', '.join(snapshots) if snapshots else 'none found'}")
+    print(f"[package] everything is in {package_folder}")
+    missing = [title for title, files in sensitivity.values() if not files]
+    print(f"[package] DOWNLOAD THIS ONE FILE FOR THE REPORTS: {written['analysis_results']}")
+    print("[package] it holds every result file, the sensitivity analyses included; the other zips repeat part of it "
+          "or hold staged data, and the reports do not need them"
+          + (f". NOT IN IT, never run: {', '.join(missing)}" if missing else ""))
+    return {"written": written, "taken": taken, "left_out": left_out, "sensitivity": sensitivity, "places": places}
+
+
+if __name__ == "__main__":
+    run()

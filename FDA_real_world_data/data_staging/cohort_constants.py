@@ -13,6 +13,23 @@ path itself.
 
 import math
 
+# --- The device data the staging reads (MC, 2026-12-04) -----------------------------
+# The raw device-data table holds every donor's records. The analyses concern
+# the users of Loop only, so export_loop_user_records.py copies every row and
+# every column of every Loop user (loop_user_records_users_sql below) into one
+# table, and the staging scripts read that table. READ_LOOP_USER_RECORDS is
+# the one switch: True reads the copy, False reads the raw table as the staging
+# did until 2026-12-04, which is how the two are compared table for table.
+RAW_DEVICE_DATA_TABLE = "dev.default.bddp_sample_all_2"
+LOOP_USER_RECORDS_TABLE = "dev.fda_510k_rwd.loop_user_records"
+# One partner identifier per user (jaeb_link_sql below), built from the raw
+# table by export_loop_user_records.py because its tie-break ranks across
+# every donor; the stable-autobolus and durability cohort tables read it.
+JAEB_USER_LINK_TABLE = "dev.fda_510k_rwd.jaeb_user_link"
+READ_LOOP_USER_RECORDS = True
+# The default input of every staging script that reads device data.
+DEVICE_DATA_TABLE = LOOP_USER_RECORDS_TABLE if READ_LOOP_USER_RECORDS else RAW_DEVICE_DATA_TABLE
+
 # --- Glucose units ----------------------------------------------------------------
 # The extract stores glucose in mmol/L. Every staging script converts a glucose
 # reading, a preset's target, a correction range, and a pump setting to mg/dL
@@ -368,6 +385,63 @@ def health_source_name_sql(origin):
 def app_identifier_sql(origin):
     """The app identifier of a record, from its origin JSON."""
     return f"get_json_object({origin}, '$.name')"
+
+
+def loop_health_source_sql(origin):
+    """True for a record whose Apple Health source is named Loop."""
+    return f"{health_source_name_sql(origin)} = '{HEALTH_SOURCE_NAME_LOOP}'"
+
+
+def loop_app_identifier_sql(origin):
+    """True for a record Loop uploaded directly, under its own app identifier."""
+    return f"{app_identifier_sql(origin)} = '{LOOP_APP_IDENTIFIER}'"
+
+
+# --- Who is a Loop user ---------------------------------------------------------
+def dose_classifier_users_sql(device_data_table):
+    """The users the dose classifier reads, as a SQL query of `_userId`: a
+    user with a Loop dosing decision, a bolus or basal uploaded by the Tidepool
+    plugin (a record with an origin version that did not come through Apple
+    Health), or an Apple Health bolus or basal carrying a LoopKit key.
+    export_loop_dose_classification.py's `loop_users` is this query, word for
+    word as the script carried it until 2026-12-04."""
+    return f"""
+      SELECT _userId FROM {device_data_table}
+      WHERE type = 'dosingDecision' AND reason = 'loop'
+      UNION
+      SELECT _userId FROM {device_data_table}
+      WHERE type IN ('bolus', 'basal')
+        AND get_json_object(origin, '$.version') IS NOT NULL
+        AND COALESCE(get_json_object(origin, '$.name'), '') <> 'com.apple.HealthKit'
+      UNION
+      SELECT _userId FROM {device_data_table}
+      WHERE type IN ('bolus', 'basal')
+        AND get_json_object(origin, '$.name') = 'com.apple.HealthKit'
+        AND payload LIKE '%com.loopkit.InsulinKit.%'"""
+
+
+def loop_user_records_users_sql(raw_device_data_table):
+    """The users whose records export_loop_user_records.py copies, as a SQL
+    query of `_userId`: the widest set any staging script reads. It is the
+    dose classifier's three routes and the two source markers the total daily
+    dose export reads on its own (a bolus or basal whose Apple Health source
+    is named Loop, or one under Loop's app identifier), so that export finds
+    every record it found in the raw table.
+    Every other staging script but one reads device data only for users of
+    the dose classification or the day table, who are inside the first three
+    routes; the one, export_correction_range_history.py, says in its docstring
+    which of its rows the copy leaves out and why nothing reads them.
+    A user's membership depends on the user's own records alone, so the same
+    query run on the copy returns the same users."""
+    return f"""{dose_classifier_users_sql(raw_device_data_table)}
+      UNION
+      SELECT _userId FROM {raw_device_data_table}
+      WHERE type IN ('bolus', 'basal')
+        AND {loop_health_source_sql('origin')}
+      UNION
+      SELECT _userId FROM {raw_device_data_table}
+      WHERE type IN ('bolus', 'basal')
+        AND {loop_app_identifier_sql('origin')}"""
 
 
 # --- Aliases at an export (NMA decision D16; the analysis bundle, 2026-11-19) ----

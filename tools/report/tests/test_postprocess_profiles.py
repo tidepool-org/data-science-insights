@@ -37,6 +37,36 @@ def test_every_profile_sets_fonts_sizes_and_colours():
             assert all(counts[step] > 0 for step in profiles.STEPS_THAT_MUST_CHANGE), profile
 
 
+def test_headings_are_bold_and_step_down_to_the_body_size():
+    # Pandoc's heading styles as a render carries them: levels 1 to 3 sized and plain, level 4 italic
+    # at the body size, level 5 plain at the body size, level 6 outside the restyled levels.
+    def heading(level, run_properties):
+        return ('<w:style w:type="paragraph" w:styleId="Heading%d"><w:name w:val="heading %d"/><w:pPr><w:keepNext/>'
+                '<w:spacing w:before="80" w:after="40"/><w:outlineLvl w:val="%d"/></w:pPr><w:rPr><w:rFonts w:asciiTheme="majorHAnsi"/>%s'
+                '<w:color w:val="0F4761" w:themeColor="accent1"/></w:rPr></w:style>' % (level, level, level - 1, run_properties))
+    headings = "".join([heading(2, '<w:sz w:val="32"/><w:szCs w:val="32"/>'), heading(4, "<w:i/><w:iCs/>"), heading(5, ""),
+                        heading(6, "<w:i/><w:iCs/>")])
+    # pandoc writes the style id before the type and a space before each closing slash
+    headings = headings.replace('<w:style w:type="paragraph" w:styleId="Heading5">', '<w:style w:styleId="Heading5" w:type="paragraph">') \
+        .replace("<w:i/><w:iCs/><w:color", "<w:i />\n      <w:iCs />\n      <w:color", 1)
+    styles = STYLES_XML.replace("</w:styles>", headings + "</w:styles>")
+    with temporary_folder() as folder:
+        source = build_docx(os.path.join(folder, "render.docx"), document_xml(paragraph("Text.")), styles=styles)
+        output = os.path.join(folder, "out.docx")
+        counts, _ = postprocess(source, output, "plan")
+        _, restyled, _ = _parts(output)
+        assert counts["heading_styles"] == 4, counts["heading_styles"]        # levels 1, 2, 4, and 5 of the fixture
+        for level, points in ((1, 16), (2, 14), (4, 11), (5, 10)):
+            block = re.search(r'<w:style [^>]*w:styleId="Heading%d".*?</w:style>' % level, restyled, flags=re.S).group(0)
+            assert block.count("<w:b/>") == 1 and "<w:i/>" not in block and "<w:iCs/>" not in block, block
+            assert block.count('<w:sz w:val="%d"/>' % (points * 2)) == 1 and block.count("<w:sz ") == 1, block
+            assert block.index("<w:b/>") < block.index("<w:color") < block.index("<w:sz "), block     # the schema's order
+        level_4 = re.search(r'<w:style [^>]*w:styleId="Heading4".*?</w:style>', restyled, flags=re.S).group(0)
+        assert '<w:spacing w:before="200" w:after="60"/>' in level_4 and level_4.count("<w:spacing") == 1, level_4
+        level_6 = re.search(r'<w:style [^>]*w:styleId="Heading6".*?</w:style>', restyled, flags=re.S).group(0)
+        assert "<w:i/>" in level_6 and "<w:b/>" not in level_6, level_6
+
+
 def test_the_plan_profile_lays_tables_out_at_full_width_with_small_margins():
     with temporary_folder() as folder:
         output = os.path.join(folder, "out.docx")

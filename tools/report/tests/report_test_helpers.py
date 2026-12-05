@@ -65,8 +65,10 @@ FINAL_SECTION = "<w:sectPr><w:footnotePr><w:numRestart w:val=\"eachSect\" /></w:
 # ---------------------------------------------------------------- building Word XML
 
 
-def run(text, style=None, deleted=False):
-    properties = '<w:rPr><w:rStyle w:val="%s" /></w:rPr>' % style if style else ""
+def run(text, style=None, deleted=False, bold=False):
+    """One run as pandoc writes it: the character style first, then the bold of a `**` in the Markdown."""
+    inner = ('<w:rStyle w:val="%s" />' % style if style else "") + ("<w:b /><w:bCs />" if bold else "")
+    properties = "<w:rPr>%s</w:rPr>" % inner if inner else ""
     element = "w:delText" if deleted else "w:t"
     return '<w:r>%s<%s xml:space="preserve">%s</%s></w:r>' % (properties, element, text, element)
 

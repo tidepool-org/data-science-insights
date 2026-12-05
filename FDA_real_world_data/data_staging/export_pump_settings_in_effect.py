@@ -56,7 +56,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import day_of_time_sql  # noqa: E402
+from cohort_constants import DEVICE_DATA_TABLE, day_of_time_sql  # noqa: E402
 from export_segments_within_guardrails import RESULTS_SCHEMA, validate_pump_settings_partition  # noqa: E402
 
 CATALOG = "dev.fda_510k_rwd"
@@ -94,7 +94,7 @@ def violations_in_effect_sql(units_sql, settings_table=PUMP_SETTINGS_IN_EFFECT_T
 def run(
     spark,
     output_table=PUMP_SETTINGS_IN_EFFECT_TABLE,
-    input_table="dev.default.bddp_sample_all_2",
+    input_table=DEVICE_DATA_TABLE,
     loop_recommendations_table=f"{CATALOG}.loop_recommendations",
     day_shift_hours=0,
 ):

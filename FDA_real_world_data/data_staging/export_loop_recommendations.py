@@ -52,7 +52,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import day_of_time_sql, day_of_time_string_sql  # noqa: E402
+from cohort_constants import DEVICE_DATA_TABLE, day_of_time_sql, day_of_time_string_sql  # noqa: E402
 
 CATALOG = "dev.fda_510k_rwd"
 
@@ -111,7 +111,7 @@ def run(
     spark,
     output_table=f"{CATALOG}.loop_recommendations",
     dose_table=f"{CATALOG}.loop_dose_classification",
-    input_table="dev.default.bddp_sample_all_2",
+    input_table=DEVICE_DATA_TABLE,
     bolus_tags=BOLUS_TAGS,
     basal_tags=BASAL_TAGS,
     day_shift_hours=0,
@@ -212,7 +212,7 @@ if __name__ == "__main__":
     spark = spark  # type: ignore[name-defined]  # noqa: F841
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input_table", default="dev.default.bddp_sample_all_2")
+    parser.add_argument("--input_table", default=DEVICE_DATA_TABLE)
     parser.add_argument("--dose_table", default=f"{CATALOG}.loop_dose_classification")
     args, _ = parser.parse_known_args()
 

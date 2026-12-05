@@ -65,10 +65,19 @@ table(
         ("p", "p_value", "p"),
     ],
     row_header="Outcome",
+    bold_rows="p",
 )
 ```
+
+The same differences in a pipe table typed in the source, one reference per cell:
+
+| Outcome | Paired difference | p |
+|---|---|---|
+| Time in range (%) | `{python} cell("outcomes", ("time_in_range", "second"), "difference", "signed:2", null=0)` | `{python} cell("outcomes", ("time_in_range", "second"), "p_value", "p")` |
+| Mean glucose (mg/dL) | `{python} cell("outcomes", ("mean_glucose", "second"), "difference", "signed:2", null=0)` | `{python} cell("outcomes", ("mean_glucose", "second"), "p_value", "p")` |
 
 # Notes
 
 - **Reading the tables:** each value in a table is a cell reference, as each value in a sentence is.
+- **Bold in a table:** a p-value below the significance level is bold in a table and plain in a sentence. The tools set the bold from the value in the analysis file. The first results table asks for the whole row of a significant p-value to be bold, and the typed table shows the default, the p-value alone.
 - **What a reviewer may edit:** the words. A number is changed in the analysis, not in the document.

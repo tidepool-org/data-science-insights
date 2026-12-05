@@ -15,12 +15,12 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import reading_mgdl_sql  # noqa: E402
+from cohort_constants import DEVICE_DATA_TABLE, reading_mgdl_sql  # noqa: E402
 
 
 def run(
     spark,
-    input_table="dev.default.bddp_sample_all_2",
+    input_table=DEVICE_DATA_TABLE,
     output_table="dev.fda_510k_rwd.loop_cbg",
     loop_recommendations_table="dev.fda_510k_rwd.loop_recommendations",
 ):

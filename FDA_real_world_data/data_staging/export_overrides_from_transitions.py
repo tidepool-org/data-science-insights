@@ -17,7 +17,8 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from cohort_constants import (  # noqa: E402
-    ACTIVATION_TAIL_HOURS, CGM_SAMPLE_SECONDS, MATCHED_PRESET_MINIMUM_ACTIVATIONS, MIN_CGM_COVERAGE, setting_mgdl_sql,
+    ACTIVATION_TAIL_HOURS, CGM_SAMPLE_SECONDS, DEVICE_DATA_TABLE, MATCHED_PRESET_MINIMUM_ACTIVATIONS, MIN_CGM_COVERAGE,
+    setting_mgdl_sql,
 )
 
 
@@ -38,7 +39,7 @@ _STARTING_GLUCOSE_HIGH = 180
 def run(
     spark,
     output_table=f"{CATALOG}.overrides_by_segment",
-    bddp_table="dev.default.bddp_sample_all_2",
+    bddp_table=DEVICE_DATA_TABLE,
     transition_segments_table=f"{CATALOG}.valid_transition_segments",
     transition_cohort_table=f"{CATALOG}.transition_cohort",
     loop_cbg_table=f"{CATALOG}.loop_cbg",
@@ -423,7 +424,7 @@ if __name__ == "__main__":
     spark = spark  # type: ignore[name-defined]  # noqa: F841
 
     _parser = argparse.ArgumentParser()
-    _parser.add_argument("--bddp_table", default="dev.default.bddp_sample_all_2")
+    _parser.add_argument("--bddp_table", default=DEVICE_DATA_TABLE)
     _args, _ = _parser.parse_known_args()
 
     run(spark, bddp_table=_args.bddp_table)

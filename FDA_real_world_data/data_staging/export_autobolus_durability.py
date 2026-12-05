@@ -17,11 +17,11 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from cohort_constants import (  # noqa: E402
+    JAEB_USER_LINK_TABLE,
     MIN_AGE_YEARS,
     PRIMARY_DIAGNOSIS_GROUPS,
     diagnosis_group_sql,
     is_lada_sql,
-    jaeb_link_sql,
     age_gate_sql,
     age_years_sql,
     years_with_diabetes_sql,
@@ -50,8 +50,7 @@ def run(
     user_gender_table="dev.default.user_gender",
     min_coverage=DEFAULT_MIN_COVERAGE,
     diagnosis_table=f"{CATALOG}.user_diagnosis_type",
-    jaeb_table="dev.default.jaeb_upload_to_userid",
-    bddp_table="dev.default.bddp_sample_all_2",
+    jaeb_link_table=JAEB_USER_LINK_TABLE,
     settings_table=PUMP_SETTINGS_IN_EFFECT_TABLE,
     apply_version_gate=True,
 ):
@@ -243,9 +242,10 @@ def run(
       FROM {diagnosis_table} d
     ),
 
-    -- One partner identifier per user (cohort_constants.jaeb_link_sql).
+    -- One partner identifier per user: the link table export_loop_user_records.py
+    -- builds from the raw device-data table with cohort_constants.jaeb_link_sql.
     jaeb AS (
-      {jaeb_link_sql(jaeb_table, bddp_table)}
+      SELECT _userId, jaeb_pt_id FROM {jaeb_link_table}
     ),
 
     durability AS (

@@ -43,9 +43,13 @@ match, so health_rate_loop_app counts a temporary basal whatever the key says
 until the developers answer (the meeting document's questions).
 
 Universe: users with a Loop dosing decision, a plugin bolus or basal, or an
-Apple Health bolus or basal carrying a LoopKit key. Every bolus and basal
+Apple Health bolus or basal carrying a LoopKit key
+(cohort_constants.dose_classifier_users_sql). Every bolus and basal
 record of those users is read, whatever its route, so that a dose's copies
-merge. Day = the date prefix of time_string, the pipeline convention.
+merge. The records are read from cohort_constants.DEVICE_DATA_TABLE: the copy
+of every Loop user's records (export_loop_user_records.py), which holds every
+record of every user of this universe, or the raw device-data table when the
+switch READ_LOOP_USER_RECORDS is off. Day = the date prefix of time_string, the pipeline convention.
 
 Loop version: the highest on the dose's plugin copies, NULL when no copy
 carries a parsable version (MC, 2026-10-29: a missing version is judged on
@@ -70,7 +74,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import health_source_name_sql  # noqa: E402
+from cohort_constants import DEVICE_DATA_TABLE, dose_classifier_users_sql, health_source_name_sql  # noqa: E402
 
 
 CATALOG = "dev.fda_510k_rwd"
@@ -116,12 +120,13 @@ def version_int_sql(version):
 def run(
     spark,
     output_table=f"{CATALOG}.loop_dose_classification",
-    input_table="dev.default.bddp_sample_all_2",
+    input_table=DEVICE_DATA_TABLE,
 ):
     tag_columns = ",\n           ".join(f"MAX({tag}) AS {tag}" for tag in TAGS)
     any_tag = ", ".join(f"MAX({tag})" for tag in TAGS)
     plugin_version_int = version_int_sql("r.plugin_version")
     health_source_name = health_source_name_sql("b.origin")
+    loop_users = dose_classifier_users_sql(input_table)
     spark.sql(f"""
     --begin-sql
     CREATE OR REPLACE TABLE {output_table} AS
@@ -129,19 +134,8 @@ def run(
     WITH
     -- Loop users: a Loop dosing decision, a plugin bolus or basal, or an
     -- Apple Health bolus or basal carrying a LoopKit key
-    loop_users AS (
-      SELECT _userId FROM {input_table}
-      WHERE type = 'dosingDecision' AND reason = 'loop'
-      UNION
-      SELECT _userId FROM {input_table}
-      WHERE type IN ('bolus', 'basal')
-        AND get_json_object(origin, '$.version') IS NOT NULL
-        AND COALESCE(get_json_object(origin, '$.name'), '') <> 'com.apple.HealthKit'
-      UNION
-      SELECT _userId FROM {input_table}
-      WHERE type IN ('bolus', 'basal')
-        AND get_json_object(origin, '$.name') = 'com.apple.HealthKit'
-        AND payload LIKE '%com.loopkit.InsulinKit.%'
+    -- (cohort_constants.dose_classifier_users_sql)
+    loop_users AS ({loop_users}
     ),
 
     -- Loop and user-bolus dosing decisions, for the first rule
@@ -268,7 +262,7 @@ if __name__ == "__main__":
     spark = spark  # type: ignore[name-defined]  # noqa: F841
 
     _parser = argparse.ArgumentParser()
-    _parser.add_argument("--input_table", default="dev.default.bddp_sample_all_2")
+    _parser.add_argument("--input_table", default=DEVICE_DATA_TABLE)
     _parser.add_argument("--output_table", default=f"{CATALOG}.loop_dose_classification")
     _args, _ = _parser.parse_known_args()
     run(spark, output_table=_args.output_table, input_table=_args.input_table)

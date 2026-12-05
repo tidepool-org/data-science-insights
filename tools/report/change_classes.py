@@ -11,6 +11,7 @@ Standard library only, Python 3.9 syntax.
 import re
 
 from report.formats import is_number, last_place_unit, to_number
+from report.significance import SIGNIFICANCE_LEVEL   # the default threshold of a p-value; `alpha=` overrides it per reference
 
 # ---------------------------------------------------------------- constants
 
@@ -21,8 +22,9 @@ from report.formats import is_number, last_place_unit, to_number
 # zero doubles by moving three units. A change is therefore large only when it is BOTH: at least
 # ten units of the last printed place, so it is visible, and at least ten percent of the old
 # value, so it is proportionally big. A value that was zero has no proportion and is judged on
-# the units alone. The numbers are judgement, not a standard; they are these three constants.
-P_VALUE_ALPHA = 0.05                        # the default significance threshold; `alpha=` overrides it per reference
+# the units alone. The numbers are judgement, not a standard; they are these two constants. The
+# threshold of a p-value crossing is the house significance level, SIGNIFICANCE_LEVEL in
+# significance.py, the same level that makes a p-value bold in a table.
 LARGE_CHANGE_LAST_PLACE_UNITS = 10          # a large change moves at least ten units of the last printed place ...
 LARGE_CHANGE_RELATIVE = 0.10                # ... and at least 10% of the old value
 FLOAT_COMPARISON_DECIMALS = 9               # threshold comparisons are made after rounding to this many decimals
@@ -180,7 +182,7 @@ def classify(value_kind, old_raw, new_raw, old_printed, new_printed, null_value=
         if (old_numbers[0] - null_value) * (new_numbers[0] - null_value) < 0:
             return SIGN_FLIP
     if kind == "p_value":
-        threshold = P_VALUE_ALPHA if alpha is None else alpha
+        threshold = SIGNIFICANCE_LEVEL if alpha is None else alpha
         if (old_numbers[0] < threshold) != (new_numbers[0] < threshold):
             return P_VALUE_CROSSING
     if interval is not None and null_value is not None:

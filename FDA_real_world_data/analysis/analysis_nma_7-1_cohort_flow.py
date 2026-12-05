@@ -167,7 +167,8 @@ def run(csv_path=None, issued_csv=None, output_dir=OUTPUT_DIR, spark=None,
     flow.assert_monotone(current)
     flow.assert_monotone(current, value="n_user_days")
     by_stage = current[current["group"] == flow.ALL_GROUPS_LABEL].set_index("stage")["n_users"]
-    assert by_stage["Age gate"] == by_stage["Analysis cohort"], "in_analysis_cohort is the four criteria"
+    last_criterion = f"User with ≥ {MIN_USER_ELIGIBLE_DAYS} days"
+    assert by_stage[last_criterion] == by_stage["Analysis cohort"], "in_analysis_cohort is the four criteria"
 
     issued = None
     if issued_csv is not None:

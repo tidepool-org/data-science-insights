@@ -13,6 +13,7 @@ The groups of checks, in order:
     revisions          every insertion and deletion is by an expected author; no revision id repeats
     no leftovers       no `{custom-style`, `](http`, or `{python}` in the text; no run still carries a mark style
     generated values   the CellValue runs equal the sidecar, one for one and in order (guarantee G3),
+                       every value the sidecar records as bold for significance is bold in the file,
                        and every other numeral matches the allow-list
     tables             the number of tables equals the number in the kept markdown
     comments           each comment is anchored once; each reply is threaded on its parent's last paragraph (G10)
@@ -42,6 +43,8 @@ NUMERAL = re.compile(r"\d+(?:[.,]\d+)*")
 HEADING_STYLE = re.compile(r"^Heading\d+$")
 LEFTOVER_TEXTS = ("{custom-style", "](http", "{python}")   # unconverted marks, literal links, unevaluated calls
 EXCERPT_LENGTH = 70
+BOLD_RUN_PROPERTY = re.compile(r'<w:b(?:\s+w:val="(?:1|true|on)")?\s*/>')   # bold that is switched on, as pandoc and Word write it
+BOLD_RECORD_COLUMN = "bold_significant"     # the sidecar column; a record written before 2026-12-04 does not have it
 
 
 # ---------------------------------------------------------------- the allow-list
@@ -137,6 +140,29 @@ def locate_generated_values(document_xml, cells_rows):
     return match_values(styled_runs(document_xml, CELL_VALUE_STYLE), [row["printed"] for row in cells_rows])
 
 
+def values_recorded_bold_and_not_bold(document_xml, cells_rows):
+    """The values the sidecar records as bold for significance whose runs in the Word file are not bold.
+
+    Read only after the generated runs were found to equal the sidecar, so each value
+    consumes its runs as match_values pairs them. A run of spaces inside a value is not
+    asked to be bold. A sidecar without the column asks for nothing.
+    """
+    runs = []
+    for paragraph, _, _ in body_paragraphs_with_place(document_xml):
+        for run in docx_package.paragraph_runs(paragraph):
+            if run.style == CELL_VALUE_STYLE:
+                runs.append((run.text, bool(BOLD_RUN_PROPERTY.search(run.xml))))
+    problems, position = [], 0
+    for number, row in enumerate(cells_rows, 1):
+        value, collected, start = row["printed"], "", position
+        while value and position < len(runs) and len(collected) < len(value):
+            collected += runs[position][0]
+            position += 1
+        if row.get(BOLD_RECORD_COLUMN) and not all(is_bold for text, is_bold in runs[start:position] if text.strip()):
+            problems.append("value %d: the code printed %r bold for significance and the document holds it without bold" % (number, value))
+    return problems
+
+
 def authored_texts(document_xml):
     """The text a person typed, paragraph by paragraph, with every generated value replaced by a placeholder.
 
@@ -195,6 +221,8 @@ def check_generated_values(document_xml, cells_rows, allow_list):
         _, problem = locate_generated_values(document_xml, cells_rows)
         if problem:
             problems.append(problem)
+        else:
+            problems.extend(values_recorded_bold_and_not_bold(document_xml, cells_rows))
         # Only a change that needs attention is tracked, so only its previous value is in the file.
         flagged = [row["previous_printed"] for row in cells_rows
                    if row.get("previous_printed") and row["previous_printed"] != row["printed"]

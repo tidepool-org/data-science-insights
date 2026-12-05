@@ -5,6 +5,16 @@ preset sets insulin needs > 170% without its own target range, the effective
 target lower bound during the activation comes from the user's scheduled
 correction range — this table.
 
+Whose records: the pumpSettings records of cohort_constants.DEVICE_DATA_TABLE,
+with no join to the day table. Read from the copy of every Loop user's records
+(export_loop_user_records.py; the default since 2026-12-04) the table holds the
+Loop users' schedules; read from the raw device-data table (the switch
+READ_LOOP_USER_RECORDS off) it also holds the schedules of users who never
+used Loop. This is the one staging table whose rows differ between the two
+sources. Its one reader, export_override_guardrail_flags.py, takes the rows of
+users of overrides_all only, who are users of the day table and therefore
+inside the copy, so no row the copy leaves out is read downstream.
+
 Output grain: one row per (user, schedule-bearing pumpSettings record, schedule
 slot):
 
@@ -23,7 +33,7 @@ slot):
   slot runs until the next slot's start, the last slot wrapping past midnight.
 - Schedule selection: the schedule named by the record's `activeSchedule`
   field, when that name exists in `bgTargets` and is non-empty. activeSchedule
-  is 100% populated in bddp_sample_all_2 (verified 2026-08-03); only ~15% of
+  is 100% populated in the raw device-data table (verified 2026-08-03); only ~15% of
   records run a schedule literally named 'Default', and ~4.5% carry multiple
   non-empty schedules — the cases where the name-based fallback could pick the
   wrong one. Fallback chain (active name absent or empty): the 'Default' key,
@@ -62,7 +72,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import setting_mgdl_sql  # noqa: E402
+from cohort_constants import DEVICE_DATA_TABLE, setting_mgdl_sql  # noqa: E402
 
 
 CATALOG = "dev.fda_510k_rwd"
@@ -80,7 +90,7 @@ _SLOT_ARRAY = "ARRAY<STRUCT<start: STRING, low: STRING, high: STRING>>"
 def run(
     spark,
     output_table=f"{CATALOG}.correction_range_history",
-    bddp_table="dev.default.bddp_sample_all_2",
+    bddp_table=DEVICE_DATA_TABLE,
 ):
     spark.sql(f"""
     --begin-sql
@@ -205,7 +215,7 @@ if __name__ == "__main__":
     spark = spark  # type: ignore[name-defined]  # noqa: F841
 
     _parser = argparse.ArgumentParser()
-    _parser.add_argument("--bddp_table", default="dev.default.bddp_sample_all_2")
+    _parser.add_argument("--bddp_table", default=DEVICE_DATA_TABLE)
     _parser.add_argument("--output_table", default=f"{CATALOG}.correction_range_history")
     _args, _ = _parser.parse_known_args()
 

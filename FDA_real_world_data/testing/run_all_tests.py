@@ -21,6 +21,11 @@ for several); execution stays serial either way:
     `_ = runpy.run_path(<this file>, run_name="__main__")` — assign the result,
     or the notebook displays the returned globals after the tally).
 
+To leave tests out, filter the same way with  --exclude a,b  or env var
+EXCLUDE=a,b: a test whose relative path contains any of the substrings is not
+run. The one-click run (production_runs/run_everything.py) leaves out the checks
+of the production outputs before the production steps and runs only those after.
+
 To rerun only what failed last time, pass  --failed  (or set env var
 RERUN_FAILED=1, or flip RERUN_FAILED below). Every run records its failed
 tests' relative paths in outputs/run_times/fda_run_all_tests_last_failures.txt
@@ -65,19 +70,25 @@ VERBOSE = VERBOSE or os.environ.get("VERBOSE", "") not in ("", "0", "false", "Fa
 VERBOSE = VERBOSE or any(a in ("-v", "--verbose") for a in sys.argv[1:])
 
 
-def _parse_only():
-    """Substring filters from  --only a,b  /  --only=a,b  / env var ONLY=a,b."""
-    raw = [os.environ.get("ONLY", "")]
+def _parse_filter(flag, variable):
+    """Substring filters from  <flag> a,b  /  <flag>=a,b  / env var <variable>=a,b."""
+    raw = [os.environ.get(variable, "")]
     argv = sys.argv[1:]
     for i, a in enumerate(argv):
-        if a == "--only" and i + 1 < len(argv):
+        if a == flag and i + 1 < len(argv):
             raw.append(argv[i + 1])
-        elif a.startswith("--only="):
-            raw.append(a[len("--only="):])
+        elif a.startswith(flag + "="):
+            raw.append(a[len(flag) + 1:])
     return [s for chunk in raw for s in chunk.split(",") if s]
 
 
-ONLY = _parse_only()
+ONLY = _parse_filter("--only", "ONLY")
+EXCLUDE = _parse_filter("--exclude", "EXCLUDE")
+# Tests left out of every run unless --only names them (MC, 2026-12-05: the insulin class
+# analysis is ignored until it is done; the staging driver holds back its step the same way).
+# Matched as substrings of the test's path, as --exclude matches. Empty the list to run them.
+HELD_BACK_TESTS = ["dosing_days_insulin", "cbg_from_dosing_days", "dosing_day_insulin_cohort",
+                   "insulin_type_by_day", "transition_insulin_cohort", "insulin_constants"]
 
 # Rerun only the tests that failed last time. Every run writes its failures' relative paths to a
 # record (an empty file when the run was green); --failed selects exactly those files. The record
@@ -144,7 +155,7 @@ def _forget_project_modules():
     tests import the code as it is on disk rather than as the kernel first saw it."""
     root = os.path.dirname(test_dir)
     stale = [name for name, module in list(sys.modules.items())
-             if (getattr(module, "__file__", None) or "").startswith(root)]
+             if (getattr(module, "__file__", None) or "").startswith(root) and name != "__main__"]
     for name in stale:
         del sys.modules[name]
     if stale:
@@ -163,6 +174,20 @@ if ONLY:
     if not test_files:
         emit(f"{RED}{BOLD}No tests match.{RESET}")
         sys.exit(1)
+
+if EXCLUDE:
+    test_files = [
+        f for f in test_files
+        if not any(s in os.path.relpath(f, test_dir) for s in EXCLUDE)
+    ]
+    emit(f"{DIM}--exclude {','.join(EXCLUDE)}  →  {len(test_files)} test(s) left{RESET}")
+
+_held_back = [] if ONLY else [f for f in test_files
+                              if any(s in os.path.relpath(f, test_dir) for s in HELD_BACK_TESTS)]
+if _held_back:
+    test_files = [f for f in test_files if f not in _held_back]
+    emit(f"{DIM}held back, not run (HELD_BACK_TESTS): "
+         f"{', '.join(os.path.relpath(f, test_dir) for f in _held_back)}{RESET}")
 
 if RERUN_FAILED and LAST_FAILURES_FILE is None and ONLY:
     emit(f"{DIM}--failed: no record of a previous run at {LAST_FAILURES_CANDIDATES[0]}; "
@@ -202,7 +227,8 @@ for f in test_files:
 sys.path.insert(0, os.path.join(os.path.dirname(test_dir), "production_runs"))
 from run_progress import RunProgress, format_duration  # noqa: E402
 
-progress = RunProgress("test_suite:" + (",".join(ONLY) if ONLY else "all") + (":failed" if RERUN_FAILED else ""),
+progress = RunProgress("test_suite:" + (",".join(ONLY) if ONLY else "all")
+                       + (":without " + ",".join(EXCLUDE) if EXCLUDE else "") + (":failed" if RERUN_FAILED else ""),
                        total=len(metas), emit=emit)
 
 # Run each test and render its bar immediately. results: (group, name, ok, elapsed, error)

@@ -40,6 +40,9 @@ ERROR_TRUE_OPTION = re.compile(r"^\s*(?:#\|\s*)?error:\s*true\s*$", re.M)
 # one level of nested brackets allowed inside (the pattern make_next_draft.py uses).
 DRAFT_MARK = re.compile(r'\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\{custom-style="(Changed|Deleted)(\d*)"\}')
 INLINE_CELL_CALL_END = re.compile(r"(`\{python\}[ \t]cell\([^`]*)\)([ \t]*`)")
+# Bold typed by the author in a cell of a pipe table, and the pipe that ends a cell.
+TYPED_BOLD = re.compile(r"\*\*|__")
+UNESCAPED_PIPE = re.compile(r"(?<!\\)\|")
 
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 HEADING = re.compile(r"^#{1,6}\s+")
@@ -273,6 +276,41 @@ def tell_references_their_enclosing_mark(source_text):
         inner = INLINE_CELL_CALL_END.sub(lambda call: '%s, _enclosing_mark="%s")%s' % (call.group(1), name, call.group(2)), mark.group(1))
         return '[%s]{custom-style="%s"}' % (inner, name)
     return DRAFT_MARK.sub(rewrite, source_text)
+
+
+def tell_references_their_table_row(source_text):
+    """Rewrite a source so each inline `cell(...)` written in a row of a pipe table knows it is in a table.
+
+    A significant p-value is bold in a table and never in a sentence (significance.py). A
+    table printed by `table(...)` knows its own cells. A pipe table typed in the source
+    holds one inline call per cell, and a call cannot see where it stands, so the render
+    driver applies this rewrite to its scratch copy. A pipe table is a block of lines that
+    start with a pipe and whose second line is the delimiter row, the rule
+    count_pipe_tables uses. A call in a table cell where the author typed bold is left
+    alone, so bold is never written twice.
+    """
+    def rewrite_row(row_text):
+        cell_edges = [0] + [pipe.end() for pipe in UNESCAPED_PIPE.finditer(row_text)] + [len(row_text)]
+
+        def tell(call):
+            cell_start = max(edge for edge in cell_edges if edge <= call.start())
+            cell_end = min(edge for edge in cell_edges if edge >= call.end())
+            if TYPED_BOLD.search(row_text[cell_start:cell_end]):
+                return call.group(0)
+            return "%s, _in_table_row=True)%s" % (call.group(1), call.group(2))
+
+        return INLINE_CELL_CALL_END.sub(tell, row_text)
+
+    lines = source_text.split("\n")
+    for block in split_blocks(lines_of_text(source_text)):
+        if block.kind != KIND_TABLE:
+            continue
+        rows = block.text.split("\n")
+        if len(rows) < 2 or not (PIPE_TABLE_DELIMITER.match(rows[1]) and "-" in rows[1]):
+            continue
+        for number in range(block.line_start, block.line_end + 1):
+            lines[number - 1] = rewrite_row(lines[number - 1])
+    return "\n".join(lines)
 
 
 # ---------------------------------------------------------------- the inline tokenizer

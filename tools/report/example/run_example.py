@@ -95,7 +95,7 @@ def main():
          os.path.join(drafts, "example_report (draft 2, refreshed).render")])
 
     print("\n" + "=" * 100 + "\nDone. What to open, all under\n  %s\n" % output)
-    print("  drafts/example_report (draft 2).docx                 the draft: every number printed by a cell reference")
+    print("  drafts/example_report (draft 2).docx                 the draft: every number printed by a cell reference; significant p-values bold in the tables")
     print("  drafts/example_report (draft 2).render/cells.csv     the sidecar: one row per printed value, with its file, row, and column")
     print("  drafts/example_report (draft 2, refreshed).docx      the refresh: changed numbers in colour; the ones that need attention as tracked changes")
     print("  drafts/example_report (draft 2, refreshed).render/changes.csv   every reference with its old value, new value, and class")

@@ -33,7 +33,8 @@ The per-user overall-mean and rolling-30-day TDD references (PLN-1008 §7.5, com
 ELIGIBLE user-days) are deferred to a downstream step where day eligibility is known.
 
 Inputs:
-    dev.default.bddp_sample_all_2   (basal + bolus rows)
+    cohort_constants.DEVICE_DATA_TABLE   (basal + bolus rows: the copy of every Loop user's
+                                          records, or the raw device-data table with the switch off)
 
 Outputs:
     nma_user_day_tdd
@@ -56,21 +57,23 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from cohort_constants import (
-    HEALTH_SOURCE_NAME_LOOP,
-    LOOP_APP_IDENTIFIER,
-    app_identifier_sql,
+    DEVICE_DATA_TABLE,
     day_of_time_string_sql,
-    health_source_name_sql,
+    loop_app_identifier_sql,
+    loop_health_source_sql,
 )  # noqa: E402
 
 # The two source markers, read through cohort_constants like the dose classifier's (2026-11-17).
-HK_LOOP_PREDICATE = f"{health_source_name_sql('origin')} = '{HEALTH_SOURCE_NAME_LOOP}'"
-LOOP_DIRECT_PREDICATE = f"{app_identifier_sql('origin')} = '{LOOP_APP_IDENTIFIER}'"
+# The copy of every Loop user's records takes in every user with a bolus or basal under either
+# marker (cohort_constants.loop_user_records_users_sql), so this export, which reads the markers
+# with no join to the day table, finds in the copy every record it found in the raw table.
+HK_LOOP_PREDICATE = loop_health_source_sql("origin")
+LOOP_DIRECT_PREDICATE = loop_app_identifier_sql("origin")
 
 
 def run(
     spark,
-    input_table="dev.default.bddp_sample_all_2",
+    input_table=DEVICE_DATA_TABLE,
     output_table="dev.fda_510k_rwd.nma_user_day_tdd",
     day_shift_hours=0,
 ):
@@ -253,7 +256,7 @@ if __name__ == "__main__":
     spark = spark  # type: ignore[name-defined]  # noqa: F841
 
     _parser = argparse.ArgumentParser()
-    _parser.add_argument("--input_table", default="dev.default.bddp_sample_all_2")
+    _parser.add_argument("--input_table", default=DEVICE_DATA_TABLE)
     _parser.add_argument("--output_table", default="dev.fda_510k_rwd.nma_user_day_tdd")
     _args, _ = _parser.parse_known_args()
 

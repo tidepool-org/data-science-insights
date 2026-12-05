@@ -27,7 +27,8 @@ def test_a_table_is_a_pipe_table_of_marked_values():
         markdown = cells.table("Table 1", "outcomes", rows=[("Time in range (%)", "Time in range (%)")],
                                columns=[("Mean", "mean_ab", "decimal:1"), ("p", "p_value", "p")], row_header="Outcome").markdown
         assert markdown == ('| Outcome | Mean | p |\n| --- | --- | --- |\n'
-                            '| Time in range (%) | [64.9]{custom-style="CellValue"} | [0.006]{custom-style="CellValue"} |\n'), markdown
+                            '| Time in range (%) | [64.9]{custom-style="CellValue"} | **[0.006]{custom-style="CellValue"}** |\n'), markdown
+        # The p-value is below the significance level, so its cell is bold (tests/test_significance.py).
         rows = sidecar.cells_rows_from_log(sidecar.read_log(log))
         assert [(row["placement"], row["table_label"], row["table_row_label"], row["table_column_header"]) for row in rows] == \
             [("table", "Table 1", "Time in range (%)", "Mean"), ("table", "Table 1", "Time in range (%)", "p")]

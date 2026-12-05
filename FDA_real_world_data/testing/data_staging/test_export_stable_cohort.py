@@ -23,6 +23,7 @@ except NameError:
 sys.path.insert(0, os.path.join(_here, "..", "..", "data_staging"))
 sys.path.insert(0, os.path.join(_here, ".."))
 from cohort_constants import MAX_LOOP_VERSION_INT, MIN_CBG_COUNT  # type: ignore # noqa: E402
+from export_loop_user_records import build_jaeb_user_link  # type: ignore # noqa: E402
 from export_stable_cohort import run  # type: ignore # noqa: E402
 from staging_test_helpers import (  # noqa: E402
     TEST_SCHEMA, read_test_output, setup_settings_in_effect_table, setup_test_table, teardown_test_tables,
@@ -36,9 +37,10 @@ GUARDRAILS_TABLE = f"{TEST_SCHEMA}._test_sc_guardrails"
 DIAGNOSIS_TABLE = f"{TEST_SCHEMA}._test_sc_diagnosis"
 JAEB_TABLE = f"{TEST_SCHEMA}._test_sc_jaeb"
 BDDP_TABLE = f"{TEST_SCHEMA}._test_sc_bddp"
+LINK_TABLE = f"{TEST_SCHEMA}._test_sc_jaeb_user_link"
 OUTPUT_TABLE = f"{TEST_SCHEMA}._test_sc_output"
 SETTINGS_TABLE = f"{TEST_SCHEMA}._test_sc_settings"
-ALL_TABLES = [SEGMENTS_TABLE, ENDPOINTS_TABLE, GUARDRAILS_TABLE, DIAGNOSIS_TABLE, JAEB_TABLE, BDDP_TABLE, OUTPUT_TABLE,
+ALL_TABLES = [SEGMENTS_TABLE, ENDPOINTS_TABLE, GUARDRAILS_TABLE, DIAGNOSIS_TABLE, JAEB_TABLE, BDDP_TABLE, LINK_TABLE, OUTPUT_TABLE,
               SETTINGS_TABLE]
 
 START, END = date(2024, 7, 1), date(2024, 7, 14)
@@ -77,6 +79,9 @@ try:
     setup_test_table(spark, DIAGNOSIS_TABLE, diagnosis_rows)
     setup_test_table(spark, JAEB_TABLE, jaeb_rows)
     setup_test_table(spark, BDDP_TABLE, bddp_rows)
+    # The link table the cohort table reads, built by the real script from this test's raw
+    # table and partner table (export_loop_user_records.py), forced so every run rewrites it.
+    build_jaeb_user_link(spark, output_table=LINK_TABLE, input_table=BDDP_TABLE, jaeb_table=JAEB_TABLE, force=True)
     # The settings in effect. "guardrail" has a violating record written a month before the period
     # and never replaced, so it is in effect throughout; "clean" has a record within the guardrails;
     # "type2" had a violating record that was replaced before the period began; the rest have none.
@@ -88,8 +93,8 @@ try:
     ])
 
     run(spark, output_table=OUTPUT_TABLE, segments_table=SEGMENTS_TABLE, endpoints_table=ENDPOINTS_TABLE,
-        guardrails_table=GUARDRAILS_TABLE, diagnosis_table=DIAGNOSIS_TABLE, jaeb_table=JAEB_TABLE,
-        bddp_table=BDDP_TABLE, settings_table=SETTINGS_TABLE)
+        guardrails_table=GUARDRAILS_TABLE, diagnosis_table=DIAGNOSIS_TABLE, jaeb_link_table=LINK_TABLE,
+        settings_table=SETTINGS_TABLE)
     result = read_test_output(spark, OUTPUT_TABLE)
     assert len(result) == len(USERS), "one row per stable segment"
     by_user = result.set_index("_userId")

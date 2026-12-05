@@ -4,12 +4,18 @@ Unit test for production_runs/run_production_staging.py (no Spark).
 Replaces every staging run() the driver calls with a recorder and checks that
 the driver runs the steps in dependency order, that --steps selects a subset,
 that the window and coverage builds are passed through with the analyses off,
-and that an unknown step is refused.
+that an unknown step is refused, that the first step builds the copy of the
+Loop users' records and the link table (and only the link table with the
+switch off), and that a run records the device-data source it read and closes
+with the comparison against the raw-source builds.
 """
 
+import contextlib
+import io
 import os
 import tempfile
 import sys
+import time
 
 try:
     _here = os.path.dirname(os.path.abspath(__file__))
@@ -49,10 +55,12 @@ NMA_CHAIN = [
 TAKES_THE_DAY_SHIFT = {"export_loop_recommendations", "export_pump_settings_in_effect", "export_ab_day_cohort",
                        "compute_nma_user_day_glycemic_endpoints", "export_nma_user_day_bolus_classification",
                        "export_nma_user_day_carbs", "export_nma_user_day_tdd"}
+# The two tables of the first step (export_loop_user_records.py), each built by its own function.
+EXTRACT_BUILDS = ["build_loop_user_records", "build_jaeb_user_link"]
 # The staging runs whose kwargs are not the production defaults.
 PARAMETERISED_RUNS = ("run_all_boxes", "run_all_coverages", "compute_glycemic_endpoints",
                       "export_segments_within_guardrails", "export_transition_cohort",
-                      "export_transition_activation_cohort")
+                      "export_transition_activation_cohort", *EXTRACT_BUILDS)
 
 
 def _with_recorders(fn):
@@ -64,28 +72,49 @@ def _with_recorders(fn):
             calls.append((name, kwargs))
         return fake_run
 
-    for name in STAGING_RUNS:
-        module = getattr(driver, name)
-        originals[name] = module.run
-        module.run = recorder(name)
-    originals["boxes"] = driver.run_all_boxes.run
-    originals["coverages"] = driver.run_all_coverages.run
-    driver.run_all_boxes.run = lambda spark, run_analysis, only: calls.append(("run_all_boxes", {"run_analysis": run_analysis, "only": only}))
-    driver.run_all_coverages.run = lambda spark, run_analysis, only: calls.append(("run_all_coverages", {"run_analysis": run_analysis, "only": only}))
+    def extract_recorder(name):
+        def fake_build(spark, **kwargs):
+            calls.append((name, kwargs))
+            return {"built": True, "source_version": 1, "reason": "a stub"}
+        return fake_build
+
+    # The replacing is inside the try, and only what was replaced is put back: a
+    # driver without one of the scripts (a kernel that loaded the driver before a
+    # sync, 2026-12-05) stopped the replacing halfway and left the scripts already
+    # replaced as recorders for every later test of the run.
     try:
+        for name in STAGING_RUNS:
+            module = getattr(driver, name)
+            originals[name] = module.run
+            module.run = recorder(name)
+        for name in EXTRACT_BUILDS:
+            originals[name] = getattr(driver.export_loop_user_records, name)
+            setattr(driver.export_loop_user_records, name, extract_recorder(name))
+        originals["boxes"] = driver.run_all_boxes.run
+        driver.run_all_boxes.run = lambda spark, run_analysis, only: calls.append(("run_all_boxes", {"run_analysis": run_analysis, "only": only}))
+        originals["coverages"] = driver.run_all_coverages.run
+        driver.run_all_coverages.run = lambda spark, run_analysis, only: calls.append(("run_all_coverages", {"run_analysis": run_analysis, "only": only}))
         fn(calls)
     finally:
         for name in STAGING_RUNS:
-            getattr(driver, name).run = originals[name]
-        driver.run_all_boxes.run = originals["boxes"]
-        driver.run_all_coverages.run = originals["coverages"]
+            if name in originals:
+                getattr(driver, name).run = originals[name]
+        for name in EXTRACT_BUILDS:
+            if name in originals:
+                setattr(driver.export_loop_user_records, name, originals[name])
+        if "boxes" in originals:
+            driver.run_all_boxes.run = originals["boxes"]
+        if "coverages" in originals:
+            driver.run_all_coverages.run = originals["coverages"]
 
 
 def test_every_step_in_dependency_order():
     def check(calls):
-        driver.run(spark=object())
+        driver.run(spark=object(), steps=[name for name, _ in driver.STEPS])
         names = [name for name, _ in calls]
         assert names == [
+            # the copy of the Loop users' records and the link table, before anything reads them
+            "build_loop_user_records", "build_jaeb_user_link",
             "export_loop_dose_classification", "export_loop_recommendations", "export_cbg_from_loop",
             "export_user_diagnosis_type", "export_pump_settings_in_effect",
             "run_all_boxes",
@@ -112,6 +141,9 @@ def test_every_step_in_dependency_order():
         by_name = {}
         for name, kwargs in calls:
             by_name.setdefault(name, []).append(kwargs)
+        # the first step passes the script's own force switch, which is off
+        assert by_name["build_loop_user_records"] == [{"force": False}] == by_name["build_jaeb_user_link"]
+        assert [name for name, _ in driver.STEPS][:2] == ["loop_user_records", "base"]
         # the default window build is the primary only (MC, 2026-11-05); the coverage builds stay all three
         assert by_name["run_all_boxes"] == [{"run_analysis": False, "only": [""]}]
         assert by_name["run_all_coverages"] == [{"run_analysis": False, "only": None}]
@@ -146,6 +178,29 @@ def test_every_step_in_dependency_order():
                 assert kwargs == {}, (name, kwargs)
     _with_recorders(check)
     print("PASS: test_every_step_in_dependency_order")
+
+
+def test_a_held_back_step_runs_only_when_named():
+    """With no steps named, a step in HELD_BACK_STEPS is left out; naming it runs it alone."""
+    held = driver.HELD_BACK_STEPS
+    every_step = [name for name, _ in driver.STEPS]
+    last = every_step[-1]
+
+    def check(calls):
+        driver.run(spark=object(), steps=every_step)
+        everything = list(calls)
+        del calls[:]
+        driver.run(spark=object(), steps=[last])
+        last_alone = list(calls)
+        del calls[:]
+        driver.HELD_BACK_STEPS = [last]
+        driver.run(spark=object())
+        assert last_alone and calls + last_alone == everything, (len(calls), len(last_alone), len(everything))
+    try:
+        _with_recorders(check)
+    finally:
+        driver.HELD_BACK_STEPS = held
+    print("PASS: test_a_held_back_step_runs_only_when_named")
 
 
 def test_steps_subset_and_build_selection():
@@ -201,9 +256,81 @@ def test_cli_suffix_spelling():
     print("PASS: test_cli_suffix_spelling")
 
 
+def _run_and_capture(**arguments):
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        driver.run(spark=object(), **arguments)
+    return printed.getvalue()
+
+
+def test_the_first_step_follows_the_switch_and_the_force_constant():
+    def check(calls):
+        switch = driver.cohort_constants.READ_LOOP_USER_RECORDS
+        force = driver.export_loop_user_records.FORCE_EXTRACT
+        try:
+            driver.cohort_constants.READ_LOOP_USER_RECORDS = True
+            driver.export_loop_user_records.FORCE_EXTRACT = True
+            printed = _run_and_capture(steps=["loop_user_records"])
+            assert calls == [("build_loop_user_records", {"force": True}), ("build_jaeb_user_link", {"force": True})], calls
+            assert "is skipped" not in printed, printed
+            assert driver.device_data_source() == driver.run_progress.SOURCE_LOOP_USER_RECORDS
+
+            # the switch off: the copy is skipped and said to be, the link table is still built
+            calls.clear()
+            driver.cohort_constants.READ_LOOP_USER_RECORDS = False
+            driver.export_loop_user_records.FORCE_EXTRACT = False
+            printed = _run_and_capture(steps=["loop_user_records"])
+            assert calls == [("build_jaeb_user_link", {"force": False})], calls
+            assert "loop_user_records is skipped" in printed and "READ_LOOP_USER_RECORDS is False" in printed, printed
+            assert driver.device_data_source() == driver.run_progress.SOURCE_RAW
+        finally:
+            driver.cohort_constants.READ_LOOP_USER_RECORDS = switch
+            driver.export_loop_user_records.FORCE_EXTRACT = force
+    _with_recorders(check)
+    print("PASS: test_the_first_step_follows_the_switch_and_the_force_constant")
+
+
+def test_a_run_records_its_source_and_closes_with_the_comparison():
+    def check(calls):
+        switch = driver.cohort_constants.READ_LOOP_USER_RECORDS
+        history = driver.run_progress.HISTORY_PATH
+        driver.run_progress.HISTORY_PATH = os.path.join(tempfile.mkdtemp(), "run_times.csv")
+        try:
+            # an earlier run with the switch off: its rows carry the raw-source marker
+            driver.cohort_constants.READ_LOOP_USER_RECORDS = False
+            printed = _run_and_capture(steps=["base"])
+            assert "which read the raw device-data table" in printed and "no earlier build recorded" in printed, printed
+            rows = driver.run_progress.read_history()
+            assert rows and {row["device_data_source"] for row in rows} == {driver.run_progress.SOURCE_RAW}, rows
+
+            # then a later run (a run's start is recorded to the second) with the switch on: its rows
+            # carry the copy's marker, and every base table
+            # is set beside its raw-source build; the copy's step has its own line
+            time.sleep(1.1)
+            driver.cohort_constants.READ_LOOP_USER_RECORDS = True
+            printed = _run_and_capture(steps=["loop_user_records", "base"])
+            assert "which read the copy of the Loop users' records" in printed, printed
+            assert "the loop_user_records step, outside the totals" in printed and "built in this run" in printed, printed
+            closing = printed[printed.index("build times of this run"):]
+            base_lines = [line for line in closing.splitlines() if line.strip().startswith("base | ")]
+            assert len(base_lines) == 5 and all("(built " in line for line in base_lines), base_lines
+            assert not any(line.strip().startswith("loop_user_records | ") for line in closing.splitlines()), closing
+            sources = {row["run_label"]: row["device_data_source"] for row in driver.run_progress.read_history()}
+            assert sources == {"production_staging:base": driver.run_progress.SOURCE_RAW,
+                               "production_staging:loop_user_records,base": driver.run_progress.SOURCE_LOOP_USER_RECORDS}, sources
+        finally:
+            driver.cohort_constants.READ_LOOP_USER_RECORDS = switch
+            driver.run_progress.HISTORY_PATH = history
+    _with_recorders(check)
+    print("PASS: test_a_run_records_its_source_and_closes_with_the_comparison")
+
+
 if __name__ == "__main__":
     test_every_step_in_dependency_order()
+    test_a_held_back_step_runs_only_when_named()
     test_steps_subset_and_build_selection()
     test_unknown_step_raises()
     test_cli_suffix_spelling()
+    test_the_first_step_follows_the_switch_and_the_force_constant()
+    test_a_run_records_its_source_and_closes_with_the_comparison()
     print("test_run_production_staging: all checks passed")

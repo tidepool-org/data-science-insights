@@ -18,7 +18,13 @@ expected count is in the history entry of the last fixture change.
 
 DAG order (mirrors `fda_analysis_pipeline.yml`):
 
-    bddp -> loop_dose_classification -> loop_recommendations
+    bddp -> loop_user_records (every record of every Loop user; the real
+            export_loop_user_records.py on the synthetic raw table, which also
+            builds jaeb_user_link from the raw table and the partner upload
+            table). Every staging script below reads loop_user_records where
+            production reads cohort_constants.DEVICE_DATA_TABLE, or bddp itself
+            when cohort_constants.READ_LOOP_USER_RECORDS is off.
+         -> loop_dose_classification -> loop_recommendations
          -> cbg_from_loop -> loop_cbg
          -> valid_transition_segments
          -> stable_autobolus_segments
@@ -82,6 +88,10 @@ TABLES = {
     "user_dates": f"{P}user_dates",
     "user_gender": f"{P}user_gender",
     "jaeb_link": f"{P}jaeb_upload_to_userid",
+    # the copy of every Loop user's records and the one-partner-identifier-per-user
+    # link table (export_loop_user_records.py, 2026-12-04)
+    "loop_user_records": f"{P}loop_user_records",
+    "jaeb_user_link": f"{P}jaeb_user_link",
     "user_diagnosis_type": f"{P}user_diagnosis_type",
     "loop_dose_classification": f"{P}loop_dose_classification",
     "loop_recommendations": f"{P}loop_recommendations",
@@ -136,6 +146,10 @@ TABLES = {
 # after one, re-run the affected staging script against the test tables (or
 # teardown + rebuild).
 TERMINAL_TABLES = (
+    # the copy of the Loop users' records and the link table (2026-12-04): their
+    # absence forces the one-time rebuild that stages every chain from the copy
+    "loop_user_records",
+    "jaeb_user_link",
     # the dose classifier (execution plan Step 2): its absence forces the
     # one-time rebuild the new day table needs
     "loop_dose_classification",
@@ -278,6 +292,8 @@ def run(spark, force=False):
 
     _ensure_staging_on_path()
     # Imported here (not at module top) so the path mangling above runs first.
+    import cohort_constants  # type: ignore # noqa: E402
+    import export_loop_user_records  # type: ignore # noqa: E402
     import export_loop_dose_classification  # type: ignore # noqa: E402
     import export_loop_recommendations  # type: ignore # noqa: E402
     import export_cbg_from_loop  # type: ignore # noqa: E402
@@ -313,24 +329,40 @@ def run(spark, force=False):
     import export_nma_user_day_analysis_ready  # type: ignore # noqa: E402
 
     # ── Step 1: fixtures ──────────────────────────────────────────────────
-    progress = _new_progress(steps=39)
+    progress = _new_progress(steps=40)
     progress.step("building synthetic BDDP fixture", line="[integration.run_pipeline] building synthetic BDDP fixture...")
     build_synthetic_bddp.build(spark, TABLES["bddp"])
     build_synthetic_bddp.build_user_dates(spark, TABLES["user_dates"])
     build_synthetic_bddp.build_user_gender(spark, TABLES["user_gender"])
     build_synthetic_bddp.build_jaeb_link(spark, TABLES["jaeb_link"])
 
+    # ── Step 1b: the copy of every Loop user's records, and the link table ──
+    # The real script on the synthetic raw table, forced: a rebuild of the test
+    # catalog always rewrites both. Every staging script below reads
+    # `device_data`: the copy, as production does, or the synthetic raw table
+    # when the production switch is off, so the tests follow the switch.
+    progress.step("export_loop_user_records", line="[integration.run_pipeline] export_loop_user_records...")
+    export_loop_user_records.run(
+        spark,
+        output_table=TABLES["loop_user_records"],
+        input_table=TABLES["bddp"],
+        force=True,
+        jaeb_link_table=TABLES["jaeb_user_link"],
+        jaeb_table=TABLES["jaeb_link"],
+    )
+    device_data = TABLES["loop_user_records"] if cohort_constants.READ_LOOP_USER_RECORDS else TABLES["bddp"]
+
     # ── Step 2: phase 1 base tables ───────────────────────────────────────
     progress.step("export_loop_dose_classification", line="[integration.run_pipeline] export_loop_dose_classification...")
     export_loop_dose_classification.run(
         spark,
-        input_table=TABLES["bddp"],
+        input_table=device_data,
         output_table=TABLES["loop_dose_classification"],
     )
     progress.step("export_loop_recommendations", line="[integration.run_pipeline] export_loop_recommendations...")
     export_loop_recommendations.run(
         spark,
-        input_table=TABLES["bddp"],
+        input_table=device_data,
         dose_table=TABLES["loop_dose_classification"],
         output_table=TABLES["loop_recommendations"],
     )
@@ -343,7 +375,7 @@ def run(spark, force=False):
     progress.step("export_cbg_from_loop", line="[integration.run_pipeline] export_cbg_from_loop...")
     export_cbg_from_loop.run(
         spark,
-        input_table=TABLES["bddp"],
+        input_table=device_data,
         output_table=TABLES["loop_cbg"],
         loop_recommendations_table=TABLES["loop_recommendations"],
     )
@@ -352,7 +384,7 @@ def run(spark, force=False):
     export_pump_settings_in_effect.run(
         spark,
         output_table=TABLES["pump_settings_in_effect"],
-        input_table=TABLES["bddp"],
+        input_table=device_data,
         loop_recommendations_table=TABLES["loop_recommendations"],
     )
 
@@ -383,8 +415,7 @@ def run(spark, force=False):
         user_dates_table=TABLES["user_dates"],
         user_gender_table=TABLES["user_gender"],
         diagnosis_table=TABLES["user_diagnosis_type"],
-        jaeb_table=TABLES["jaeb_link"],
-        bddp_table=TABLES["bddp"],
+        jaeb_link_table=TABLES["jaeb_user_link"],
         settings_table=TABLES["pump_settings_in_effect"],
     )
     progress.step("export_autobolus_event_times", line="[integration.run_pipeline] export_autobolus_event_times...")
@@ -430,7 +461,7 @@ def run(spark, force=False):
     export_carbohydrates_from_transitions.run(
         spark,
         output_table=TABLES["valid_transition_carbs"],
-        bddp_table=TABLES["bddp"],
+        bddp_table=device_data,
         transition_segments_table=TABLES["valid_transition_segments"],
     )
     # ── Step 6: guardrails ────────────────────────────────────────────────
@@ -438,7 +469,7 @@ def run(spark, force=False):
     export_segments_within_guardrails.run(
         spark,
         mode="transition",
-        input_table=TABLES["bddp"],
+        input_table=device_data,
         segments_table=TABLES["valid_transition_segments"],
         output_table=TABLES["valid_transition_guardrails"],
     )
@@ -446,7 +477,7 @@ def run(spark, force=False):
     export_segments_within_guardrails.run(
         spark,
         mode="stable",
-        input_table=TABLES["bddp"],
+        input_table=device_data,
         segments_table=TABLES["stable_autobolus_segments"],
         output_table=TABLES["valid_stable_guardrails"],
     )
@@ -468,7 +499,7 @@ def run(spark, force=False):
     export_overrides_from_transitions.run(
         spark,
         output_table=TABLES["overrides_by_segment"],
-        bddp_table=TABLES["bddp"],
+        bddp_table=device_data,
         transition_segments_table=TABLES["valid_transition_segments"],
         transition_cohort_table=TABLES["transition_cohort"],
         loop_cbg_table=TABLES["loop_cbg"],
@@ -503,8 +534,7 @@ def run(spark, force=False):
         endpoints_table=TABLES["glycemic_endpoints_stable"],
         guardrails_table=TABLES["valid_stable_guardrails"],
         diagnosis_table=TABLES["user_diagnosis_type"],
-        jaeb_table=TABLES["jaeb_link"],
-        bddp_table=TABLES["bddp"],
+        jaeb_link_table=TABLES["jaeb_user_link"],
         settings_table=TABLES["pump_settings_in_effect"],
     )
 
@@ -515,14 +545,14 @@ def run(spark, force=False):
     export_overrides_all.run(
         spark,
         output_table=TABLES["overrides_all"],
-        bddp_table=TABLES["bddp"],
+        bddp_table=device_data,
         loop_recommendations_table=TABLES["loop_recommendations"],
     )
     progress.step("export_correction_range_history", line="[integration.run_pipeline] export_correction_range_history...")
     export_correction_range_history.run(
         spark,
         output_table=TABLES["correction_range_history"],
-        bddp_table=TABLES["bddp"],
+        bddp_table=device_data,
     )
     progress.step("export_ab_day_cohort", line="[integration.run_pipeline] export_ab_day_cohort...")
     export_ab_day_cohort.run(
@@ -544,7 +574,7 @@ def run(spark, force=False):
         ab_day_cohort_table=TABLES["ab_day_cohort"],
         # Supplies the per-user timezoneOffset for the mitigation fallback's
         # local-clock intersection; without this it would read production BDDP.
-        bddp_table=TABLES["bddp"],
+        bddp_table=device_data,
     )
     progress.step("export_cbg_from_ab_days", line="[integration.run_pipeline] export_cbg_from_ab_days...")
     export_cbg_from_ab_days.run(
@@ -610,14 +640,14 @@ def run(spark, force=False):
     progress.step("export_nma_user_day_carbs", line="[integration.run_pipeline] export_nma_user_day_carbs...")
     export_nma_user_day_carbs.run(
         spark,
-        input_table=TABLES["bddp"],
+        input_table=device_data,
         loop_recommendations_table=TABLES["loop_recommendations"],
         output_table=TABLES["nma_carbs"],
     )
     progress.step("export_nma_user_day_tdd", line="[integration.run_pipeline] export_nma_user_day_tdd...")
     export_nma_user_day_tdd.run(
         spark,
-        input_table=TABLES["bddp"],
+        input_table=device_data,
         output_table=TABLES["nma_tdd"],
     )
     progress.step("export_nma_user_day_age", line="[integration.run_pipeline] export_nma_user_day_age...")
@@ -711,10 +741,36 @@ PROD_TO_TEST = {
     "dev.fda_510k_rwd.dose_response_candidates": TABLES["dose_response_candidates"],
     "dev.fda_510k_rwd.dose_response_episodes": TABLES["dose_response_episodes"],
     "dev.default.bddp_sample_all_2": TABLES["bddp"],
+    "dev.fda_510k_rwd.loop_user_records": TABLES["loop_user_records"],
+    "dev.fda_510k_rwd.jaeb_user_link": TABLES["jaeb_user_link"],
     "dev.default.bddp_user_dates": TABLES["user_dates"],
     "dev.default.user_gender": TABLES["user_gender"],
     "dev.default.jaeb_upload_to_userid": TABLES["jaeb_link"],
 }
+
+
+def half_replaced_names(redirects):
+    """The pairs of names in a redirect map that plain text substitution could half-replace:
+    (production name, the other name that contains it). RedirectingSpark.sql rewrites a query
+    one production name at a time, so a production name found inside another production name,
+    or inside a test name it does not map to, would be rewritten in the wrong place. A
+    production name is not looked for in its own test name: the test prefix sits between the
+    schema and the table name there, so the production name does not occur in it."""
+    clashes = []
+    for production_name, test_name in redirects.items():
+        for other_production_name, other_test_name in redirects.items():
+            if other_production_name == production_name:
+                continue
+            if production_name in other_production_name:
+                clashes.append((production_name, other_production_name))
+            if production_name in other_test_name:
+                clashes.append((production_name, other_test_name))
+    return clashes
+
+
+# Checked at import, so a table added to the map under a name that contains another's stops
+# every integration test at once and names the pair.
+assert not half_replaced_names(PROD_TO_TEST), half_replaced_names(PROD_TO_TEST)
 
 
 class RedirectingCatalog:

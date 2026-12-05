@@ -169,7 +169,11 @@ _not_holding = []
 
 
 def require_equal(reference_a, reference_b, description):
-    first, second = _raw_of(reference_a), _raw_of(reference_b)
+    try:
+        first, second = _raw_of(reference_a), _raw_of(reference_b)
+    except _CellReferenceError as error:
+        _not_holding.append({"check": description, "detail": "not answerable on this vintage: %s" % (str(error)[:240],)})
+        return
     if _formats.is_number(first) and _formats.is_number(second):
         same = _formats.to_number(first) == _formats.to_number(second)
     else:
@@ -189,8 +193,20 @@ def require_true(description, condition):
 from report.cells import MarkdownValue as _MarkdownValue
 from report.errors import CellReferenceError as _CellReferenceError
 
-_tool_cell, _tool_table, _broken = cell, table, []
+from report.errors import SourceFileMissing as _SourceFileMissing
+
+_tool_cell, _tool_table, _tool_source, _broken = cell, table, source, []
 NOT_IN_THIS_VINTAGE = "**[not in this vintage]**"
+
+
+def source(file, *arguments, **options):
+    # A file the vintage does not hold (an analysis that has not run on it) is listed, and every
+    # reference to it is then marked like any other reference the vintage cannot answer.
+    try:
+        return _tool_source(file, *arguments, **options)
+    except _SourceFileMissing as error:
+        _broken.append({"source": str(file), "row": "", "column": "(the whole file)", "format": "",
+                        "error": "%s: %s" % (type(error).__name__, str(error)[:240])})
 
 
 def cell(file_or_alias, row, column, format, **options):
@@ -214,7 +230,12 @@ def table(label, file_or_alias, rows, columns, **options):
                 _broken.append({"source": str(file_or_alias), "row": repr(key), "column": "(a row of %s)" % label, "format": "",
                                 "error": "%s: %s" % (type(error).__name__, str(error)[:240])})
         rows = kept
-    return _tool_table(label, file_or_alias, rows, columns, **options)
+    try:
+        return _tool_table(label, file_or_alias, rows, columns, **options)
+    except _SourceFileMissing as error:
+        _broken.append({"source": str(file_or_alias), "row": "", "column": "(the whole of %s)" % label, "format": "",
+                        "error": "%s: %s" % (type(error).__name__, str(error)[:240])})
+        return _MarkdownValue(NOT_IN_THIS_VINTAGE)
 
 '''
 BROKEN_LOG_VARIABLE = "FDA_REPORT_BROKEN_LOG"
@@ -296,14 +317,20 @@ def file_sha256(path):
 # ---------------------------------------------------------------- data root
 
 
-def build_data_root(document, sections, outputs, target, primary_suffix="", vintage_of_record=False):
+def build_data_root(document, sections, outputs, target, primary_suffix="", vintage_of_record=False,
+                    tolerate_missing_outputs=False):
     """Assemble the sections' inputs from one vintage into `target` (new) and run their derived.py.
     `outputs` is one folder, or {document: (folder, primary suffix)} when the sections come
-    from several documents, each with outputs of its own."""
+    from several documents, each with outputs of its own.
+
+    With `tolerate_missing_outputs`, an analysis output the vintage does not hold (an analysis that
+    has not run on it) is named and left out, and the derived.py of a section so affected may
+    fail: the render then marks each reference to the absent file. A file of the section's own
+    or of Drive must always exist."""
     target = outside_repository(target)
     if os.path.exists(target):
         raise FileExistsError(f"{target} exists; a data root is assembled into a new folder")
-    rows, seen = [], {}
+    rows, seen, sections_with_absent_outputs = [], {}, set()
     for section in sections:
         folder = section_folder(document, section)
         # a section with no inputs (a heading of the compiled report) needs no outputs
@@ -319,6 +346,11 @@ def build_data_root(document, sections, outputs, target, primary_suffix="", vint
                 origin = os.path.join(drive_root(), pattern[len("drive:"):])
             else:
                 origin = os.path.join(section_outputs, pattern.format(primary=section_suffix))
+            is_analysis_output = not pattern.startswith(("section:", "drive:"))
+            if not os.path.isfile(origin) and tolerate_missing_outputs and is_analysis_output:
+                print(f"not in this vintage: {section}: {origin}")
+                sections_with_absent_outputs.add(section)
+                continue
             if not os.path.isfile(origin):
                 raise FileNotFoundError(f"{section}: {origin} does not exist")
             if logical in seen:
@@ -344,7 +376,11 @@ def build_data_root(document, sections, outputs, target, primary_suffix="", vint
             tools = os.path.join(REPOSITORY, "tools")
             environment = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, [tools, HERE, os.environ.get("PYTHONPATH")])),
                                PYTHONDONTWRITEBYTECODE="1")
-            subprocess.run([sys.executable, derived, target], check=True, env=environment)
+            derived_run = subprocess.run([sys.executable, derived, target], env=environment)
+            if derived_run.returncode != 0 and section in sections_with_absent_outputs:
+                print(f"not in this vintage: {section}: its derived values (derived.py stopped on an absent output)")
+            elif derived_run.returncode != 0:
+                raise subprocess.CalledProcessError(derived_run.returncode, derived_run.args)
     return rows
 
 
@@ -861,7 +897,7 @@ def refresh(document, sections, outputs, vintage, compare_to, publish_to, work, 
                    for owner in owners if "master" in entries[owner]}
         build_data_root(document, sections, outputs, data_root, vintage_of_record=True)
     else:
-        build_data_root(document, sections, outputs, data_root, primary_suffix)
+        build_data_root(document, sections, outputs, data_root, primary_suffix, tolerate_missing_outputs=True)
     source_path = build_wrapper(document, sections, build, recording_checks=True)
     os.makedirs(publish_to, exist_ok=True)
     checks_log = os.path.join(run, "checks_not_holding.json")

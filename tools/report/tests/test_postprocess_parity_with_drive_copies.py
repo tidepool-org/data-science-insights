@@ -2,7 +2,10 @@
 
 Each Drive script is run on a scratch copy of one Quarto render, and its `document.xml`
 and `styles.xml` are compared, byte for byte, with what the matching profile writes from
-the same render. Skips when Quarto or the Drive mount is absent. The intended differences
+the same render. One part of `styles.xml` is left out of the comparison: the heading
+paragraph styles the tool restyles (postprocess_docx.HEADING_STYLES; MC, 2026-12-04), which
+the Drive scripts leave at pandoc's sizes. Their restyling is tested in
+test_postprocess_profiles.py. Skips when Quarto or the Drive mount is absent. The intended differences
 (README.md, "What changed from the Drive scripts") do not arise on this fixture: the
 revision date and author are passed to both sides, the fixture holds no one-row table and
 no generated value, and the marks are tracked.
@@ -10,6 +13,7 @@ no generated value, and the marks are tracked.
 
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -17,7 +21,7 @@ import sys
 from report_test_helpers import FIXTURES_FOLDER, require_quarto, run_tests, skip, temporary_folder
 
 from report import docx_package, profiles, render_document
-from report.postprocess_docx import postprocess
+from report.postprocess_docx import HEADING_STYLES, heading_style_pattern, postprocess
 
 DRIVE_FOLDERS = os.path.expanduser("~/Library/CloudStorage/GoogleDrive-*/My Drive/projects/510k/claude")
 REVISION_DATE = "2026-01-01T00:00:00Z"
@@ -43,6 +47,15 @@ def _render_fixture(folder):
     return os.path.join(folder, "plain_document.docx")
 
 
+def _without_restyled_headings(part, text):
+    """The styles part with the heading styles the tool restyles removed; any other part as it is."""
+    if part != docx_package.STYLES_PART:
+        return text
+    text, removed = heading_style_pattern().subn("", text)
+    assert removed == len(HEADING_STYLES), "the render holds %d of the %d restyled heading styles" % (removed, len(HEADING_STYLES))
+    return text
+
+
 def _compare(drive_script, drive_arguments, profile, **options):
     script = _drive_script(drive_script)
     with temporary_folder() as folder:
@@ -57,7 +70,8 @@ def _compare(drive_script, drive_arguments, profile, **options):
         assert counts["tables"] == 5 and counts["tables_laid_out"] == 5
         drive_package, profile_package = docx_package.DocxPackage(by_drive), docx_package.DocxPackage(by_profile)
         for part in COMPARED_PARTS:
-            assert drive_package.text(part) == profile_package.text(part), "%s differs between %s and the %s profile" % (part, drive_script, profile)
+            assert _without_restyled_headings(part, drive_package.text(part)) == _without_restyled_headings(part, profile_package.text(part)), \
+                "%s differs between %s and the %s profile" % (part, drive_script, profile)
         assert docx_package.revisions(profile_package.text(docx_package.DOCUMENT_PART)) or options.get("marks") != "tracked"
 
 

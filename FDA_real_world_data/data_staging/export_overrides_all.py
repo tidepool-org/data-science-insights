@@ -37,7 +37,7 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import setting_mgdl_sql  # noqa: E402
+from cohort_constants import DEVICE_DATA_TABLE, setting_mgdl_sql  # noqa: E402
 
 
 CATALOG = "dev.fda_510k_rwd"
@@ -53,7 +53,7 @@ MAX_DAY = "2024-07-13"            # Loop 3.4.0 GitHub release date
 def run(
     spark,
     output_table=f"{CATALOG}.overrides_all",
-    bddp_table="dev.default.bddp_sample_all_2",
+    bddp_table=DEVICE_DATA_TABLE,
     loop_recommendations_table=f"{CATALOG}.loop_recommendations",
 ):
     spark.sql(f"""
@@ -229,7 +229,7 @@ if __name__ == "__main__":
     spark = spark  # type: ignore[name-defined]  # noqa: F841
 
     _parser = argparse.ArgumentParser()
-    _parser.add_argument("--bddp_table", default="dev.default.bddp_sample_all_2")
+    _parser.add_argument("--bddp_table", default=DEVICE_DATA_TABLE)
     _parser.add_argument("--output_table", default=f"{CATALOG}.overrides_all")
     _args, _ = _parser.parse_known_args()
 

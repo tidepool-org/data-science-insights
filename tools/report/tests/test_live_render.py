@@ -2,9 +2,10 @@
 
 Skips when Quarto is absent. Covers G3 and G6 (the sidecar equals the Word file, and two
 renders are byte-identical), G4 (a perturbed input publishes nothing), G7 (the change
-marking is only marking), G9 (the back-port's round trip), and the rule that a document
-which calls start_report() cannot be rendered outside the driver. The example's data are
-invented (tools/report/example/data).
+marking is only marking), G9 (the back-port's round trip), the rule that a document
+which calls start_report() cannot be rendered outside the driver, and the bold of a
+significant p-value in a table as the Word file holds it, in each profile. The example's
+data are invented (tools/report/example/data), as are the values of the bold fixture.
 """
 
 import json
@@ -70,8 +71,8 @@ def test_the_sidecar_equals_the_word_file_and_two_renders_are_identical():
         document = _document(os.path.join(publish, "example_report (draft 2).docx"))
         assert "".join(_values(document, docx_package.VIEW_ALL)) == "".join(row["printed"] for row in rows), "G3: the Word file holds what the code printed"
         manifest = sidecar.read_manifest(first)
-        assert manifest["references_printed"] == len(rows) == 26 and manifest["unmapped_paragraphs"] == 0
-        assert manifest["revision_authors"] == [AUTHOR + ", draft 2"] and manifest["tables_in_kept_markdown"] == 2
+        assert manifest["references_printed"] == len(rows) == 30 and manifest["unmapped_paragraphs"] == 0
+        assert manifest["revision_authors"] == [AUTHOR + ", draft 2"] and manifest["tables_in_kept_markdown"] == 3
         assert all(row["section_heading"] in ("Cohort", "Results") for row in rows), "every value is placed under its heading"
         assert sidecar.read_csv(os.path.join(first, "checks.csv"))[0]["result"] == "passed"
 
@@ -177,6 +178,115 @@ def test_the_back_port_round_trip():
         assert "A sentence the reviewer added." in candidate and "What a reviewer may edit" not in candidate
         assert read_file(os.path.join(EXAMPLE_FOLDER, "example_report.qmd")).count("{python} cell(") == candidate.count("{python} cell("), \
             "no reference was added, removed, or altered"
+
+
+def _bold_by_text(document, in_tables):
+    """{text: [is bold, ...]} for the generated-value runs inside tables, or outside them."""
+    found = {}
+    for block in docx_package.body_blocks(document):
+        if (block.kind == "table") != in_tables:
+            continue
+        paragraphs = [block.xml] if block.kind == "paragraph" else \
+            [paragraph for row in docx_package.table_rows(block.xml) for cell in docx_package.row_cells(row) for paragraph in docx_package.cell_paragraphs(cell)]
+        for paragraph in paragraphs:
+            for run in docx_package.paragraph_runs(paragraph):
+                if run.style in ("CellValue", "CellValuePrevious"):
+                    found.setdefault(run.text, []).append(bool(verify_docx.BOLD_RUN_PROPERTY.search(run.xml)))
+    return found
+
+
+def test_the_example_holds_a_significant_p_value_bold_in_its_tables_and_plain_in_its_sentence():
+    require_quarto()
+    with temporary_folder() as folder:
+        code, log, scratch = _render(folder, "a", VINTAGE_A, "example_vintage_a", "--check-only")
+        assert code == render_document.EXIT_DONE, log
+        document = _document(os.path.join(scratch, "stages", "postprocessed.docx"))
+        in_tables, in_sentences = _bold_by_text(document, True), _bold_by_text(document, False)
+        assert in_sentences["0.006"] == [False], "the p-value of the sentence is the same reference and is not bold"
+        assert in_tables["0.006"] == [True, True] and in_tables["0.027"] == [True, True] and in_tables["0.781"] == [False]
+        # Table B emphasises the row; the typed table bolds the p-value alone.
+        assert in_tables["+3.67"] == [True, False] and in_tables["64.9"] == [True] and in_tables["2.3"] == [False]
+        rows = sidecar.read_csv(os.path.join(scratch, "example_report.render", "cells.csv"))
+        assert [row["bold_significant"] for row in rows].count("cell") == 4 and [row["bold_significant"] for row in rows].count("row") == 6
+        assert all(row["placement"] == "table" or row["table_label"] == "" for row in rows)
+        assert "****" not in read_file(os.path.join(scratch, "example_report.render", "kept.md"))
+
+
+BOLD_FIXTURE_SOURCE = """---
+title: "Bold for significance (invented data)"
+format: docx
+execute:
+  echo: false
+---
+
+```{python}
+#| label: setup
+#| include: false
+from report import start_report, source, cell, table
+
+start_report()
+source("tests.csv", keys="outcome", alias="tests")
+```
+
+# Results
+
+The first outcome had p = `{python} cell("tests", "first", "p_t", "p")`.
+
+```{python}
+table(
+    label="Table A",
+    file_or_alias="tests",
+    rows="all",
+    columns=[("Difference", "difference", "signed:2", {"null": 0}), ("p (paired t-test)", "p_t", "p"), ("p (Wilcoxon)", "p_w", "p_scientific")],
+    row_header="Outcome",
+    missing="—",
+)
+```
+
+| Outcome | p (paired t-test) |
+|---|---|
+| first | `{python} cell("tests", "first", "p_t", "p")` |
+| **second** | **`{python} cell("tests", "second", "p_t", "p")`** |
+"""
+BOLD_FIXTURE_A = "outcome,difference,p_t,p_w\nfirst,1.20,0.0400,0.00000032\nsecond,0.40,0.2000,0.0612\nthird,,,\n"
+BOLD_FIXTURE_B = "outcome,difference,p_t,p_w\nfirst,1.25,0.0100,0.00000032\nsecond,0.90,0.0120,0.0612\nthird,,,\n"
+
+
+def test_a_changed_and_significant_value_is_coloured_and_bold_in_every_profile():
+    # The same source on two invented vintages, through Quarto and each post-processing profile.
+    require_quarto()
+    with temporary_folder() as folder:
+        source = write_file(os.path.join(folder, "source", "bold_fixture.qmd"), BOLD_FIXTURE_SOURCE)
+        data_a = os.path.dirname(write_file(os.path.join(folder, "data_a", "tests.csv"), BOLD_FIXTURE_A))
+        data_b = os.path.dirname(write_file(os.path.join(folder, "data_b", "tests.csv"), BOLD_FIXTURE_B))
+        publish = os.path.join(folder, "publish")
+
+        def render(name, data_root, *extra):
+            lines = []
+            scratch = os.path.join(folder, "scratch_" + name)
+            code = render_document.render(driver_arguments(source, "--data-root", data_root, "--vintage", name, "--publish-to", publish,
+                                                           "--scratch", scratch, *extra), log=lines.append)
+            assert code == render_document.EXIT_DONE, "\n".join(lines)
+            return scratch
+
+        render("a", data_a, "--output-suffix", " (a)")
+        record_a = os.path.join(publish, "bold_fixture (a).render")
+        grey = change_classes.CHANGE_MARKS[change_classes.SMALL_CHANGE]["text_colour"]
+        for profile, final_section in (("plan", "portrait"), ("tables_landscape", "landscape"), ("report", "landscape")):
+            scratch = render("b_" + profile, data_b, "--compare-to", record_a, "--profile", profile, "--final-section", final_section,
+                             "--check-only")
+            document = _document(os.path.join(scratch, "stages", "postprocessed.docx"))
+            in_tables, in_sentences = _bold_by_text(document, True), _bold_by_text(document, False)
+            assert in_sentences["0.010"] == [False], profile
+            assert in_tables["0.010"] == [True, True], "significant before and now: coloured and bold, in table() and in the typed table"
+            assert '<w:rPr><w:rStyle w:val="CellValue" /><w:b /><w:bCs /><w:color w:val="%s" /></w:rPr><w:t xml:space="preserve">0.010</w:t>' % grey in document, profile
+            # The crossing is a tracked change: the previous value plain, the new value bold. In the
+            # typed table the author's own bold covers both, written once.
+            assert in_tables["0.200"] == [False, True] and in_tables["0.012"] == [True, True], (profile, in_tables)
+            assert in_tables["3.20 × 10⁻⁷"] == [True] and in_tables["0.061"] == [False] and in_tables["—"] == [False, False, False]
+            assert in_tables["+1.25"] == [False], "no row emphasis was asked for"
+            kept = read_file(os.path.join(scratch, "bold_fixture.render", "kept.md"))
+            assert "****" not in kept and kept.count("**[") == 5, kept
 
 
 if __name__ == "__main__":

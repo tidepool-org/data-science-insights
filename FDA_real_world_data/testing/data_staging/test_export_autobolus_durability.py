@@ -24,6 +24,7 @@ except NameError:
 sys.path.insert(0, os.path.join(_here, "..", "..", "data_staging"))
 sys.path.insert(0, os.path.join(_here, ".."))
 from export_autobolus_durability import run  # type: ignore # noqa: E402
+from export_loop_user_records import build_jaeb_user_link  # type: ignore # noqa: E402
 from staging_test_helpers import (  # noqa: E402
     TEST_SCHEMA,
     assert_row_count,
@@ -48,9 +49,10 @@ COV_OUTPUT_TABLE = f"{TEST_SCHEMA}._test_dur_cov_output"
 DIAGNOSIS_TABLE = f"{TEST_SCHEMA}._test_dur_diagnosis"
 JAEB_TABLE = f"{TEST_SCHEMA}._test_dur_jaeb"
 BDDP_TABLE = f"{TEST_SCHEMA}._test_dur_bddp"
+LINK_TABLE = f"{TEST_SCHEMA}._test_dur_jaeb_user_link"
 
 ALL_TABLES = [RECS_TABLE, DATES_TABLE, GENDER_TABLE, OUTPUT_TABLE, SETTINGS_TABLE,
-              COV_RECS_TABLE, COV_OUTPUT_TABLE, DIAGNOSIS_TABLE, JAEB_TABLE, BDDP_TABLE]
+              COV_RECS_TABLE, COV_OUTPUT_TABLE, DIAGNOSIS_TABLE, JAEB_TABLE, BDDP_TABLE, LINK_TABLE]
 
 # --- Test data ---
 # user_continues (age 30): 60 days all-AB.
@@ -176,6 +178,9 @@ try:
     setup_test_table(spark, DIAGNOSIS_TABLE, diagnosis_rows)
     setup_test_table(spark, JAEB_TABLE, jaeb_rows)
     setup_test_table(spark, BDDP_TABLE, bddp_rows)
+    # The link table the cohort table reads, built by the real script from this test's raw
+    # table and partner table (export_loop_user_records.py), forced so every run rewrites it.
+    build_jaeb_user_link(spark, output_table=LINK_TABLE, input_table=BDDP_TABLE, jaeb_table=JAEB_TABLE, force=True)
     # No pump-settings record in this test: every day passes the guardrail criterion, so the cases
     # below are about adoption, follow-up, and the version gate alone. The day-level rule itself is
     # tested in test_export_pump_settings_in_effect.py and test_export_ab_day_cohort.py.
@@ -188,8 +193,7 @@ try:
         user_dates_table=DATES_TABLE,
         user_gender_table=GENDER_TABLE,
         diagnosis_table=DIAGNOSIS_TABLE,
-        jaeb_table=JAEB_TABLE,
-        bddp_table=BDDP_TABLE,
+        jaeb_link_table=LINK_TABLE,
         settings_table=SETTINGS_TABLE,
     )
 
@@ -331,6 +335,7 @@ try:
             loop_recommendations_table=COV_RECS_TABLE,
             user_dates_table=DATES_TABLE,
             user_gender_table=GENDER_TABLE,
+            jaeb_link_table=LINK_TABLE,
             settings_table=SETTINGS_TABLE,
             **threshold,
         )

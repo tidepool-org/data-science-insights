@@ -13,7 +13,8 @@ profile writes the same `document.xml` and `styles.xml` as the script it replace
         [--table-layout-rules <json>] [--issue]
 
 What every profile does: Arial throughout (Courier New for code styles), 10 pt body, black
-headings, an explicit page size on the final section, and the table layout of the profile.
+bold headings at the sizes of HEADING_STYLES, an explicit page size on the final section, and
+the table layout of the profile.
 What the marks become:
 
     Changed<N> / Deleted<N> runs   tracked insertions and deletions by "<author>, draft <N>"
@@ -21,6 +22,9 @@ What the marks become:
     Flag... runs (a data refresh)  the new value in the text colour of its class; for a class that
                                     needs attention, also a tracked change by "Data refresh <vintage>:
                                     <class>", the previous value deleted and the new value inserted
+    bold on any of those runs      kept: a significant p-value in a table is bold in the Markdown
+                                    (significance.py), pandoc writes w:b on its run, and every
+                                    conversion below leaves it there, in every profile
     CellValue runs                 a character style with no formatting; --issue removes it
 
 The input is never rewritten and no .bak file is written. Every step prints how many
@@ -48,6 +52,17 @@ from report.docx_package import DOCUMENT_PART, STYLES_PART, THEME_PART, DocxPack
 
 BODY_FONT = "Arial"
 CODE_FONT = "Courier New"              # Google Docs renders it natively
+# Headings: bold at every level, stepping down evenly to the 10 pt body (MC, 2026-12-04). Until then
+# the levels kept pandoc's sizes, 20, 16, and 14 pt and then the body size in italic or plain, so a
+# level 4 or 5 heading read as a line of body text. Per level: the size in points, and the space
+# before and after in twentieths of a point.
+HEADING_STYLES = {
+    1: {"points": 16, "before": 360, "after": 120},
+    2: {"points": 14, "before": 280, "after": 100},
+    3: {"points": 12, "before": 240, "after": 80},
+    4: {"points": 11, "before": 200, "after": 60},
+    5: {"points": 10, "before": 160, "after": 60},
+}
 FIRST_REVISION_ID = 90001              # distinct from the ids pandoc gives bookmarks and comments
 PREVIOUS_VALUE_STYLE = CELL_VALUE_STYLE + "Previous"   # the previous value of a flagged number, shown deleted
 GONE_VALUE_STYLE = CELL_VALUE_STYLE + "Gone"           # a value of a table row the new render no longer has, shown deleted
@@ -65,6 +80,9 @@ _RUN = re.compile(r"<w:r\b[^>]*>.*?</w:r>", re.S)
 _RUN_STYLE = re.compile(r'<w:rStyle w:val="(\w+)"\s*/>')
 _DRAFT_MARK = re.compile(r"^(%s)?(Changed|Deleted)(\w*)$" % CELL_VALUE_STYLE)
 _FLAG = re.compile(r"^Flag(Old|New)(\w+)$")
+# The bold pandoc writes at the start of a run's properties, straight after the style. The schema
+# puts w:b and w:bCs before w:color, so a colour added to a bold run goes after them.
+_LEADING_BOLD = re.compile(r"^(?:\s*<w:b(?:Cs)?\b[^>]*/>)+")
 _STYLE_SUFFIX_TO_STATUS = {}
 for _status, _mark in change_classes.CHANGE_MARKS.items():
     _STYLE_SUFFIX_TO_STATUS.setdefault(_mark["style_suffix"], _status)
@@ -120,7 +138,38 @@ def restyle_styles(styles_xml, counts):
     # Black headings: the whole colour element is replaced, because Word writes a themeColor
     # attribute beside w:val.
     styles_xml, counts["style_colours"] = re.subn(r'<w:color\b(?![^>]*w:val="auto")[^>]*/>', '<w:color w:val="000000" />', styles_xml)
-    return styles_xml
+    return restyle_headings(styles_xml, counts)
+
+
+def heading_style_pattern():
+    """One heading paragraph style of HEADING_STYLES, whatever the order of the attributes of its
+    opening tag: pandoc writes the style id first and Word writes the type first."""
+    return re.compile(r'<w:style\b(?=[^>]*w:type="paragraph")[^>]*w:styleId="Heading([1-%d])"[^>]*>.*?</w:style>' % max(HEADING_STYLES), re.S)
+
+
+def restyle_headings(styles_xml, counts):
+    """The heading paragraph styles of HEADING_STYLES: bold, upright, at the level's size and spacing.
+    Run after the body sizes are set, so a heading size is not read as a body size."""
+    counts["heading_styles"] = 0
+
+    def restyle(style_match):
+        block = style_match.group(0)
+        level = HEADING_STYLES[int(style_match.group(1))]
+        half_points = level["points"] * 2
+        spacing = '<w:spacing w:before="%d" w:after="%d"/>' % (level["before"], level["after"])
+        block, replaced = re.subn(r"<w:spacing\b[^>]*/>", spacing, block, count=1)
+        if not replaced and "</w:pPr>" in block:
+            block = block.replace("</w:pPr>", spacing + "</w:pPr>", 1)
+        block = re.sub(r"<w:(?:b|bCs|i|iCs|sz|szCs)\b[^>]*/>\s*", "", block)
+        if "<w:rPr>" not in block:
+            block = block.replace("</w:style>", "<w:rPr></w:rPr></w:style>")
+        bold, size = "<w:b/><w:bCs/>", '<w:sz w:val="%d"/><w:szCs w:val="%d"/>' % (half_points, half_points)
+        fonts = re.search(r"<w:rPr>\s*<w:rFonts\b[^>]*/>", block)      # bold follows the fonts, the size closes the run properties
+        block = block.replace(fonts.group(0), fonts.group(0) + bold, 1) if fonts else block.replace("<w:rPr>", "<w:rPr>" + bold, 1)
+        counts["heading_styles"] += 1
+        return block.replace("</w:rPr>", size + "</w:rPr>", 1)
+
+    return heading_style_pattern().sub(restyle, styles_xml)
 
 
 def define_character_style(styles_xml, style_id, run_properties):
@@ -359,8 +408,13 @@ def marks_into_revisions(document_xml, marks, author, revision_date, vintage, co
     counts["data_refresh_colour_marks"] = 0
     counts["table_rows_marked"] = 0
 
-    def colour(status):
-        return '<w:color w:val="%s" />' % change_classes.CHANGE_MARKS[status]["text_colour"]
+    def coloured_run(before, style_element, status, after):
+        """One run rebuilt with a style and the text colour of a class, its run properties in the
+        order of the schema: the style, then the bold of a significant value, then the colour."""
+        colour = '<w:color w:val="%s" />' % change_classes.CHANGE_MARKS[status]["text_colour"]
+        bold = _LEADING_BOLD.match(after)
+        bold_elements = bold.group(0) if bold else ""
+        return before + style_element + bold_elements + colour + after[len(bold_elements):]
 
     def need(value, what, style):
         if not value:
@@ -405,7 +459,7 @@ def marks_into_revisions(document_xml, marks, author, revision_date, vintage, co
             return run_xml
         if name == NEW_ROW_STYLE:   # the label of a table row the previous render did not have: coloured, not tracked
             counts["data_refresh_colour_marks"] += 1
-            return before + colour(change_classes.NEW) + after
+            return coloured_run(before, "", change_classes.NEW, after)
         if name == GONE_ROW_STYLE:
             counts["data_refresh_revisions"] += 1
             return _revision("del", next(identifiers), refresh_author(change_classes.GONE), revision_date, _as_deleted(before + after))
@@ -417,7 +471,7 @@ def marks_into_revisions(document_xml, marks, author, revision_date, vintage, co
             style_name = GONE_VALUE_STYLE if status == change_classes.GONE else PREVIOUS_VALUE_STYLE
             run_xml = before + '<w:rStyle w:val="%s" />' % style_name + after
             return _revision("del", next(identifiers), refresh_author(status), revision_date, _as_deleted(run_xml))
-        run_xml = before + '<w:rStyle w:val="%s" />' % CELL_VALUE_STYLE + colour(status) + after
+        run_xml = coloured_run(before, '<w:rStyle w:val="%s" />' % CELL_VALUE_STYLE, status, after)
         if change_classes.is_tracked(status):
             counts["data_refresh_revisions"] += 1
             return _revision("ins", next(identifiers), refresh_author(status), revision_date, run_xml)

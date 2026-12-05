@@ -1,17 +1,31 @@
-"""The whole run on one click: the test catalog, the test suite, the production
-staging, and the production analyses, in that order.
+"""The whole run on one click: the test catalog, the tests of the code, the
+production staging, the production analyses, the checks of the production
+outputs, and the package of the results to download, in that order.
 
 Steps:
   1. test_catalog          testing/integration/run_pipeline.py: the synthetic fixture and every
                            staging chain on it, a forced rebuild.
-  2. tests                 testing/run_all_tests.py: every test, read from the catalog of step 1.
-  3. production_staging    production_runs/run_production_staging.py: every step, the default builds.
-  4. production_analyses   production_runs/run_production_analyses.py: every analysis, the default builds.
+  2. tests                 testing/run_all_tests.py: every test of the code, read from the catalog
+                           of step 1. The checks of step 5 are left out.
+  3. production_staging    production_runs/run_production_staging.py: every step, every window build.
+  4. production_analyses   production_runs/run_production_analyses.py: every analysis, the PLN-1008
+                           ones included, on every window build.
+  5. output_checks         testing/run_all_tests.py on OUTPUT_CHECK_FOLDERS only: the cross-checks, which
+                           recompute published values from the staged data, and the traceability panel.
+  6. package_outputs       production_runs/package_run_outputs.py: the results of the run gathered into
+                           outputs/run_package/. analysis_results_<time>.zip is the one file to download:
+                           it holds every result the reports read.
 
 A failing test stops the run before the production steps (STOP_WHEN_TESTS_FAIL):
 the production tables are not rewritten by code the tests do not pass. Set it to
 False to run the production steps whatever the tests say; the summary then says
 that the tests failed. STEPS selects a subset, in the order above.
+
+The output checks compare the production outputs with the staged data, so after a
+change of method they cannot pass until steps 3 and 4 have run on the changed code.
+They run after those steps and stop nothing; the summary says when one fails. The
+traceability panel holds frozen values and fails after any change of method until
+it is frozen again (testing/traceability/README.md).
 
 Before the first step the run forgets every project module the kernel has cached,
 as the test runner does, so each step imports the code as synced.
@@ -54,6 +68,8 @@ STEP_FILES = [
     ("tests", os.path.join("testing", "run_all_tests.py")),
     ("production_staging", os.path.join("production_runs", "run_production_staging.py")),
     ("production_analyses", os.path.join("production_runs", "run_production_analyses.py")),
+    ("output_checks", os.path.join("testing", "run_all_tests.py")),
+    ("package_outputs", os.path.join("production_runs", "package_run_outputs.py")),
 ]
 STEP_NAMES = [name for name, _ in STEP_FILES]
 # The steps to run; None for every one.
@@ -61,6 +77,10 @@ STEPS = None
 # Stop before the production steps when a test fails.
 STOP_WHEN_TESTS_FAIL = True
 TESTS_STEP = "tests"
+OUTPUT_CHECKS_STEP = "output_checks"
+# The test folders that check the production outputs against the staged data: left out of
+# the tests step and run by the output checks step.
+OUTPUT_CHECK_FOLDERS = ["cross_checks/", "traceability/"]
 # The label each step records its own runs under (run_progress.py), by its start: a step's
 # first estimate, before this file has a run of its own, is the longest run so labelled.
 STEP_RUN_LABELS = {
@@ -68,14 +88,24 @@ STEP_RUN_LABELS = {
     "tests": "test_suite:all",
     "production_staging": "production_staging:",
     "production_analyses": "production_analyses:",
+    "output_checks": "test_suite:" + ",".join(OUTPUT_CHECK_FOLDERS),
+    # the package keeps no record of its own runs; its first estimate is none
+    "package_outputs": "package_run_outputs",
 }
+
+
+KEPT_MODULES = {__name__, "__main__"}
 
 
 def forget_project_modules(root=_FDA_ROOT):
     """Drop every cached module whose file is under the project, so each step imports
-    the code as it is on disk and not as the kernel first saw it. Returns the number dropped."""
+    the code as it is on disk and not as the kernel first saw it. Returns the number dropped.
+
+    This module and `__main__` are kept. `__main__` is the file being run, and when that
+    file is run by runpy (as each test file is by the suite) runpy removes the entry itself
+    on the way out and fails with KeyError when it is already gone."""
     stale = [name for name, module in list(sys.modules.items())
-             if (getattr(module, "__file__", None) or "").startswith(root) and name != __name__]
+             if (getattr(module, "__file__", None) or "").startswith(root) and name not in KEPT_MODULES]
     for name in stale:
         del sys.modules[name]
     return len(stale)
@@ -105,25 +135,54 @@ def run_test_catalog(spark):
     return True
 
 
-def run_tests(spark):
-    """Step 2: the test suite, as its own file runs it. True when every test passed.
-    The runner ends with a non-zero exit when a test failed and returns otherwise."""
+def run_test_suite(only=(), exclude=()):
+    """The test runner as its own file runs it, on a selection passed the way the runner reads
+    one without a command line (the ONLY and EXCLUDE variables, put back afterwards). True when
+    every selected test passed: the runner ends with a non-zero exit when one failed."""
+    selection = {"ONLY": ",".join(only), "EXCLUDE": ",".join(exclude)}
+    before = {variable: os.environ.get(variable) for variable in selection}
+    os.environ.update(selection)
     try:
         runpy.run_path(os.path.join(_FDA_ROOT, "testing", "run_all_tests.py"), run_name="__main__")
     except SystemExit as stop:
         return stop.code in (None, 0)
+    finally:
+        for variable, value in before.items():
+            if value is None:
+                os.environ.pop(variable, None)
+            else:
+                os.environ[variable] = value
     return True
 
 
+def run_tests(spark):
+    """Step 2: every test of the code; the checks of the production outputs are left out."""
+    return run_test_suite(exclude=OUTPUT_CHECK_FOLDERS)
+
+
+def run_output_checks(spark):
+    """Step 5: the checks of the production outputs against the staged data."""
+    return run_test_suite(only=OUTPUT_CHECK_FOLDERS)
+
+
 def run_production_staging(spark):
-    """Step 3: every staging step on the default builds."""
-    load_step_module(os.path.join("production_runs", "run_production_staging.py")).run(spark)
+    """Step 3: every staging step on every window build (the driver's Run button builds)."""
+    driver = load_step_module(os.path.join("production_runs", "run_production_staging.py"))
+    driver.run(spark, boxes=driver.RUN_BUTTON_BOXES)
     return True
 
 
 def run_production_analyses(spark):
-    """Step 4: every analysis on the default builds."""
-    load_step_module(os.path.join("production_runs", "run_production_analyses.py")).run(spark)
+    """Step 4: every analysis, the PLN-1008 ones included, on every window build, so that
+    the package of step 6 holds every result of the reports from this one run."""
+    driver = load_step_module(os.path.join("production_runs", "run_production_analyses.py"))
+    driver.run(spark, boxes=driver.RUN_BUTTON_BOXES)
+    return True
+
+
+def run_package_outputs(spark):
+    """Step 6: the results of the run as zip files in outputs/run_package/."""
+    load_step_module(os.path.join("production_runs", "package_run_outputs.py")).run()
     return True
 
 
@@ -132,6 +191,8 @@ STEP_RUNNERS = {
     "tests": run_tests,
     "production_staging": run_production_staging,
     "production_analyses": run_production_analyses,
+    "output_checks": run_output_checks,
+    "package_outputs": run_package_outputs,
 }
 
 
@@ -141,7 +202,8 @@ def first_estimates(selected, history_rows):
     estimates = {}
     for label, runs in run_progress.runs_by_label(history_rows).items():
         for name in selected:
-            if label.startswith(STEP_RUN_LABELS[name]):
+            if label.startswith(STEP_RUN_LABELS[name]) and not (
+                    name == TESTS_STEP and label == STEP_RUN_LABELS[OUTPUT_CHECKS_STEP]):
                 estimates[name] = max(estimates.get(name, 0.0), max(run["total"] for run in runs))
     return estimates
 
@@ -188,7 +250,8 @@ def run(spark, steps=None, stop_when_tests_fail=STOP_WHEN_TESTS_FAIL, runners=No
     print("#" * 72)
     print("[run everything] summary")
     for record in records:
-        state = {True: "done", False: "TESTS FAILED", None: "not run: a test failed"}[record["passed"]]
+        failed = "CHECKS FAILED" if record["step"] == OUTPUT_CHECKS_STEP else "TESTS FAILED"
+        state = {True: "done", False: failed, None: "not run: a test failed"}[record["passed"]]
         print(f"  {record['step']:<22}{state:<26}{run_progress.format_duration(record['seconds'])}")
     totals = progress.finish(announce=False)
     previous = totals["previous_total_seconds"]
