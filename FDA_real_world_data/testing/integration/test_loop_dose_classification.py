@@ -8,7 +8,10 @@ Over the synthetic BDDP fixture, the two plugin-only Loop 3.2 archetypes:
 - int_user_42, automated boluses throughout: every day an autobolus day, no
   segment.
 And for every other FDA archetype, each automated dose is recognised by the
-decision-match rule, as the fixture builds them; the PLN-1008 archetypes
+decision-match rule, as the fixture builds them, except int_user_44 (the
+insulin class archetype on the Apple Health route only, 2026-12-05), whose
+doses carry the Apple Health key from a source named Loop and no decision;
+the PLN-1008 archetypes
 (nma_user_*, in the shared fixture since 2026-11-17) carry Apple Health's
 automatically-issued key from a source named Loop and no dosing decision, so
 their automated doses are recognised by health_flag_named_loop alone.
@@ -50,14 +53,28 @@ with run_pipeline.session(spark):
     print("PASS: a Loop 3.2 user on automated boluses throughout forms no window")
 
     automated = doses[~doses["_userId"].isin(["int_user_41", "int_user_42"]) & (doses["is_automated"] == 1)]
-    fda = automated[automated["_userId"].str.startswith("int_user_")]
+    # int_user_44, the insulin class archetype on the Apple Health route only (2026-12-05),
+    # has no Loop decision: its automated doses are recognised by the Apple Health key.
+    # It is in the fixture only while the insulin class users are not held back.
+    apple_health = automated[automated["_userId"] == "int_user_44"]
+    if "int_user_44" in run_pipeline.build_synthetic_bddp.ARCHETYPES:
+        assert len(apple_health) > 0 and apple_health["health_flag_named_loop"].eq(1).all() \
+            and apple_health["decision_match"].eq(0).all(), \
+            "int_user_44's automated doses carry the Apple Health key from a source named Loop and no decision"
+    else:
+        assert len(apple_health) == 0, "int_user_44 is held back from the fixture"
+    fda = automated[automated["_userId"].str.startswith("int_user_") & (automated["_userId"] != "int_user_44")]
     assert len(fda) > 0 and fda["decision_match"].eq(1).all(), \
         "every other FDA archetype's automated dose comes from a Loop decision"
     nma = automated[automated["_userId"].str.startswith("nma_user_")]
     assert len(nma) > 0 and nma["health_flag_named_loop"].eq(1).all() and nma["decision_match"].eq(0).all(), \
         "every PLN-1008 archetype's automated dose carries the Apple Health key from a source named Loop and no decision"
-    assert len(fda) + len(nma) == len(automated), "every automated dose belongs to an FDA or a PLN-1008 archetype"
-    assert doses["routes"].isin(["plugin", "other"]).all(), sorted(doses["routes"].unique())
-    print("PASS: the FDA archetypes' automated doses are recognised by the decision match, the PLN-1008 ones by the Apple Health key")
+    assert len(fda) + len(apple_health) + len(nma) == len(automated), \
+        "every automated dose belongs to an FDA or a PLN-1008 archetype"
+    on_apple_health = doses["_userId"] == "int_user_44"
+    assert doses.loc[on_apple_health, "routes"].eq("apple_health").all(), sorted(doses.loc[on_apple_health, "routes"].unique())
+    assert doses.loc[~on_apple_health, "routes"].isin(["plugin", "other"]).all(), sorted(doses["routes"].unique())
+    print("PASS: the FDA archetypes' automated doses are recognised by the decision match (int_user_44's by the "
+          "Apple Health key), the PLN-1008 ones by the Apple Health key")
 
 print("\nAll integration assertions for the dose classifier passed.")

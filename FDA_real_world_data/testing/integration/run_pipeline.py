@@ -42,6 +42,14 @@ DAG order (mirrors `fda_analysis_pipeline.yml`):
          -> correction_range_history   ) -> override_guardrail_flags
          -> ab_day_cohort             /     (+ user_guardrail_groups)
             -> cbg_from_ab_days -> compute_glycemic_endpoints (ab_days)
+         -> insulin_type_by_day (from loop_dose_classification)
+            -> dosing_day_insulin_cohort (on ab_day_cohort) -> dosing_day_insulin_cbg
+               -> compute_glycemic_endpoints (dosing_days_insulin)
+            -> transition_insulin_cohort (on transition_cohort)
+         -> exercise_overrides (on loop_recommendations; the exercise presets plan)
+            -> exercise_sessions, exercise_record_counts, exercise_override_recording
+               (on dosing_day_insulin_cohort, loop_cbg, and exercise_overrides)
+               -> glycemic_endpoints_exercise_sessions, exercise_glucose_trace
          -> the PLN-1008 chain (Phase 6 of the job; merged here 2026-11-17), on the
             same day table, loop_cbg, and diagnosis lookup:
             loop_cbg -> nma_user_day_glycemic_endpoints; ab_day_cohort -> the coverage flag
@@ -123,6 +131,19 @@ TABLES = {
     "user_guardrail_groups": f"{P}user_guardrail_groups",
     "ab_day_cbg": f"{P}ab_day_cbg",
     "glycemic_endpoints_ab_days": f"{P}glycemic_endpoints_ab_days",
+    # the insulin class analysis (PLN-RFAI-0001, 2026-12-05)
+    "insulin_type_by_day": f"{P}insulin_type_by_day",
+    "dosing_day_insulin_cohort": f"{P}dosing_day_insulin_cohort",
+    "dosing_day_insulin_cbg": f"{P}dosing_day_insulin_cbg",
+    "glycemic_endpoints_dosing_days_insulin": f"{P}glycemic_endpoints_dosing_days_insulin",
+    "transition_insulin_cohort": f"{P}transition_insulin_cohort",
+    # the exercise presets analysis (the exercise presets plan, 2026-12-08)
+    "exercise_overrides": f"{P}exercise_overrides",
+    "exercise_sessions": f"{P}exercise_sessions",
+    "exercise_record_counts": f"{P}exercise_record_counts",
+    "exercise_override_recording": f"{P}exercise_override_recording",
+    "glycemic_endpoints_exercise_sessions": f"{P}glycemic_endpoints_exercise_sessions",
+    "exercise_glucose_trace": f"{P}exercise_glucose_trace",
     # the interactive-review cohort tables (2026-11-05)
     "extreme_preset_activations": f"{P}extreme_preset_activations",
     "extreme_preset_cohort": f"{P}extreme_preset_cohort",
@@ -176,6 +197,22 @@ TERMINAL_TABLES = (
     # adds the NMA archetypes to the fixture
     "nma_analysis_ready",
 )
+# The insulin class terminals (2026-12-05): their absence forces the rebuild
+# that adds the insulin class users and the five tables. Only when those users
+# are in the fixture (build_synthetic_bddp.INSULIN_USERS_HELD_BACK False); while
+# they are held back the harness builds what it built before them.
+INSULIN_TERMINAL_TABLES = ("glycemic_endpoints_dosing_days_insulin", "transition_insulin_cohort")
+# The exercise terminals (2026-12-08): their absence forces the rebuild that adds
+# the exercise users and the six tables. The session staging reads
+# dosing_day_insulin_cohort, so the exercise tables are built with the insulin
+# tables and left out with them.
+EXERCISE_TERMINAL_TABLES = ("glycemic_endpoints_exercise_sessions", "exercise_glucose_trace")
+if not build_synthetic_bddp.INSULIN_USERS_HELD_BACK:
+    TERMINAL_TABLES = TERMINAL_TABLES + INSULIN_TERMINAL_TABLES + EXERCISE_TERMINAL_TABLES
+# Steps of a rebuild, for its timing; the insulin step adds five, the exercise step three.
+INSULIN_HARNESS_STEPS = 5
+EXERCISE_HARNESS_STEPS = 3
+HARNESS_STEPS = 40 + (0 if build_synthetic_bddp.INSULIN_USERS_HELD_BACK else INSULIN_HARNESS_STEPS + EXERCISE_HARNESS_STEPS)
 
 
 def get_spark():
@@ -230,8 +267,101 @@ def _all_terminal_tables_exist(spark):
 
 
 def _drop_all(spark):
+    # the stamp first: a rebuild that stops halfway leaves no stamp, so the next run rebuilds
+    spark.sql(f"DROP TABLE IF EXISTS {BUILD_STAMP_TABLE}")
     for table in TABLES.values():
         spark.sql(f"DROP TABLE IF EXISTS {table}")
+
+
+# ---------------------------------------------------------------------------
+# The build stamp: a rebuild only when what the catalog is generated from changed
+# ---------------------------------------------------------------------------
+# One row written after the last table of a build: the hash of the code the catalog was
+# generated from and the Spark version it was built on. It is not in TABLES: no staging
+# script and no test reads it.
+BUILD_STAMP_TABLE = f"{P}catalog_build_stamp"
+# What the catalog is generated from, by path from FDA_real_world_data: every staging script
+# (they import only each other), and this harness with the fixture builders and the two helper
+# files the PLN-1008 fixture builder imports. The test files beside the harness read the
+# catalog and do not shape it. A file hashed that comes to import project code from a file not
+# hashed needs that file added here; the offline test test_catalog_build_stamp_offline.py
+# refuses such an import.
+CATALOG_SOURCE_FOLDER = "data_staging"
+CATALOG_SOURCE_SUFFIXES = (".py", ".sql")
+CATALOG_HARNESS_FILES = (
+    os.path.join("testing", "integration", "run_pipeline.py"),
+    os.path.join("testing", "integration", "build_synthetic_bddp.py"),
+    os.path.join("testing", "integration", "build_synthetic_nma_bddp.py"),
+    os.path.join("testing", "nma_test_helpers.py"),
+    os.path.join("testing", "staging_test_helpers.py"),
+)
+
+
+def _fda_root():
+    return os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(build_synthetic_bddp.__file__)), "..", ".."))
+
+
+def catalog_source_files(fda_root=None):
+    """The files the catalog is generated from, by path from FDA_real_world_data, sorted."""
+    fda_root = _fda_root() if fda_root is None else fda_root
+    files = [os.path.join(CATALOG_SOURCE_FOLDER, name)
+             for name in os.listdir(os.path.join(fda_root, CATALOG_SOURCE_FOLDER))
+             if name.endswith(CATALOG_SOURCE_SUFFIXES)]
+    files += [path for path in CATALOG_HARNESS_FILES if os.path.isfile(os.path.join(fda_root, path))]
+    return sorted(files)
+
+
+def catalog_source_hash(fda_root=None):
+    """One sha256 over the path and the content of every file the catalog is generated from,
+    read from disk (not from the modules the kernel holds), the same on Databricks and locally."""
+    fda_root = _fda_root() if fda_root is None else fda_root
+    digest = hashlib.sha256()
+    for path in catalog_source_files(fda_root):
+        with open(os.path.join(fda_root, path), "rb") as handle:
+            content = hashlib.sha256(handle.read()).hexdigest()
+        digest.update(f"{path.replace(os.sep, '/')}\0{content}\n".encode())
+    return digest.hexdigest()
+
+
+def _write_build_stamp(spark):
+    spark.sql(f"""
+        CREATE OR REPLACE TABLE {BUILD_STAMP_TABLE} AS
+        SELECT '{catalog_source_hash()}' AS source_sha256, '{spark.version}' AS spark_version,
+               current_timestamp() AS built_utc
+    """)
+
+
+def rebuild_reason(spark, fda_root=None):
+    """Why the catalog needs a rebuild, or None when it is the build of the code on disk: every
+    terminal table is there, and the stamp carries the current source hash and Spark version."""
+    if not _all_terminal_tables_exist(spark):
+        return "a terminal table is missing"
+    if not spark.catalog.tableExists(BUILD_STAMP_TABLE):
+        return "the catalog has no build stamp (built before 2026-12-08, or a build that did not finish)"
+    rows = spark.sql(f"SELECT source_sha256, spark_version FROM {BUILD_STAMP_TABLE}").collect()
+    if len(rows) != 1:
+        return f"the build stamp has {len(rows)} rows"
+    if rows[0]["source_sha256"] != catalog_source_hash(fda_root):
+        return "a staging script, the harness, or a fixture builder changed since the build"
+    if rows[0]["spark_version"] != spark.version:
+        return f"built on Spark {rows[0]['spark_version']}, now {spark.version}"
+    return None
+
+
+def build_when_changed(spark=None):
+    """The one-click runs' entry point: rebuild the catalog when rebuild_reason gives a reason,
+    and say which; leave it when it is the build of the code on disk. Returns the reason, or
+    None when nothing was rebuilt."""
+    if spark is None:
+        spark = get_spark()
+    reason = rebuild_reason(spark)
+    if reason is None:
+        print("[integration.run_pipeline] the test catalog is the build of the code on disk "
+              "(same source hash and Spark version); not rebuilt")
+        return None
+    print(f"[integration.run_pipeline] rebuilding the test catalog: {reason}")
+    main(spark, force=True)
+    return reason
 
 
 def pseudonymize_uid(raw):
@@ -327,9 +457,16 @@ def run(spark, force=False):
     import export_nma_user_day_age  # type: ignore # noqa: E402
     import export_nma_user_day_classification  # type: ignore # noqa: E402
     import export_nma_user_day_analysis_ready  # type: ignore # noqa: E402
+    import export_insulin_type_by_day  # type: ignore # noqa: E402
+    import export_dosing_day_insulin_cohort  # type: ignore # noqa: E402
+    import export_cbg_from_dosing_days  # type: ignore # noqa: E402
+    import export_transition_insulin_cohort  # type: ignore # noqa: E402
+    import export_exercise_overrides  # type: ignore # noqa: E402
+    import export_exercise_sessions  # type: ignore # noqa: E402
+    import export_exercise_endpoints  # type: ignore # noqa: E402
 
     # ── Step 1: fixtures ──────────────────────────────────────────────────
-    progress = _new_progress(steps=40)
+    progress = _new_progress(steps=HARNESS_STEPS)
     progress.step("building synthetic BDDP fixture", line="[integration.run_pipeline] building synthetic BDDP fixture...")
     build_synthetic_bddp.build(spark, TABLES["bddp"])
     build_synthetic_bddp.build_user_dates(spark, TABLES["user_dates"])
@@ -591,6 +728,82 @@ def run(spark, force=False):
         output_table=TABLES["glycemic_endpoints_ab_days"],
     )
 
+    # ── Step 7b: the insulin class analysis (PLN-RFAI-0001) ───────────────
+    # After the dose table, the autobolus-day cohort table, and the
+    # transition cohort table, which these five read. Left out while the
+    # insulin class users are held back (build_synthetic_bddp).
+    if not build_synthetic_bddp.INSULIN_USERS_HELD_BACK:
+        progress.step("export_insulin_type_by_day", line="[integration.run_pipeline] export_insulin_type_by_day...")
+        export_insulin_type_by_day.run(
+            spark,
+            output_table=TABLES["insulin_type_by_day"],
+            dose_table=TABLES["loop_dose_classification"],
+        )
+        progress.step("export_dosing_day_insulin_cohort", line="[integration.run_pipeline] export_dosing_day_insulin_cohort...")
+        export_dosing_day_insulin_cohort.run(
+            spark,
+            output_table=TABLES["dosing_day_insulin_cohort"],
+            ab_day_cohort_table=TABLES["ab_day_cohort"],
+            loop_recommendations_table=TABLES["loop_recommendations"],
+            insulin_type_by_day_table=TABLES["insulin_type_by_day"],
+            user_dates_table=TABLES["user_dates"],
+        )
+        progress.step("export_cbg_from_dosing_days", line="[integration.run_pipeline] export_cbg_from_dosing_days...")
+        export_cbg_from_dosing_days.run(
+            spark,
+            output_table=TABLES["dosing_day_insulin_cbg"],
+            loop_cbg_table=TABLES["loop_cbg"],
+            dosing_day_insulin_cohort_table=TABLES["dosing_day_insulin_cohort"],
+        )
+        progress.step("compute_glycemic_endpoints (dosing_days_insulin)",
+                      line="[integration.run_pipeline] compute_glycemic_endpoints (dosing_days_insulin)...")
+        compute_glycemic_endpoints.run(
+            spark,
+            mode="dosing_days_insulin",
+            input_table=TABLES["dosing_day_insulin_cbg"],
+            output_table=TABLES["glycemic_endpoints_dosing_days_insulin"],
+        )
+        progress.step("export_transition_insulin_cohort", line="[integration.run_pipeline] export_transition_insulin_cohort...")
+        export_transition_insulin_cohort.run(
+            spark,
+            output_table=TABLES["transition_insulin_cohort"],
+            cohort_table=TABLES["transition_cohort"],
+            insulin_type_by_day_table=TABLES["insulin_type_by_day"],
+        )
+
+        # ── Step 7c: the exercise presets analysis (2026-12-08) ───────────
+        # The overrides after the day table; the sessions after the dosing-day
+        # cohort table (above), loop_cbg, and the overrides; the endpoints after
+        # the sessions. Inside the insulin block, because the sessions read
+        # dosing_day_insulin_cohort.
+        progress.step("export_exercise_overrides", line="[integration.run_pipeline] export_exercise_overrides...")
+        export_exercise_overrides.run(
+            spark,
+            output_table=TABLES["exercise_overrides"],
+            bddp_table=device_data,
+            day_table=TABLES["loop_recommendations"],
+        )
+        progress.step("export_exercise_sessions", line="[integration.run_pipeline] export_exercise_sessions...")
+        export_exercise_sessions.run(
+            spark,
+            sessions_table=TABLES["exercise_sessions"],
+            record_counts_table=TABLES["exercise_record_counts"],
+            override_recording_table=TABLES["exercise_override_recording"],
+            bddp_table=device_data,
+            day_cohort_table=TABLES["dosing_day_insulin_cohort"],
+            overrides_table=TABLES["exercise_overrides"],
+            day_table=TABLES["loop_recommendations"],
+            cbg_table=TABLES["loop_cbg"],
+        )
+        progress.step("export_exercise_endpoints", line="[integration.run_pipeline] export_exercise_endpoints...")
+        export_exercise_endpoints.run(
+            spark,
+            sessions_table=TABLES["exercise_sessions"],
+            cbg_table=TABLES["loop_cbg"],
+            endpoints_table=TABLES["glycemic_endpoints_exercise_sessions"],
+            trace_table=TABLES["exercise_glucose_trace"],
+        )
+
     # ── Step 8: the interactive-review cohort tables (2026-11-05) ─────────
     progress.step("export_extreme_preset_cohort", line="[integration.run_pipeline] export_extreme_preset_cohort...")
     export_extreme_preset_cohort.run(
@@ -680,6 +893,7 @@ def run(spark, force=False):
         output_table=TABLES["nma_analysis_ready"],
         output_csv=False,  # no CSV into FDA_real_world_data/outputs/nma/ from a test build
     )
+    _write_build_stamp(spark)
     progress.finish()
     print("[integration.run_pipeline] pipeline complete")
     return TABLES
@@ -740,6 +954,17 @@ PROD_TO_TEST = {
     "dev.fda_510k_rwd.extreme_preset_cohort": TABLES["extreme_preset_cohort"],
     "dev.fda_510k_rwd.dose_response_candidates": TABLES["dose_response_candidates"],
     "dev.fda_510k_rwd.dose_response_episodes": TABLES["dose_response_episodes"],
+    "dev.fda_510k_rwd.insulin_type_by_day": TABLES["insulin_type_by_day"],
+    "dev.fda_510k_rwd.dosing_day_insulin_cohort": TABLES["dosing_day_insulin_cohort"],
+    "dev.fda_510k_rwd.dosing_day_insulin_cbg": TABLES["dosing_day_insulin_cbg"],
+    "dev.fda_510k_rwd.glycemic_endpoints_dosing_days_insulin": TABLES["glycemic_endpoints_dosing_days_insulin"],
+    "dev.fda_510k_rwd.transition_insulin_cohort": TABLES["transition_insulin_cohort"],
+    "dev.fda_510k_rwd.exercise_overrides": TABLES["exercise_overrides"],
+    "dev.fda_510k_rwd.exercise_sessions": TABLES["exercise_sessions"],
+    "dev.fda_510k_rwd.exercise_record_counts": TABLES["exercise_record_counts"],
+    "dev.fda_510k_rwd.exercise_override_recording": TABLES["exercise_override_recording"],
+    "dev.fda_510k_rwd.glycemic_endpoints_exercise_sessions": TABLES["glycemic_endpoints_exercise_sessions"],
+    "dev.fda_510k_rwd.exercise_glucose_trace": TABLES["exercise_glucose_trace"],
     "dev.default.bddp_sample_all_2": TABLES["bddp"],
     "dev.fda_510k_rwd.loop_user_records": TABLES["loop_user_records"],
     "dev.fda_510k_rwd.jaeb_user_link": TABLES["jaeb_user_link"],

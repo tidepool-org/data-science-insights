@@ -78,7 +78,11 @@ with run_pipeline.session(spark):
     by_user = durability.set_index("_userId")
     assert bool(by_user.loc["int_user_21", "in_durability_cohort"]) and bool(by_user.loc["int_user_22", "in_durability_cohort"])
     assert not bool(by_user.loc["int_user_23", "has_min_followup"]) and not bool(by_user.loc["int_user_23", "in_durability_cohort"])
-    assert (durability["diagnosis_group"] == "type1").all()
+    # The table has a row per Loop user; int_user_50, the insulin class archetype of
+    # diagnosis group type 2 (2026-12-05), is the one user of another group.
+    expected_group = durability["_userId"].map(lambda user: "type2" if user == "int_user_50" else "type1")
+    assert (durability["diagnosis_group"] == expected_group).all(), \
+        durability.loc[durability["diagnosis_group"] != expected_group, ["_userId", "diagnosis_group"]]
     print("PASS: autobolus_durability cohort columns match the archetypes")
 
     print("\nAll cohort-table integration assertions passed.")

@@ -56,3 +56,9 @@ Re-keyed 2026-11-18 from the June snapshot onto the first snapshot of the rebuil
 (the same fourteen user-days). The two counts of the retired NMA bolus classifier left the
 fixture with their columns, and the day table's four per-rule counts of automated boluses took
 their place.
+
+Re-keyed 2026-12-05 from the snapshot of 2026-11-19 onto the snapshot of 2026-12-05 (the same
+fourteen user-days under the same day indexes). Only the glucose endpoints moved, as D32 predicts.
+Readings are now converted with 18.01559 and rounded to the whole mg/dL, so time in range rose and
+time above 180 fell on the days with a reading at 180 mg/dL, time above 250 fell on the one day
+with a reading at 250 mg/dL, and mean glucose fell slightly on every day.

@@ -18,7 +18,9 @@ version filtering.
 
 **Implementation status** — implemented (in `ARCHETYPES` dict):
 01, 02, 03, 04, 05, 06, 08, 09, 12, 13, 14, 15, 16, 19, 20, 21, 22, 23, 24,
-25, 26–32 (IR-1002), 33–40 (IR-6B).
+25, 26–32 (IR-1002), 33–40 (IR-6B), 41–42 (dose classifier), 43–51 (insulin class),
+52–60 (exercise sessions).
+Every user is type 1 except `int_user_50` (type 2).
 Planned but not implemented (no test currently needs them): 07, 10, 11, 17, 18.
 
 ## Transition cohort
@@ -142,6 +144,57 @@ out of every analysis cohort. `test_loop_dose_classification.py` pins both.
 | `int_user_41` | Loop 3.2 transition, F 38y/11y dx | 14 temp-basal days, then 14 days of 20 automated boluses with subType normal | Forms a transition segment only through the record id |
 | `int_user_42` | Loop 3.2 autobolus only, M 44y/16y dx | 28 days of 20 automated boluses with subType normal | Every day an autobolus day; no segment |
 
+## Insulin class cohort (PLN-RFAI-0001)
+
+Nine users whose doses carry an insulin brand, the only ones in the fixture: the plugin route writes it in
+`insulinFormulation` (`$.simple.brand`, Novolog spelled "NovoLog"), the Apple Health route under the payload
+key `com.loopkit.InsulinKit.MetadataKeyInsulinType`. Each runs 28 days from `INSULIN_START = 2024-03-04`
+(to 2024-03-31) in a window of its own: 28 days so each anchors a candidate 28-day window (test_analysis_6_3a),
+under 44 and 56 days so none forms a stable-AB segment or a durability outcome. Ten automated doses a day
+unless stated, no pumpSettings record, Loop 3.2.0 on the plugin route. Every reading of a day is the value of
+the day's brand (Novolog 120, Humalog 150, Fiasp 110, Lyumjev 130, Apidra 145; an unbranded day 125, the
+two-brand day 160 mg/dL), all in range. Days are numbered from 0. `test_insulin_staging_tables.py` pins the
+five staged tables per user (Databricks); `test_insulin_archetypes_offline.py` checks the raw rows.
+
+| _userId | Archetype | What makes it interesting | Plan case |
+|---|---|---|---|
+| `int_user_43` | Plugin Novolog transition, F 32y | Days 0–13 temporary-basal days, 14–27 autobolus days, every dose NovoLog on the plugin route. One window, confirmed Novolog, class RAI, in the transition insulin cohort | 1 |
+| `int_user_44` | Apple Health Lyumjev transition, M 46y | The same shape with every dose on the Apple Health route only (no plugin record, no Loop decision): the insulin-type key alone names the window's insulin, and the Loop version is unknown, judged on the dates. Confirmed Lyumjev, class URAI | 2 |
+| `int_user_45` | Humalog-to-Fiasp switch, F 29y | Humalog temporary-basal days 0–12; day 13 a temporary-basal day of 12 Humalog and 8 Fiasp doses (two brands: in no population, counted as a day of more than one brand, its type Humalog by dose count); Fiasp autobolus days 14–27. Outcome days in both classes; the window's single-brand days carry two brands, so it is "multiple" | 3 and 4 |
+| `int_user_46` | Unbranded first period, M 53y | Days 0–13 temporary-basal doses with no brand on either route, days 14–27 Novolog autobolus. One brand but no single-brand day in the first period: window "not confirmed"; only the autobolus days are outcome days | 5 |
+| `int_user_47` | Pediatric Fiasp on temporary basal, F, born 2012-03-11 | 28 Fiasp temporary-basal days and never an autobolus day (no window). Turns 12 on day 7: age 11.9 on day 6 (band 6-11), 12.0 on day 7 (band 12-17); its subgroups split by band and join in the pediatric group 6-17 | 6 and 9 |
+| `int_user_48` | Day edges, M 40y | Novolog. Day 0: a temporary basal and two automated boluses (a temporary-basal day); day 1: a temporary basal and three (an autobolus day). Day 2 holds 200 plausible readings (fails the day coverage criterion of 201), day 3 holds 201 (passes). Days 2–27 ordinary autobolus days. The day rules are pinned on hand-built tables by the staging unit tests (test_export_loop_recommendations, test_export_ab_day_cohort); this user puts them on branded days of the shared fixture | 7 and 8 |
+| `int_user_49` | Apidra with logged Afrezza, F 36y | Apidra autobolus days (class "not on label"). Days 0–3 hold three Apidra automated boluses and four logged Afrezza doses (plugin boluses with no Loop decision): the inhaled doses are counted, outnumber the branded ones, and the day's type is still Apidra; the four days are not outcome days, since a day with an inhaled dose is not analyzed (MC, 2026-12-07), so the user has 24 outcome days | 10 |
+| `int_user_50` | Type 2 on Novolog, M 58y | 28 Novolog autobolus days; the one user of diagnosis group type 2 (`INSULIN_DIAGNOSIS_TYPE_OF_USER`, written by `build_user_diagnosis_type`). Its outcome days are kept as rows with the group as a column; the loaders' primary groups select it out | 11 |
+| `int_user_51` | Two rapid-acting brands, F 43y | Novolog autobolus days 0–13, Humalog 14–27. The RAI class subgroup covers all 28 days (mean 135); each brand subgroup its own 14 | 12 |
+
+## Exercise sessions (the exercise presets plan, §9)
+
+Nine users with workout records (`type = physicalActivity`, the duration a JSON object of units and value), the
+only ones in the fixture, and Loop overrides typed by `overrideType` (preset, custom, pre-meal `preprandial`,
+and one `sleep` record). Each spans days 0 to 27 from `EXERCISE_START = 2025-03-03` in a window of its own, with
+ordinary dosing days 0 and 27 and the days named below: a candidate 28-day window and nothing longer. Every
+dosing day is a temporary-basal day (ten temporary basals, Loop 3.2.0 unless stated), so none of these users
+reaches an autobolus-day population or forms a transition, stable, or durability window. No pump-settings
+record; every user is an adult of type 1. Every reading is 150 mg/dL unless stated, and every session starts 2
+minutes after a 5-minute reading, so a session window of L minutes holds L / 5 readings and an after window 24.
+`test_exercise_staging_tables.py` pins every row of the six staged tables for these users (Databricks);
+`testing/data_staging/test_exercise_constants_offline.py` checks the staging SQL's expressions offline. The
+harness stages their tables only with the insulin tables, since the session staging reads
+`dosing_day_insulin_cohort`.
+
+| _userId | Archetype | What makes it interesting | Plan section |
+|---|---|---|---|
+| `int_user_52` | Records, F 31y | Day 2: four records at 14:02 to the second (Running 45 minutes uploaded 15:00, Walking 2700 seconds uploaded 16:00, Cycling 30 minutes uploaded 20:00, and Running 45 minutes at 14:02:00.400 uploaded 20:00): the most recently created, then the longest, so one 45-minute Running session of one record. Day 4: Yoga and Cycling, 40 minutes each, one upload time: the first name, Cycling. Day 6: 0.5 hours. Day 8: 25 minutes written `{"$numberInt": "25"}`, and three records left out (kilometers, 0 minutes, no time). Eleven records, ten with a start, eight with a start and a positive duration, four sessions | 7.1 |
+| `int_user_53` | Merging, M 27y | Day 2: a chain of three overlapping records, one 85-minute session typed by its longest record (Cycling). Day 4: two records that touch at 14:32, two sessions; the second starts in the first's after window and is not isolated. Day 6: two records of equal length, the session typed by the earlier (Yoga) | 7.2 |
+| `int_user_54` | Duration bounds, F 47y | Walking sessions of 20 and 240 minutes (pass), 19 and 241 (fail), and 90 (the long band); a record of 0.4 seconds, a session of no length | 7.2 |
+| `int_user_55` | Exposure groups, M 35y | Running 14:02–15:02 on the even days 2–24, one exposure group a day: a preset starting at the start (day 2); one ending at the start, no own target (day 4); a custom override 20 minutes in (day 6); a preset 2 minutes in, the clock check (day 8); a pre-meal override, then a preset in effect at the start (day 10); a preset in effect at the start, then a pre-meal override (day 12): a pre-meal override and a preset or custom override run on separate tracks and never end each other, so both days are "preset at the start" with a pre-meal override in effect in the session; a pre-meal override only (day 14); a sleep record in the lookback, counted only (day 16); a preset starting in the after window (day 18); a pre-meal override that ends in the lookback, then a preset at the start (day 20: a pre-meal override counted but not in effect in the session, `has_premeal_in_session` false); a pre-meal override with no duration (Loop's "until turned off") at 13:32 on day 22, which runs to the next pre-meal override at 13:32 on day 26 and so is in effect in the sessions of days 22 and 24 (both "pre-meal override only"); day 26's pre-meal override, also with no duration and with no session that day, runs to the end of the data. The sleep record (day 16) carries no settings | 7.4, 7.5, 7.6 |
+| `int_user_56` | Reference edges, F 24y | Preset "Exercise" at 13:52 for an hour over a Cycling session 14:02–14:42, with needs 15% and 35% (the reference setting's edges, in) and 14% and 36% (out), and targets 120–140 and 130–150 (the edges of the two bounds) | 7.9 |
+| `int_user_57` | Loop version and the day table, M 51y | Walking 14:02–14:42 under preset "Run" from 13:52: day 2 a Loop 2.2.0 day (eligible but before Loop 3), day 4 a day with no dose (no row in the day table), day 6 an ordinary day | 7.3, data check 8.4a |
+| `int_user_58` | Isolation, F 39y | 30-minute Walking sessions: day 4 the second starts 119 minutes after the first ends (not isolated, and in the first's after window); day 6 the second starts 120 minutes after the first ends (isolated, and at the very end of the first's after window, which is analyzed) | 7.3, 7.6 |
+| `int_user_59` | Glucose and carbohydrate, M 42y | Day 2: starting glucose 170, ending 110, a hypoglycemic event in the after window (three readings of 50), carbohydrate entries of 40 g before the counted span (from 60 minutes before the start to the end), 30 g inside it, and 20 g after it. Day 4: no reading from 14:15 to 14:45, so the session window is not covered and there is no ending glucose | 7.6, 7.7 |
+| `int_user_60` | No starting glucose, F 33y | No reading in the 30 minutes up to the start, so no starting glucose and (the staging's reading of §7.6) no ending glucose | 7.6 |
+
 ## Filter-coverage matrix
 
 | Filter | Exercised by |
@@ -166,6 +219,15 @@ out of every analysis cohort. `test_loop_dose_classification.py` pins both.
 | Indefinite activation truncated at 24 h, no post arm (IR-6B) | int_user_34 |
 | P / M violation excludes activation from C2 (IR-6B) | int_user_35 |
 | Median-line eligibility ≥5 users at one exposure level (IR-6B) | int_user_36–40 (+33) |
+| Day of two brands: in no outcome population; window "multiple" (insulin class) | int_user_45 |
+| No single-brand day in the first period: window "not confirmed" (insulin class) | int_user_46 |
+| Day coverage 200 (fails) against 201 (passes) on branded days (insulin class) | int_user_48 |
+| Inhaled insulin never the day's type (insulin class) | int_user_49 |
+| Diagnosis group other than type 1 (selected out by the loaders) | int_user_50 |
+| Workout record with no time, a unit not of time, or a duration of 0 (left out, exercise) | int_user_52 |
+| Session shorter than 20 or longer than 240 minutes (exercise) | int_user_54 |
+| Session within 120 minutes of the previous one (not isolated, exercise) | int_user_53, int_user_58 |
+| Session on a day before Loop 3 or with no row in the day table (exercise) | int_user_57 |
 
 ## The PLN-1008 archetypes
 

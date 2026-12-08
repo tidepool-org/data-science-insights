@@ -75,6 +75,17 @@ DEFAULT_VERSION = "3.2.0"
 MMOL_PER_MGDL = 1.0 / 18.01559
 TZ_OFFSET_MIN = -300  # UTC-5 (EST); single TZ for all synthetic users
 
+# An override record as the device data type it: a deviceEvent of subtype
+# pumpSettingsOverride, its kind in overrideType ("preset" for a named preset).
+OVERRIDE_RECORD_TYPE = "deviceEvent"
+OVERRIDE_RECORD_SUBTYPE = "pumpSettingsOverride"
+OVERRIDE_TYPE_PRESET = "preset"
+OVERRIDE_TYPE_CUSTOM = "custom"
+OVERRIDE_TYPE_PREMEAL = "preprandial"
+OVERRIDE_TYPE_SLEEP = "sleep"
+# An Apple Health workout record (cohort_constants.EXERCISE_RECORD_TYPE).
+WORKOUT_RECORD_TYPE = "physicalActivity"
+
 # Every BDDP column the staging scripts read. Rows are dicts; we fill missing
 # columns with None and pass BDDP_SCHEMA explicitly to createDataFrame so
 # Spark preserves columns that are all-None across the fixture (Databricks
@@ -120,6 +131,12 @@ BDDP_COLUMNS = [
     "rate",
     "suppressed",
     "insulinFormulation",
+    # the exercise staging (export_exercise_overrides.py, export_exercise_sessions.py): the
+    # workout record's name, the override record's type, and the workout's reported
+    # intensity (carried as the device data carry it; no staging reads it yet)
+    "name",
+    "overrideType",
+    "reportedIntensity",
 ]
 
 BDDP_SCHEMA = (
@@ -160,7 +177,10 @@ BDDP_SCHEMA = (
     "`deliveryType` string, "
     "`rate` double, "
     "`suppressed` string, "
-    "`insulinFormulation` string"
+    "`insulinFormulation` string, "
+    "`name` string, "
+    "`overrideType` string, "
+    "`reportedIntensity` string"
 )
 
 
@@ -348,6 +368,29 @@ def _food_row(user_id, day, hour, carb_grams, absorption_minutes=180):
     )
 
 
+def _workout_row(user_id, start, duration_value, units, name, created=None):
+    """One Apple Health workout record (type physicalActivity): its start, its duration as
+    the object the device data carry ({"units": ..., "value": ...}), and its name.
+    `created` is the upload time, the start when None; `start=None` writes a record with
+    no time, and a start with a fraction of a second is written to the millisecond.
+    `duration_value` is written as given, so a wrapped value such as {"$numberInt": "25"}
+    is written wrapped."""
+    if start is None:
+        time_string = None
+    elif start.microsecond:
+        time_string = start.strftime("%Y-%m-%dT%H:%M:%S.") + f"{start.microsecond // 1000:03d}Z"
+    else:
+        time_string = _iso(start)
+    return _row(
+        _userId=user_id,
+        time_string=time_string,
+        created_timestamp=None if created is None else _iso(created),
+        type=WORKOUT_RECORD_TYPE,
+        duration=json.dumps({"units": units, "value": duration_value}),
+        name=name,
+    )
+
+
 def _pump_settings_row(
     user_id,
     setup_day=SEG1_START,
@@ -405,11 +448,19 @@ def _pump_settings_row(
 def _override_row(
     user_id, when, preset, br_sf=1.0, cr_isf_sf=1.0,
     target_low_mgdl=100.0, target_high_mgdl=120.0, duration_seconds=3600,
+    override_type=OVERRIDE_TYPE_PRESET,
 ):
     """One override activation. `target_low_mgdl=None` emits a preset with NO
     own target range (the IR-1002 mitigation-fallback case, where the effective
     lower bound comes from the scheduled correction range);
-    `duration_seconds=None` emits an indefinite override."""
+    `duration_seconds=None` emits an indefinite override.
+
+    The record is typed as the device data type it: type deviceEvent, subType
+    pumpSettingsOverride, and `override_type` in overrideType, "preset" for a
+    named preset. The exercise archetypes also write "custom" (an override set
+    without a name), "preprandial" (the pre-meal override), and "sleep" (a type
+    that does not come from Loop). No staging before the exercise staging reads
+    the three columns."""
     bg_target = None
     if target_low_mgdl is not None and target_high_mgdl is not None:
         bg_target = json.dumps({
@@ -419,6 +470,9 @@ def _override_row(
     return _row(
         _userId=user_id,
         time_string=_iso(when),
+        type=OVERRIDE_RECORD_TYPE,
+        subType=OVERRIDE_RECORD_SUBTYPE,
+        overrideType=override_type,
         overridePreset=preset,
         basalRateScaleFactor=br_sf,
         carbRatioScaleFactor=cr_isf_sf,
@@ -1250,6 +1304,700 @@ def _archetype_ir6b_line_level_user(user_id):
 
 
 # ---------------------------------------------------------------------------
+# Insulin class archetypes (int_user_43..51; PLN-RFAI-0001, the insulin class analysis)
+# ---------------------------------------------------------------------------
+#
+# Loop 3 stamps the insulin the user selected on every dose it uploads, in a
+# different field on each upload route (export_loop_dose_classification.py
+# reads both): the Tidepool plugin writes insulinFormulation.simple.brand, and
+# Apple Health writes the payload key com.loopkit.InsulinKit.MetadataKeyInsulinType.
+# No other archetype's dose carries either, so these nine users are the only
+# ones with a row in insulin_type_by_day.
+#
+# Every user runs INSULIN_DAYS days from INSULIN_START, a window of its own:
+# 28 days so each anchors a candidate 28-day window (test_analysis_6_3a pins
+# that stage against the full Loop-user count), at most ~35 days so no
+# stable-AB segment (needs 44 days) and no durability outcome (needs 56 days
+# of follow-up after adoption) can form. The window ends 2024-03-31, before the
+# Loop 3.4.0 release date (cohort_constants.MAX_SEG2_END_DATE), so the Apple
+# Health user, whose doses carry no Loop version, passes the version gate on
+# its dates. None has a pumpSettings record, so the settings criterion passes.
+#
+# Every glucose reading of a day is the value of the day's brand
+# (INSULIN_GLUCOSE_MGDL), so the mean glucose of a brand's subgroup is that
+# value and a class's mean is the day-weighted mean of its brands. Every value
+# is inside 70-180, so time in range is 100% and no hypoglycemic event forms.
+
+INSULIN_START = date(2024, 3, 4)
+INSULIN_DAYS = 28
+# The first period of a transition user: days 0..13 temporary basal, then 14..27 autobolus.
+INSULIN_PERIOD_DAYS = 14
+# Automated doses on an ordinary day: ten Loop decisions, each followed 2 s
+# later by its dose, at 30-minute steps from INSULIN_DOSE_START_HOUR.
+INSULIN_DOSES_PER_DAY = 10
+INSULIN_DOSE_START_HOUR = 6
+# A full day of readings at the 5-minute cadence.
+INSULIN_FULL_DAY_READINGS = 288
+
+# The two day classes this block builds, as the day table names them.
+INSULIN_DAY_AUTOBOLUS = "autobolus"
+INSULIN_DAY_TEMP_BASAL = "temp_basal"
+
+# The two upload routes.
+INSULIN_ROUTE_PLUGIN = "plugin"
+INSULIN_ROUTE_APPLE_HEALTH = "apple_health"
+
+# The brand as each route spells it. The plugin writes "NovoLog" and Apple
+# Health "Novolog" (architecture.md, the Loop 3 insulin type; the staging reads
+# both through cohort_constants.insulin_brand_sql). The other brands are
+# written the same on both routes here.
+INSULIN_PLUGIN_BRAND_SPELLING = {
+    "Novolog": "NovoLog",
+    "Humalog": "Humalog",
+    "Fiasp": "Fiasp",
+    "Lyumjev": "Lyumjev",
+    "Apidra": "Apidra",
+    "Afrezza": "Afrezza",
+}
+INSULIN_TYPE_METADATA_KEY = "com.loopkit.InsulinKit.MetadataKeyInsulinType"
+AUTOMATICALLY_ISSUED_METADATA_KEY = "com.loopkit.InsulinKit.MetadataKeyAutomaticallyIssued"
+PROGRAMMED_TEMP_BASAL_RATE_METADATA_KEY = "com.loopkit.InsulinKit.MetadataKeyProgrammedTempBasalRate"
+# Loop's app identifier on an Apple Health record: com.<10-character team id>.loopkit.Loop
+# (export_loop_dose_classification.LOOP_APP_IDENTIFIER_PATTERN); the team id is invented.
+INSULIN_APPLE_HEALTH_ORIGIN = json.dumps({
+    "name": "com.apple.HealthKit",
+    "payload": {"sourceRevision": {"source": {"name": "Loop", "bundleIdentifier": "com.SYNTHTEAM1.loopkit.Loop"}}},
+})
+
+# Dose sizes: an automated bolus, a temporary basal rate, and a logged inhaled dose.
+INSULIN_AUTOMATED_BOLUS_UNITS = 0.5
+INSULIN_TEMP_BASAL_RATE = 0.8
+INSULIN_INHALED_DOSE_UNITS = 4.0
+
+# The glucose value of every reading on a day of each brand; a day whose doses
+# carry no brand reads INSULIN_UNBRANDED_DAY_MGDL, and the day of int_user_45
+# that carries two brands reads INSULIN_TWO_BRAND_DAY_MGDL.
+INSULIN_GLUCOSE_MGDL = {
+    "Novolog": 120.0,
+    "Humalog": 150.0,
+    "Fiasp": 110.0,
+    "Lyumjev": 130.0,
+    "Apidra": 145.0,
+}
+INSULIN_UNBRANDED_DAY_MGDL = 125.0
+INSULIN_TWO_BRAND_DAY_MGDL = 160.0
+
+# int_user_45 switches from Humalog to Fiasp on the last day of its first
+# period: that day carries this many Humalog and this many Fiasp temporary basals.
+INSULIN_SWITCH_DAY = 13
+INSULIN_SWITCH_DAY_HUMALOG_DOSES = 12
+INSULIN_SWITCH_DAY_FIASP_DOSES = 8
+
+# int_user_47 turns 12 on day INSULIN_PEDIATRIC_BIRTHDAY_DAY (2024-03-11): from
+# this date of birth the age on day 6 is 4,382 / 365.25 = 11.997, cut to 11.9
+# (band 6-11), and on day 7 it is 4,383 / 365.25 = 12.0 (band 12-17).
+INSULIN_PEDIATRIC_DATE_OF_BIRTH = date(2012, 3, 11)
+INSULIN_PEDIATRIC_BIRTHDAY_DAY = 7
+
+# int_user_48's edge days: day 0 holds a temporary basal and two automated
+# boluses (a temporary-basal day), day 1 a temporary basal and three (an
+# autobolus day; export_loop_recommendations.AUTOBOLUS_DAY_MIN_BOLUSES), day 2
+# holds 200 plausible readings (fails the day coverage criterion,
+# cohort_constants.MIN_DAILY_CBG_COUNT = 201) and day 3 holds 201 (passes).
+INSULIN_EDGE_TEMP_BASAL_DAY_BOLUSES = 2
+INSULIN_EDGE_AUTOBOLUS_DAY_BOLUSES = 3
+INSULIN_EDGE_DAY_TEMP_BASALS = 10
+INSULIN_EDGE_BELOW_COVERAGE_DAY = 2
+INSULIN_EDGE_AT_COVERAGE_DAY = 3
+INSULIN_EDGE_BELOW_COVERAGE_READINGS = 200
+INSULIN_EDGE_AT_COVERAGE_READINGS = 201
+
+# int_user_49's inhaled doses: on days 0..3 three Apidra automated boluses and
+# four logged Afrezza doses, so the inhaled doses outnumber the branded ones
+# and the day's type is still Apidra.
+INSULIN_INHALED_DAYS = 4
+INSULIN_INHALED_DAY_AUTOMATED_BOLUSES = 3
+INSULIN_INHALED_DOSE_HOURS = (9, 12, 15, 18)
+
+
+def _insulin_formulation(brand):
+    """The plugin's insulinFormulation JSON for a brand; None for no brand."""
+    if brand is None:
+        return None
+    return json.dumps({"simple": {"brand": INSULIN_PLUGIN_BRAND_SPELLING[brand]}})
+
+
+def _plugin_branded_dose_rows(user_id, day, brand, automated_boluses=0, temp_basals=0,
+                              start_hour=INSULIN_DOSE_START_HOUR):
+    """Loop decisions and the doses they produced, uploaded by the Tidepool plugin.
+
+    Each event is a Loop decision (reason loop) then, 2 s later, its dose: the
+    automated boluses first (subType smb, as every other archetype's), then
+    the temporary basals, at 30-minute steps from `start_hour`. Each dose
+    carries `brand` in insulinFormulation (no field when `brand` is None).
+    The decision makes each dose a decision match, the rule that recognises
+    every other FDA archetype's automated doses.
+    """
+    rows = []
+    base = datetime(day.year, day.month, day.day, start_hour, 0, 0)
+    kinds = ["bolus"] * automated_boluses + ["basal"] * temp_basals
+    for index, kind in enumerate(kinds):
+        decision_time = base + timedelta(minutes=30 * index)
+        rows.append(_row(
+            _userId=user_id,
+            time_string=_iso(decision_time),
+            type="dosingDecision",
+            reason="loop",
+            origin=_origin(DEFAULT_VERSION),
+        ))
+        dose = dict(
+            _userId=user_id,
+            time_string=_iso(decision_time + timedelta(seconds=2)),
+            type=kind,
+            origin=_origin(DEFAULT_VERSION),
+            insulinFormulation=_insulin_formulation(brand),
+        )
+        if kind == "bolus":
+            dose.update(subType="smb", normal=INSULIN_AUTOMATED_BOLUS_UNITS)
+        rows.append(_row(**dose))
+    return rows
+
+
+def _apple_health_branded_dose_rows(user_id, day, brand, automated_boluses=0, temp_basals=0,
+                                    start_hour=INSULIN_DOSE_START_HOUR):
+    """Loop's automated doses as Apple Health holds them, with no Loop decision.
+
+    Each dose comes from a source named Loop under Loop's app identifier and
+    carries LoopKit's automatically-issued key at 1 and the brand under the
+    insulin-type key; a temporary basal also carries the programmed-rate key.
+    The classifier's Apple Health rules recognise them (the key from a source
+    named Loop; for a bolus the key from Loop's app identifier; for a basal
+    the rate key). Boluses first, then basals, at 30-minute steps.
+    """
+    rows = []
+    base = datetime(day.year, day.month, day.day, start_hour, 0, 0)
+    kinds = ["bolus"] * automated_boluses + ["basal"] * temp_basals
+    for index, kind in enumerate(kinds):
+        payload = {AUTOMATICALLY_ISSUED_METADATA_KEY: 1, INSULIN_TYPE_METADATA_KEY: brand}
+        dose = dict(
+            _userId=user_id,
+            time_string=_iso(base + timedelta(minutes=30 * index)),
+            type=kind,
+            origin=INSULIN_APPLE_HEALTH_ORIGIN,
+        )
+        if kind == "bolus":
+            dose.update(subType="normal", normal=INSULIN_AUTOMATED_BOLUS_UNITS)
+        else:
+            payload[PROGRAMMED_TEMP_BASAL_RATE_METADATA_KEY] = INSULIN_TEMP_BASAL_RATE
+            dose.update(rate=INSULIN_TEMP_BASAL_RATE)
+        dose["payload"] = json.dumps(payload)
+        rows.append(_row(**dose))
+    return rows
+
+
+def _logged_inhaled_dose_rows(user_id, day, brand, hours):
+    """Doses the user logged in the app, uploaded by the plugin: a bolus of
+    subType normal with the brand in insulinFormulation and no Loop decision,
+    so no rule recognises it as automated."""
+    return [
+        _row(
+            _userId=user_id,
+            time_string=_iso(datetime(day.year, day.month, day.day, hour, 0, 0)),
+            type="bolus",
+            subType="normal",
+            normal=INSULIN_INHALED_DOSE_UNITS,
+            origin=_origin(DEFAULT_VERSION),
+            insulinFormulation=_insulin_formulation(brand),
+        )
+        for hour in hours
+    ]
+
+
+def _flat_cbg_rows(user_id, day, mgdl, readings=INSULIN_FULL_DAY_READINGS):
+    """The first `readings` 5-minute slots of the day, every reading at `mgdl`."""
+    values = [mgdl] * readings + [None] * (INSULIN_FULL_DAY_READINGS - readings)
+    return _cbg_rows_with_gaps(user_id, day, values)
+
+
+def _insulin_day_rows(user_id, day_index, day_class, brand, route=INSULIN_ROUTE_PLUGIN):
+    """One ordinary day of an insulin class archetype: INSULIN_DOSES_PER_DAY
+    automated doses of `day_class` carrying `brand` on `route`, and a full day
+    of readings at the brand's glucose value."""
+    day = INSULIN_START + timedelta(days=day_index)
+    doses = dict(
+        automated_boluses=INSULIN_DOSES_PER_DAY if day_class == INSULIN_DAY_AUTOBOLUS else 0,
+        temp_basals=INSULIN_DOSES_PER_DAY if day_class == INSULIN_DAY_TEMP_BASAL else 0,
+    )
+    if route == INSULIN_ROUTE_APPLE_HEALTH:
+        rows = _apple_health_branded_dose_rows(user_id, day, brand, **doses)
+    else:
+        rows = _plugin_branded_dose_rows(user_id, day, brand, **doses)
+    mgdl = INSULIN_UNBRANDED_DAY_MGDL if brand is None else INSULIN_GLUCOSE_MGDL[brand]
+    rows.extend(_flat_cbg_rows(user_id, day, mgdl))
+    return rows
+
+
+def _insulin_transition_day_class(day_index):
+    """Temporary basal in the first period, autobolus in the second."""
+    return INSULIN_DAY_TEMP_BASAL if day_index < INSULIN_PERIOD_DAYS else INSULIN_DAY_AUTOBOLUS
+
+
+def _archetype_insulin_plugin_novolog_transition(user_id="int_user_43"):
+    """A transition on Novolog, branded by the plugin only: 14 temporary-basal
+    days then 14 autobolus days, every dose NovoLog. One window, confirmed
+    Novolog, rapid-acting class."""
+    rows = []
+    for day_index in range(INSULIN_DAYS):
+        rows.extend(_insulin_day_rows(user_id, day_index, _insulin_transition_day_class(day_index), "Novolog"))
+    return rows
+
+
+def _archetype_insulin_apple_health_lyumjev_transition(user_id="int_user_44"):
+    """A transition on Lyumjev with every dose on the Apple Health route only:
+    no plugin copy and no Loop decision, so the insulin-type key is the only
+    brand and the Loop version is unknown (judged on the dates). One window,
+    confirmed Lyumjev, ultra-rapid-acting class."""
+    rows = []
+    for day_index in range(INSULIN_DAYS):
+        rows.extend(_insulin_day_rows(user_id, day_index, _insulin_transition_day_class(day_index), "Lyumjev",
+                                      route=INSULIN_ROUTE_APPLE_HEALTH))
+    return rows
+
+
+def _archetype_insulin_switch_transition(user_id="int_user_45"):
+    """A transition across a switch from Humalog to Fiasp. Days 0..12 are
+    Humalog temporary-basal days; day 13 (the last of the first period) is a
+    temporary-basal day of 12 Humalog and 8 Fiasp doses, in no population and
+    counted as a day of two brands; days 14..27 are Fiasp autobolus days. The
+    window's single-brand days carry two brands, so it is "multiple"; the
+    user has outcome days in both classes."""
+    rows = []
+    for day_index in range(INSULIN_DAYS):
+        if day_index == INSULIN_SWITCH_DAY:
+            day = INSULIN_START + timedelta(days=day_index)
+            rows.extend(_plugin_branded_dose_rows(user_id, day, "Humalog",
+                                                  temp_basals=INSULIN_SWITCH_DAY_HUMALOG_DOSES))
+            later_start = INSULIN_DOSE_START_HOUR + INSULIN_SWITCH_DAY_HUMALOG_DOSES // 2 + 1
+            rows.extend(_plugin_branded_dose_rows(user_id, day, "Fiasp",
+                                                  temp_basals=INSULIN_SWITCH_DAY_FIASP_DOSES,
+                                                  start_hour=later_start))
+            rows.extend(_flat_cbg_rows(user_id, day, INSULIN_TWO_BRAND_DAY_MGDL))
+        elif day_index < INSULIN_PERIOD_DAYS:
+            rows.extend(_insulin_day_rows(user_id, day_index, INSULIN_DAY_TEMP_BASAL, "Humalog"))
+        else:
+            rows.extend(_insulin_day_rows(user_id, day_index, INSULIN_DAY_AUTOBOLUS, "Fiasp"))
+    return rows
+
+
+def _archetype_insulin_unbranded_first_period(user_id="int_user_46"):
+    """A transition whose temporary-basal period carries no insulin type: the
+    first 14 days' doses have no brand on either route, the last 14 are
+    Novolog. One brand and no single-brand day in the first period, so the
+    window is "not confirmed"."""
+    rows = []
+    for day_index in range(INSULIN_DAYS):
+        brand = None if day_index < INSULIN_PERIOD_DAYS else "Novolog"
+        rows.extend(_insulin_day_rows(user_id, day_index, _insulin_transition_day_class(day_index), brand))
+    return rows
+
+
+def _archetype_insulin_pediatric_temp_basal_fiasp(user_id="int_user_47"):
+    """A child on Fiasp who stays on temporary basal and turns 12 inside the
+    span: 28 temporary-basal days and never an autobolus day (so no window),
+    days 0..6 in the 6-11 band and days 7..27 in the 12-17 band
+    (INSULIN_PEDIATRIC_DATE_OF_BIRTH)."""
+    rows = []
+    for day_index in range(INSULIN_DAYS):
+        rows.extend(_insulin_day_rows(user_id, day_index, INSULIN_DAY_TEMP_BASAL, "Fiasp"))
+    return rows
+
+
+def _archetype_insulin_day_edges(user_id="int_user_48"):
+    """The day rules on branded days: day 0 has a temporary basal and two
+    automated boluses (a temporary-basal day), day 1 a temporary basal and
+    three (an autobolus day), all NovoLog. Day 2 holds 200 plausible readings
+    and fails the day coverage criterion; day 3 holds 201 and passes. Days
+    2..27 are ordinary Novolog autobolus days."""
+    rows = []
+    edge_days = (
+        (0, INSULIN_EDGE_TEMP_BASAL_DAY_BOLUSES),
+        (1, INSULIN_EDGE_AUTOBOLUS_DAY_BOLUSES),
+    )
+    for day_index, automated_boluses in edge_days:
+        day = INSULIN_START + timedelta(days=day_index)
+        rows.extend(_plugin_branded_dose_rows(user_id, day, "Novolog", automated_boluses=automated_boluses,
+                                              temp_basals=INSULIN_EDGE_DAY_TEMP_BASALS))
+        rows.extend(_flat_cbg_rows(user_id, day, INSULIN_GLUCOSE_MGDL["Novolog"]))
+    readings_of_day = {
+        INSULIN_EDGE_BELOW_COVERAGE_DAY: INSULIN_EDGE_BELOW_COVERAGE_READINGS,
+        INSULIN_EDGE_AT_COVERAGE_DAY: INSULIN_EDGE_AT_COVERAGE_READINGS,
+    }
+    for day_index in range(len(edge_days), INSULIN_DAYS):
+        day = INSULIN_START + timedelta(days=day_index)
+        rows.extend(_plugin_branded_dose_rows(user_id, day, "Novolog", automated_boluses=INSULIN_DOSES_PER_DAY))
+        rows.extend(_flat_cbg_rows(user_id, day, INSULIN_GLUCOSE_MGDL["Novolog"],
+                                   readings_of_day.get(day_index, INSULIN_FULL_DAY_READINGS)))
+    return rows
+
+
+def _archetype_insulin_apidra_with_afrezza(user_id="int_user_49"):
+    """An Apidra user (the class not on the proposed labeling) who also logs
+    Afrezza. Days 0..3 hold three Apidra automated boluses and four logged
+    Afrezza doses: the inhaled doses are counted and the day's type is
+    Apidra. Days 4..27 are ordinary Apidra autobolus days."""
+    rows = []
+    for day_index in range(INSULIN_DAYS):
+        day = INSULIN_START + timedelta(days=day_index)
+        if day_index < INSULIN_INHALED_DAYS:
+            rows.extend(_plugin_branded_dose_rows(user_id, day, "Apidra",
+                                                  automated_boluses=INSULIN_INHALED_DAY_AUTOMATED_BOLUSES))
+            rows.extend(_logged_inhaled_dose_rows(user_id, day, "Afrezza", INSULIN_INHALED_DOSE_HOURS))
+            rows.extend(_flat_cbg_rows(user_id, day, INSULIN_GLUCOSE_MGDL["Apidra"]))
+        else:
+            rows.extend(_insulin_day_rows(user_id, day_index, INSULIN_DAY_AUTOBOLUS, "Apidra"))
+    return rows
+
+
+def _archetype_insulin_type2_novolog(user_id="int_user_50"):
+    """A user of diagnosis group type 2 (INSULIN_DIAGNOSIS_TYPE_OF_USER) on
+    Novolog autobolus for 28 days: branded outcome days kept as rows with the
+    group as a column, selected out by the loaders' primary groups."""
+    rows = []
+    for day_index in range(INSULIN_DAYS):
+        rows.extend(_insulin_day_rows(user_id, day_index, INSULIN_DAY_AUTOBOLUS, "Novolog"))
+    return rows
+
+
+def _archetype_insulin_two_rapid_brands(user_id="int_user_51"):
+    """Two brands of one class: Novolog autobolus days 0..13, then Humalog
+    autobolus days 14..27. The rapid-acting class row covers all 28 days;
+    each brand row covers its own 14."""
+    rows = []
+    for day_index in range(INSULIN_DAYS):
+        brand = "Novolog" if day_index < INSULIN_PERIOD_DAYS else "Humalog"
+        rows.extend(_insulin_day_rows(user_id, day_index, INSULIN_DAY_AUTOBOLUS, brand))
+    return rows
+
+
+# The diagnosis type of each synthetic user who is not type 1; every other user
+# is type 1 (build_user_diagnosis_type).
+INSULIN_DIAGNOSIS_TYPE_OF_USER = {"int_user_50": "type2"}
+
+
+# ---------------------------------------------------------------------------
+# Archetype builders (exercise sessions; the exercise presets plan, §9)
+# ---------------------------------------------------------------------------
+#
+# Each user spans days 0 to 27 of a window disjoint from every other fixture
+# window: a candidate 28-day window (test_analysis_6_3a) and nothing longer. Every
+# day of these users that carries dosing is a temporary-basal day (Loop 3.2.0
+# unless stated), so they never reach the autobolus-day populations (IR-2, IR-3,
+# IR-6B's C2 series) and form no transition, stable, or durability window. Their
+# named presets enter overrides_all on temporary-basal days only. No user has a
+# pump-settings record (the settings criterion passes) and every user is an
+# adult of type 1. Every reading is EXERCISE_GLUCOSE_MGDL unless a builder sets
+# it, and every session starts 2 minutes after a 5-minute reading, so a session
+# window of L minutes holds L / 5 readings and an after window 24.
+
+EXERCISE_START = date(2025, 3, 3)
+EXERCISE_DAYS = 28
+EXERCISE_GLUCOSE_MGDL = 150.0
+EXERCISE_DOSING_EVENTS = 10                # temporary basals of a dosing day, 06:00 to 10:30
+EXERCISE_BEFORE_LOOP_3_VERSION = "2.2.0"   # int_user_57's day 2
+EXERCISE_READINGS_PER_DAY = 288
+
+
+def _exercise_time(day_index, hour, minute, second=0):
+    """The UTC time on day `day_index` of the exercise window."""
+    day = EXERCISE_START + timedelta(days=day_index)
+    return datetime(day.year, day.month, day.day, hour, minute, second)
+
+
+def _exercise_slot(hour, minute):
+    """The index of the 5-minute reading at hour:minute in a day's 288 readings."""
+    return (60 * hour + minute) // 5
+
+
+def _exercise_readings(changes=None):
+    """A day's 288 readings, every one EXERCISE_GLUCOSE_MGDL except `changes`
+    ({slot: mg/dL, or None for no reading})."""
+    values = [EXERCISE_GLUCOSE_MGDL] * EXERCISE_READINGS_PER_DAY
+    for slot, value in (changes or {}).items():
+        values[slot] = value
+    return values
+
+
+def _exercise_day_rows(user_id, day_index, dosing=True, version=DEFAULT_VERSION, readings=None):
+    """One day of an exercise archetype: a temporary-basal dosing day (unless `dosing`
+    is False, a day with no dose and so no row in the day table) and a full day of
+    readings (`readings`, the 288 values of _exercise_readings; every one
+    EXERCISE_GLUCOSE_MGDL when None)."""
+    day = EXERCISE_START + timedelta(days=day_index)
+    rows = []
+    if dosing:
+        rows.extend(_temp_basal_day_rows(user_id, day, n_events=EXERCISE_DOSING_EVENTS, version=version))
+    rows.extend(_cbg_rows_with_gaps(user_id, day, readings if readings is not None else _exercise_readings()))
+    return rows
+
+
+def _exercise_span_rows(user_id):
+    """Days 0 and 27: ordinary dosing days, so the user spans the 28-day window."""
+    return _exercise_day_rows(user_id, 0) + _exercise_day_rows(user_id, EXERCISE_DAYS - 1)
+
+
+def _archetype_exercise_records(user_id="int_user_52"):
+    """The workout records of §7.1: duplicates, units, and records left out.
+
+    Day 2, three records at 14:02: Running 45 minutes uploaded 15:00, Walking 2700
+    seconds uploaded 16:00, Cycling 30 minutes uploaded 20:00, and a fourth, Running 45
+    minutes at 14:02:00.400 uploaded 20:00, the same start to the second. The most
+    recently created are the two of 20:00; of those the longest wins: Running, a
+    45-minute session of one record (the Walking record is as long and was created
+    earlier). (Were starts not taken to the second, the fourth would be a record of
+    its own, merged into the session, which would then end 0.4 seconds later.)
+    Day 4, Yoga and Cycling at 14:02, 40 minutes each, uploaded at their start: the
+    first name wins, Cycling.
+    Day 6, Swimming 0.5 hours at 14:02: a 30-minute session.
+    Day 8, Running - Outdoor at 14:02, 25 minutes written as {"$numberInt": "25"}: a
+    25-minute running session; and three records left out: one in kilometers at
+    16:02 (no duration), one of 0 minutes at 17:02, and one with no time.
+    Records 11, with a start 10, with a start and a duration 8, after duplicates 4,
+    sessions 4."""
+    rows = _exercise_span_rows(user_id)
+    for day_index in (2, 4, 6, 8):
+        rows.extend(_exercise_day_rows(user_id, day_index))
+    start = _exercise_time(2, 14, 2)
+    rows.append(_workout_row(user_id, start, 45, "minutes", "Running", created=_exercise_time(2, 15, 0)))
+    rows.append(_workout_row(user_id, start, 2700, "seconds", "Walking", created=_exercise_time(2, 16, 0)))
+    rows.append(_workout_row(user_id, start, 30, "minutes", "Cycling", created=_exercise_time(2, 20, 0)))
+    rows.append(_workout_row(user_id, start.replace(microsecond=400000), 45, "minutes", "Running",
+                             created=_exercise_time(2, 20, 0)))
+    start = _exercise_time(4, 14, 2)
+    rows.append(_workout_row(user_id, start, 40, "minutes", "Yoga"))
+    rows.append(_workout_row(user_id, start, 40, "minutes", "Cycling"))
+    rows.append(_workout_row(user_id, _exercise_time(6, 14, 2), 0.5, "hours", "Swimming"))
+    rows.append(_workout_row(user_id, _exercise_time(8, 14, 2), {"$numberInt": "25"}, "minutes", "Running - Outdoor"))
+    rows.append(_workout_row(user_id, _exercise_time(8, 16, 2), 5, "kilometers", "Running"))
+    rows.append(_workout_row(user_id, _exercise_time(8, 17, 2), 0, "minutes", "Walking"))
+    rows.append(_workout_row(user_id, None, 30, "minutes", "Walking", created=_exercise_time(8, 18, 0)))
+    return rows
+
+
+def _archetype_exercise_merging(user_id="int_user_53"):
+    """Sessions from overlapping records (§7.2).
+
+    Day 2, a chain: Running 14:02-14:32, Cycling 14:22-15:02, Walking 14:57-15:27.
+    Walking overlaps Cycling only, so the three are one session, 14:02-15:27 (85
+    minutes), cycling (the longest record).
+    Day 4, two records that touch: Running 14:02-14:32 and Walking 14:32-15:02, two
+    sessions. The second starts in the first's after window, so that window is not
+    analyzed; the second is not isolated.
+    Day 6, two records of equal length: Yoga 14:02-14:32 and Running 14:12-14:42, one
+    session 14:02-14:42 of the earlier, mind-body and flexibility."""
+    rows = _exercise_span_rows(user_id)
+    for day_index in (2, 4, 6):
+        rows.extend(_exercise_day_rows(user_id, day_index))
+    rows.append(_workout_row(user_id, _exercise_time(2, 14, 2), 30, "minutes", "Running"))
+    rows.append(_workout_row(user_id, _exercise_time(2, 14, 22), 40, "minutes", "Cycling"))
+    rows.append(_workout_row(user_id, _exercise_time(2, 14, 57), 30, "minutes", "Walking"))
+    rows.append(_workout_row(user_id, _exercise_time(4, 14, 2), 30, "minutes", "Running"))
+    rows.append(_workout_row(user_id, _exercise_time(4, 14, 32), 30, "minutes", "Walking"))
+    rows.append(_workout_row(user_id, _exercise_time(6, 14, 2), 30, "minutes", "Yoga"))
+    rows.append(_workout_row(user_id, _exercise_time(6, 14, 12), 30, "minutes", "Running"))
+    return rows
+
+
+def _archetype_exercise_duration_bounds(user_id="int_user_54"):
+    """The duration criterion and bands (§7.2): Walking sessions of 20 minutes (day 2,
+    14:02), 19 (day 4, 14:02), 240 (day 6, 12:02), 241 (day 8, 12:02), and 90 (day
+    10, 14:02). 20, 240, and 90 pass; 90 is in the band of 90 minutes or more. Day 12,
+    14:02: a record of 0.4 seconds, whose end rounds to its start, so a session of no
+    length (the first production build stopped on a division by it, 2026-12-08)."""
+    rows = _exercise_span_rows(user_id)
+    for day_index in (2, 4, 6, 8, 10, 12):
+        rows.extend(_exercise_day_rows(user_id, day_index))
+    for day_index, hour, minutes in ((2, 14, 20), (4, 14, 19), (6, 12, 240), (8, 12, 241), (10, 14, 90)):
+        rows.append(_workout_row(user_id, _exercise_time(day_index, hour, 2), minutes, "minutes", "Walking"))
+    rows.append(_workout_row(user_id, _exercise_time(12, 14, 2), 0.4, "seconds", "Walking"))
+    return rows
+
+
+def _archetype_exercise_groups(user_id="int_user_55"):
+    """One session per exposure group (§7.5), each 14:02-15:02 (60 minutes) on its own day.
+
+    Day 2   preset at the start: preset "Running" starts at 14:02, exactly at the start
+            (needs 50%, target 150-170, 1 hour).
+    Day 4   preset ended before the start: preset "Errands" 12:02-14:02 ends exactly at
+            the start (needs 70%, no own target, 2 hours).
+    Day 6   preset started during: a custom override (no name) at 14:22 (needs 80%,
+            target 110-130, 30 minutes).
+    Day 8   preset started during, 2 minutes after the start (the clock check): preset
+            "Bike" at 14:04 (needs 60%, target 140-160, 1 hour).
+    Day 10  a pre-meal override, then a preset in effect at the start: pre-meal at 13:32,
+            then preset "Workout" at 13:52 (needs 60%, target 140-160, 1 hour), to 14:52.
+            The two run on separate tracks, so the pre-meal runs its hour to 14:32, in
+            effect in the session.
+    Day 12  a preset, then a pre-meal override started while it runs: preset "Workout"
+            at 13:32 (1 hour), pre-meal at 13:52. The pre-meal does not end the preset,
+            which is in effect at the start to 14:32; the pre-meal is in effect in the
+            session.
+    Day 14  pre-meal override only: pre-meal at 13:32 (1 hour).
+    Day 16  no override, with a sleep record at 13:02 (a type not from Loop, counted only;
+            no scale factor and no target, so it carries no settings; 1 hour).
+    Day 18  no override, with preset "Running" starting at 15:32, in the after window.
+    Day 20  a pre-meal override in the lookback only, then a preset in effect at the
+            start: pre-meal 12:32-13:32, ended before the start, then preset "Workout"
+            at 13:52 (needs 60%, target 140-160, 1 hour). A pre-meal override counted
+            (in the lookback) but not in effect in the session.
+    Day 22  a pre-meal override with no duration (Loop writes none for an override set to
+            run until it is turned off) at 13:32: it runs to the next pre-meal override,
+            at 13:32 on day 26, so it is in effect in day 22's session and in day 24's,
+            which has no override of its own; both are "pre-meal override only".
+    Day 26  a dosing day with no session: a second pre-meal override with no duration at
+            13:32, the last of the track, which runs to the end of the data (midnight
+            after day 27, the user's last day).
+    Every pre-meal override has the target 80-100 and no scale factor."""
+    rows = _exercise_span_rows(user_id)
+    for day_index in (2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24):
+        rows.extend(_exercise_day_rows(user_id, day_index))
+        rows.append(_workout_row(user_id, _exercise_time(day_index, 14, 2), 60, "minutes", "Running"))
+    rows.extend(_exercise_day_rows(user_id, 26))
+
+    def premeal(day_index, hour, minute, duration_seconds=3600):
+        return _override_row(user_id, _exercise_time(day_index, hour, minute), None, br_sf=None, cr_isf_sf=None,
+                             target_low_mgdl=80.0, target_high_mgdl=100.0, duration_seconds=duration_seconds,
+                             override_type=OVERRIDE_TYPE_PREMEAL)
+
+    rows += [
+        _override_row(user_id, _exercise_time(2, 14, 2), "Running", br_sf=0.5, cr_isf_sf=2.0,
+                      target_low_mgdl=150.0, target_high_mgdl=170.0, duration_seconds=3600),
+        _override_row(user_id, _exercise_time(4, 12, 2), "Errands", br_sf=0.7, cr_isf_sf=1.0 / 0.7,
+                      target_low_mgdl=None, target_high_mgdl=None, duration_seconds=7200),
+        _override_row(user_id, _exercise_time(6, 14, 22), None, br_sf=0.8, cr_isf_sf=1.25,
+                      target_low_mgdl=110.0, target_high_mgdl=130.0, duration_seconds=1800,
+                      override_type=OVERRIDE_TYPE_CUSTOM),
+        _override_row(user_id, _exercise_time(8, 14, 4), "Bike", br_sf=0.6, cr_isf_sf=1.0 / 0.6,
+                      target_low_mgdl=140.0, target_high_mgdl=160.0, duration_seconds=3600),
+        premeal(10, 13, 32),
+        _override_row(user_id, _exercise_time(10, 13, 52), "Workout", br_sf=0.6, cr_isf_sf=1.0 / 0.6,
+                      target_low_mgdl=140.0, target_high_mgdl=160.0, duration_seconds=3600),
+        _override_row(user_id, _exercise_time(12, 13, 32), "Workout", br_sf=0.6, cr_isf_sf=1.0 / 0.6,
+                      target_low_mgdl=140.0, target_high_mgdl=160.0, duration_seconds=3600),
+        premeal(12, 13, 52),
+        premeal(14, 13, 32),
+        _override_row(user_id, _exercise_time(16, 13, 2), None, br_sf=None, cr_isf_sf=None,
+                      target_low_mgdl=None, target_high_mgdl=None, duration_seconds=3600,
+                      override_type=OVERRIDE_TYPE_SLEEP),
+        _override_row(user_id, _exercise_time(18, 15, 32), "Running", br_sf=0.5, cr_isf_sf=2.0,
+                      target_low_mgdl=150.0, target_high_mgdl=170.0, duration_seconds=3600),
+        premeal(20, 12, 32),
+        _override_row(user_id, _exercise_time(20, 13, 52), "Workout", br_sf=0.6, cr_isf_sf=1.0 / 0.6,
+                      target_low_mgdl=140.0, target_high_mgdl=160.0, duration_seconds=3600),
+        premeal(22, 13, 32, duration_seconds=None),
+        premeal(26, 13, 32, duration_seconds=None),
+    ]
+    return rows
+
+
+# int_user_56's presets at the start, one per day: (day, basal rate scale factor,
+# target low and high in mg/dL, written in mmol/L). Needs 15% and 35% are the
+# reference setting's edges and in; 14% and 36% are out. The targets 120-140 and
+# 130-150 are the edges of the lower and the upper bound.
+EXERCISE_REFERENCE_EDGE_PRESETS = (
+    (2, 0.15, 120.0, 140.0),
+    (4, 0.35, 130.0, 150.0),
+    (6, 0.14, 130.0, 140.0),
+    (8, 0.36, 130.0, 140.0),
+)
+
+
+def _archetype_exercise_reference_edges(user_id="int_user_56"):
+    """Presets at the edges of the reference setting (§7.9): on each day of
+    EXERCISE_REFERENCE_EDGE_PRESETS, preset "Exercise" at 13:52 (1 hour) and a Cycling
+    session 14:02-14:42, so the preset is in effect at the start for the whole session."""
+    rows = _exercise_span_rows(user_id)
+    for day_index, factor, target_low, target_high in EXERCISE_REFERENCE_EDGE_PRESETS:
+        rows.extend(_exercise_day_rows(user_id, day_index))
+        rows.append(_workout_row(user_id, _exercise_time(day_index, 14, 2), 40, "minutes", "Cycling"))
+        rows.append(_override_row(user_id, _exercise_time(day_index, 13, 52), "Exercise", br_sf=factor,
+                                  cr_isf_sf=1.0 / factor, target_low_mgdl=target_low,
+                                  target_high_mgdl=target_high, duration_seconds=3600))
+    return rows
+
+
+def _archetype_exercise_loop_version(user_id="int_user_57"):
+    """The override recording criterion (§7.3) and data check 8.4a. Each day a Walking
+    session 14:02-14:42 with preset "Run" at 13:52 (needs 50%, target 150-170, 1 hour):
+    day 2 a Loop 2.2.0 dosing day (eligible, but before Loop 3), day 4 a day with no
+    dose (no row in the day table), day 6 an ordinary Loop 3.2.0 dosing day."""
+    rows = _exercise_span_rows(user_id)
+    rows.extend(_exercise_day_rows(user_id, 2, version=EXERCISE_BEFORE_LOOP_3_VERSION))
+    rows.extend(_exercise_day_rows(user_id, 4, dosing=False))
+    rows.extend(_exercise_day_rows(user_id, 6))
+    for day_index in (2, 4, 6):
+        rows.append(_workout_row(user_id, _exercise_time(day_index, 14, 2), 40, "minutes", "Walking"))
+        rows.append(_override_row(user_id, _exercise_time(day_index, 13, 52), "Run", br_sf=0.5, cr_isf_sf=2.0,
+                                  target_low_mgdl=150.0, target_high_mgdl=170.0, duration_seconds=3600))
+    return rows
+
+
+def _archetype_exercise_isolation(user_id="int_user_58"):
+    """The isolation criterion (§7.3) and the session after a window (§7.6), 30-minute
+    Walking sessions. Day 2 14:02: the user's first session, no previous one. Day 4
+    10:02 and 12:31: the second starts 119 minutes after the first ends (not isolated,
+    and it starts in the first's after window). Day 6 10:02 and 12:32: the second
+    starts 120 minutes after the first ends (isolated, and exactly at the end of the
+    first's after window, which is analyzed)."""
+    rows = _exercise_span_rows(user_id)
+    for day_index in (2, 4, 6):
+        rows.extend(_exercise_day_rows(user_id, day_index))
+    for day_index, hour, minute in ((2, 14, 2), (4, 10, 2), (4, 12, 31), (6, 10, 2), (6, 12, 32)):
+        rows.append(_workout_row(user_id, _exercise_time(day_index, hour, minute), 30, "minutes", "Walking"))
+    return rows
+
+
+# int_user_59's day 2 around its session 14:02-14:47: (first slot, last slot, mg/dL).
+EXERCISE_GLUCOSE_PROFILE = (
+    (0, _exercise_slot(14, 0), 170.0),                         # up to the start: the starting glucose
+    (_exercise_slot(14, 5), _exercise_slot(14, 40), 120.0),    # the session
+    (_exercise_slot(14, 45), _exercise_slot(14, 45), 110.0),   # its last reading: the ending glucose
+    (_exercise_slot(14, 50), _exercise_slot(14, 55), 90.0),    # the after window
+    (_exercise_slot(15, 0), _exercise_slot(15, 10), 50.0),     # three below 54: a hypoglycemic event
+    (_exercise_slot(15, 15), _exercise_slot(16, 45), 90.0),
+)
+
+
+def _archetype_exercise_glucose(user_id="int_user_59"):
+    """Glucose, carbohydrate, and coverage (§7.6, §7.7). Two Running sessions 14:02-14:47.
+    Day 2 follows EXERCISE_GLUCOSE_PROFILE (the rest of the day at EXERCISE_GLUCOSE_MGDL),
+    with carbohydrate entries at 13:00 (40 g, before the 60 minutes), 14:00 (30 g), and
+    15:00 (20 g, after the end). Day 4 has no readings from 14:15 to 14:45: 2 of the
+    session window's 9 (not covered) and no ending glucose."""
+    rows = _exercise_span_rows(user_id)
+    profile = {}
+    for first, last, mgdl in EXERCISE_GLUCOSE_PROFILE:
+        profile.update({slot: mgdl for slot in range(first, last + 1)})
+    rows.extend(_exercise_day_rows(user_id, 2, readings=_exercise_readings(profile)))
+    gap = {slot: None for slot in range(_exercise_slot(14, 15), _exercise_slot(14, 45) + 1)}
+    rows.extend(_exercise_day_rows(user_id, 4, readings=_exercise_readings(gap)))
+    day = EXERCISE_START + timedelta(days=2)
+    rows += [_food_row(user_id, day, 13, 40.0), _food_row(user_id, day, 14, 30.0), _food_row(user_id, day, 15, 20.0)]
+    for day_index in (2, 4):
+        rows.append(_workout_row(user_id, _exercise_time(day_index, 14, 2), 45, "minutes", "Running"))
+    return rows
+
+
+def _archetype_exercise_no_starting_glucose(user_id="int_user_60"):
+    """A session with no starting glucose (§7.6): Running 14:02-14:47 on day 2, which has
+    no reading from 13:35 to 14:00, the 30 minutes up to the start."""
+    rows = _exercise_span_rows(user_id)
+    gap = {slot: None for slot in range(_exercise_slot(13, 35), _exercise_slot(14, 0) + 1)}
+    rows.extend(_exercise_day_rows(user_id, 2, readings=_exercise_readings(gap)))
+    rows.append(_workout_row(user_id, _exercise_time(2, 14, 2), 45, "minutes", "Running"))
+    return rows
+
+
+# ---------------------------------------------------------------------------
 # Top-level fixture composition
 # ---------------------------------------------------------------------------
 
@@ -1308,6 +2056,47 @@ ARCHETYPES = {
     "int_user_42": _archetype_plugin32_autobolus_only,
     # TODO: int_user_07, 10, 11, 17, 18 — see archetypes.md for the full catalog.
 }
+
+# True leaves the insulin class users out of the fixture and the insulin step
+# out of the harness, for a hold on the insulin class analysis (MC held it back
+# on 2026-12-05 and included it again on 2026-12-07). A hold also needs the
+# staging driver's HELD_BACK_STEPS, the analysis driver's HELD_BACK_ANALYSES,
+# the test runner's HELD_BACK_TESTS, and the yml tasks;
+# testing/production_runs/test_held_back_work.py keeps the five in step.
+INSULIN_USERS_HELD_BACK = False
+
+# The insulin class analysis (PLN-RFAI-0001): doses carrying a brand on the
+# plugin or the Apple Health route. Disjoint window, see INSULIN_START.
+INSULIN_ARCHETYPES = {
+    "int_user_43": _archetype_insulin_plugin_novolog_transition,
+    "int_user_44": _archetype_insulin_apple_health_lyumjev_transition,
+    "int_user_45": _archetype_insulin_switch_transition,
+    "int_user_46": _archetype_insulin_unbranded_first_period,
+    "int_user_47": _archetype_insulin_pediatric_temp_basal_fiasp,
+    "int_user_48": _archetype_insulin_day_edges,
+    "int_user_49": _archetype_insulin_apidra_with_afrezza,
+    "int_user_50": _archetype_insulin_type2_novolog,
+    "int_user_51": _archetype_insulin_two_rapid_brands,
+}
+if not INSULIN_USERS_HELD_BACK:
+    ARCHETYPES.update(INSULIN_ARCHETYPES)
+
+# The exercise presets analysis (the exercise presets plan, §9): workout records
+# and overrides with known answers. Disjoint window, see EXERCISE_START. Always in
+# the fixture; the harness stages their tables only with the insulin tables,
+# because the session staging reads dosing_day_insulin_cohort.
+EXERCISE_ARCHETYPES = {
+    "int_user_52": _archetype_exercise_records,
+    "int_user_53": _archetype_exercise_merging,
+    "int_user_54": _archetype_exercise_duration_bounds,
+    "int_user_55": _archetype_exercise_groups,
+    "int_user_56": _archetype_exercise_reference_edges,
+    "int_user_57": _archetype_exercise_loop_version,
+    "int_user_58": _archetype_exercise_isolation,
+    "int_user_59": _archetype_exercise_glucose,
+    "int_user_60": _archetype_exercise_no_starting_glucose,
+}
+ARCHETYPES.update(EXERCISE_ARCHETYPES)
 
 
 def _nma_archetypes():
@@ -1403,6 +2192,41 @@ _DEMOGRAPHICS = {
     "int_user_42": {"gender": "M", "age_years": 44, "yld_years": 16},
 }
 
+# Insulin class archetypes: adults (band 18+) except int_user_47, whose age is
+# set so build_user_dates writes INSULIN_PEDIATRIC_DATE_OF_BIRTH (dob =
+# SEG1_START - int(365.25 * age_years) days; the half day keeps the truncation
+# on the intended whole day). In the fixture only when INSULIN_USERS_HELD_BACK
+# is False.
+INSULIN_DEMOGRAPHICS = {
+    "int_user_43": {"gender": "F", "age_years": 32, "yld_years": 10},
+    "int_user_44": {"gender": "M", "age_years": 46, "yld_years": 21},
+    "int_user_45": {"gender": "F", "age_years": 29, "yld_years": 7},
+    "int_user_46": {"gender": "M", "age_years": 53, "yld_years": 25},
+    "int_user_47": {"gender": "F",
+                    "age_years": ((SEG1_START - INSULIN_PEDIATRIC_DATE_OF_BIRTH).days + 0.5) / 365.25,
+                    "yld_years": 3},
+    "int_user_48": {"gender": "M", "age_years": 40, "yld_years": 13},
+    "int_user_49": {"gender": "F", "age_years": 36, "yld_years": 15},
+    "int_user_50": {"gender": "M", "age_years": 58, "yld_years": 9},
+    "int_user_51": {"gender": "F", "age_years": 43, "yld_years": 19},
+}
+if not INSULIN_USERS_HELD_BACK:
+    _DEMOGRAPHICS.update(INSULIN_DEMOGRAPHICS)
+
+# Exercise archetypes: adults, so the age criterion never binds.
+EXERCISE_DEMOGRAPHICS = {
+    "int_user_52": {"gender": "F", "age_years": 31, "yld_years": 9},
+    "int_user_53": {"gender": "M", "age_years": 27, "yld_years": 6},
+    "int_user_54": {"gender": "F", "age_years": 47, "yld_years": 20},
+    "int_user_55": {"gender": "M", "age_years": 35, "yld_years": 12},
+    "int_user_56": {"gender": "F", "age_years": 24, "yld_years": 8},
+    "int_user_57": {"gender": "M", "age_years": 51, "yld_years": 30},
+    "int_user_58": {"gender": "F", "age_years": 39, "yld_years": 14},
+    "int_user_59": {"gender": "M", "age_years": 42, "yld_years": 17},
+    "int_user_60": {"gender": "F", "age_years": 33, "yld_years": 11},
+}
+_DEMOGRAPHICS.update(EXERCISE_DEMOGRAPHICS)
+
 
 # The PLN-1008 archetypes carry a date of birth only; no NMA analysis reads the
 # years living with diabetes, and the column has to be present for the FDA
@@ -1469,19 +2293,28 @@ def build_user_diagnosis_type(spark, table_name, loop_recommendations_table):
 
     Columns match production: _userId, diagnosis_patients, diagnosis_seagull,
     is_jaeb, is_lada, diagnosis_type, diagnosis_group (every synthetic user
-    'type1', the primary group).
+    'type1', the primary group, except the users of
+    INSULIN_DIAGNOSIS_TYPE_OF_USER, who carry that type as all three).
     """
+    # Only the users the fixture holds: with the insulin class users held back,
+    # every user is type 1, as before they were added.
+    other_types = {user_id: dx for user_id, dx in INSULIN_DIAGNOSIS_TYPE_OF_USER.items() if user_id in ARCHETYPES}
+    # Spark SQL refuses a CASE with no WHEN, so with no such user the column is the literal.
+    diagnosis_type = ("CASE _userId " + " ".join(
+        f"WHEN '{user_id}' THEN '{dx}'" for user_id, dx in other_types.items()
+    ) + " ELSE 'type1' END") if other_types else "'type1'"
     spark.sql(f"""
         CREATE OR REPLACE TABLE {table_name} AS
         SELECT DISTINCT
             _userId,
-            'type1'              AS diagnosis_patients,
+            {diagnosis_type}     AS diagnosis_patients,
             CAST(NULL AS STRING) AS diagnosis_seagull,
             FALSE                AS is_jaeb,
             FALSE                AS is_lada,
-            'type1'              AS diagnosis_type,
-            'type1'              AS diagnosis_group
+            {diagnosis_type}     AS diagnosis_type,
+            {diagnosis_type}     AS diagnosis_group
         FROM {loop_recommendations_table}
     """)
     n = spark.table(table_name).count()
-    print(f"Wrote {n} diagnosis row(s) to {table_name} (all type1)")
+    print(f"Wrote {n} diagnosis row(s) to {table_name} "
+          f"(type1 except {sorted(other_types)})")
