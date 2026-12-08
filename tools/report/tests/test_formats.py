@@ -21,6 +21,26 @@ def test_decimal_and_signed_use_fixed_point_and_a_true_minus_sign():
     assert formats.print_value("decimal:0", ("151.3",)) == "151"
 
 
+
+def test_a_negative_value_that_rounds_to_zero_prints_without_a_minus_sign():
+    # MC, 2026-12-08: no "−0.00" in a document.
+    assert formats.print_value("decimal:2", ("-0.004",)) == "0.00"
+    assert formats.print_value("decimal:0", ("-0.4",)) == "0"
+    assert formats.print_value("signed:2", ("-0.004",)) == "+0.00"
+    assert formats.print_value("percent:1", ("-0.04",)) == "0.0%"
+    assert formats.print_value("interval:2", ("-0.004", "0.08")) == "[0.00, 0.08]"
+    assert formats.print_value("decimal:2", ("-0.005001",)) == "−0.01"
+
+
+def test_strings_from_analysis_files_take_the_true_minus_and_lose_a_negative_zero():
+    assert formats.print_value("verbatim", ("0.04 [-0.00, 0.08]",)) == "0.04 [0.00, 0.08]"
+    assert formats.print_value("text", ("-0.00 [-0.01, 0.00]",)) == "0.00 [−0.01, 0.00]"
+    assert formats.print_value("text", ("+0.02 [-0.00, +0.04]",)) == "+0.02 [+0.00, +0.04]"
+    assert formats.print_value("text", ("-0.14 [-0.2, -0.0], p=0.019",)) == "−0.14 [−0.2, 0.0], p=0.019"
+    # a hyphen after a digit or a letter is not a minus sign
+    assert formats.print_value("text", ("ages 6-11, 2024-07-13, type-1",)) == "ages 6-11, 2024-07-13, type-1"
+    assert formats.print_value("text", ("-0.05",)) == "−0.05"
+
 def test_percent_formats():
     assert formats.print_value("percent:1", ("12.34",)) == "12.3%"
     assert formats.print_value("fraction_as_percent:1", ("0.1234",)) == "12.3%"

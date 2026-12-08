@@ -146,6 +146,10 @@ python3 tools/report/add_root_comment.py <in.docx> <out.docx> <author> <initials
 
 The render driver runs the post-processor and the issue checks itself. They are also commands for a Word file that did not come through the driver.
 
+The issue checks include a `captions` group (2026-12-08). A caption is a paragraph that opens with "Table" or "Figure", a label, and a full stop. The group fails a file in which a caption shares its paragraph with a picture, a caption label is not bold, whole-number labels of tables or of figures do not run 1, 2, 3 in order (one number may repeat only as parts (i), (ii)), or a label that is not a whole number is on two captions. Write a caption as `**Table 12.** Title` on a line of its own.
+
+The `captions` group also holds the place of each caption (2026-12-08): a table's caption straight above a table and a figure's straight below a picture. The post-processor does the layout that goes with it in every profile: each inline picture is scaled to the text width of its section (and to the text height less one inch when it would be taller), a table caption is kept with the table below it, and a picture is kept with the figure caption below it. The Drive scripts do neither; the parity fixture holds no picture or caption, so the parity test is unchanged.
+
 What changed from the Drive scripts, which stay where they are:
 
 - **Never in place:** each tool writes a new file. No `.bak` file is written.

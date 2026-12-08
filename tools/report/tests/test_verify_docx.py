@@ -47,7 +47,7 @@ def test_a_clean_document_passes_every_group():
         record = _record(folder, CLEAN_VALUES, allow_list=CLEAN_ALLOW_LIST, tables=1)
         results = verify_docx.verify(_clean_document(os.path.join(folder, "clean.docx")), render_record=record)
         assert _failing_groups(results) == [], results
-        assert [group for group, _ in results] == ["well-formed", "revisions", "no leftovers", "generated values", "tables", "comments", "final section"]
+        assert [group for group, _ in results] == ["well-formed", "revisions", "no leftovers", "generated values", "tables", "captions", "comments", "final section"]
 
 
 def test_a_value_spread_over_several_runs_is_located_once():
@@ -125,6 +125,60 @@ def test_a_generated_table_that_rendered_as_a_paragraph_fails_the_table_count():
         path = build_docx(os.path.join(folder, "pipes.docx"), document_xml(paragraph("| Outcome | Mean | |---|---| | A | B |")))
         assert dict(verify_docx.verify(path, expected_tables=1))["tables"] == \
             ["the document holds 0 table(s) and 1 were expected (a generated table that renders as a paragraph?)"]
+
+
+PICTURE = '<w:r><w:drawing><wp:inline /></w:drawing></w:r>'
+
+
+def _caption(label, title="Invented title", bold=True):
+    return paragraph(run(label, bold=bold), " " + title)
+
+
+def test_captions_in_order_with_bold_labels_pass():
+    body = [_caption("Table 1."), paragraph(PICTURE), _caption("Figure 1 (i)."), paragraph(PICTURE), _caption("Figure 1 (ii)."),
+            _caption("Table 2."), paragraph("Table 2 lists the invented values."), _caption("Figure 2."),
+            _caption("Table 8.7c."), _caption("Table 8.7c-Adult.")]
+    assert verify_docx.check_captions(document_xml(*body)) == []
+
+
+def test_a_caption_number_out_of_order_or_repeated_fails():
+    skipped = verify_docx.check_captions(document_xml(_caption("Table 1."), _caption("Table 3.")))
+    assert skipped == ["the caption 'Table 3.' follows Table 1; the tables are not numbered in order"], skipped
+    repeated = verify_docx.check_captions(document_xml(_caption("Figure 1."), _caption("Figure 1.")))
+    assert repeated == ["the caption 'Figure 1.' follows Figure 1; the figures are not numbered in order"], repeated
+    first = verify_docx.check_captions(document_xml(_caption("Figure 2.")))
+    assert first == ["the caption 'Figure 2.' follows no earlier figure; the figures are not numbered in order"], first
+    parts = verify_docx.check_captions(document_xml(_caption("Table 1 (i)."), _caption("Table 1 (iii).")))
+    assert parts == ["the caption 'Table 1 (iii).' follows Table 1 (i); the tables are not numbered in order"], parts
+    plan_label = verify_docx.check_captions(document_xml(_caption("Table 8.1a."), _caption("Table 8.1a.")))
+    assert plan_label == ["the caption label 'Table 8.1a.' is on more than one caption"], plan_label
+
+
+def test_a_caption_in_the_paragraph_of_its_picture_fails():
+    shared = paragraph(PICTURE, run("Figure 1.", bold=True), " Invented title")
+    assert verify_docx.check_captions(document_xml(shared)) == [
+        "the caption 'Figure 1.' shares its paragraph with a picture; a caption is a paragraph of its own"]
+
+
+def test_a_table_caption_stands_above_its_table_and_a_figure_caption_below_its_picture():
+    # MC, 2026-12-08: one place for every caption, so a caption between two pictures is not read as the wrong one's.
+    rows = [["Filter", "Users"], ["All", "120"]]
+    in_place = document_xml(_caption("Table 1."), table(rows), paragraph(PICTURE), _caption("Figure 1."),
+                            paragraph(PICTURE), _caption("Figure 2."))
+    assert verify_docx.check_caption_places(in_place) == []
+    out_of_place = document_xml(table(rows), _caption("Table 1."), paragraph("Body text."), _caption("Figure 1."), paragraph(PICTURE))
+    assert verify_docx.check_caption_places(out_of_place) == [
+        "the caption of Table 1 does not stand straight above a table",
+        "the caption of Figure 1 does not stand straight below a picture"]
+
+
+def test_a_caption_label_that_is_not_bold_fails():
+    plain = verify_docx.check_captions(document_xml(_caption("Table 1.", bold=False)))
+    assert plain == ["the label of the caption 'Table 1.' is not bold"], plain
+    part_not_bold = paragraph(run("Table 1 ", bold=True), inserted("Reviewer, draft 2", run("(i)")), run(".", bold=True), " Invented title")
+    assert verify_docx.check_captions(document_xml(part_not_bold)) == ["the label of the caption 'Table 1 (i).' is not bold"]
+    removed_text_is_not_read = paragraph(run("Table 1.", bold=True), removed("Reviewer, draft 2", " Old title"), " Invented title")
+    assert verify_docx.check_captions(document_xml(removed_text_is_not_read)) == []
 
 
 def test_a_comment_anchored_twice_and_a_reply_threaded_on_the_first_paragraph_fail():

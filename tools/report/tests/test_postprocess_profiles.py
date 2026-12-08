@@ -181,5 +181,86 @@ def test_issue_removes_the_cell_value_style():
         assert docx_package.text_blocks(issued_document)[0]["text"] == "There were 40 users."
 
 
+def test_a_highlighted_passage_is_highlighted_on_the_run_and_in_its_style():
+    # MC, 2026-12-07: a passage kept from the issued text is shown highlighted for the reviewer's decision.
+    with temporary_folder() as folder:
+        source = _document(folder, paragraph("The effect was larger", run(", possibly for a reason", "Highlight"), "."))
+        output = os.path.join(folder, "out.docx")
+        counts, _ = postprocess(source, output, "plan")
+        document, styles, _ = _parts(output)
+        assert counts["highlighted_runs"] == 1
+        assert '<w:rStyle w:val="Highlight" /><w:highlight w:val="yellow" />' in document or \
+            re.search(r'<w:rStyle w:val="Highlight"\s*/><w:highlight w:val="yellow" />', document), document
+        style = re.search(r'<w:style [^>]*w:styleId="Highlight".*?</w:style>', styles, flags=re.S).group(0)
+        assert '<w:highlight w:val="yellow" />' in style
+        assert docx_package.text_blocks(document)[0]["text"] == "The effect was larger, possibly for a reason."
+
+
+PICTURE_NAMESPACES = ('xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" '
+                      'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+                      'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"')
+
+
+def _picture(width_emu, height_emu):
+    """A paragraph that holds one inline picture, as pandoc writes one for an image on a line of its own."""
+    size = 'cx="%d" cy="%d"' % (width_emu, height_emu)
+    return ('<w:p><w:pPr><w:pStyle w:val="BodyText" /></w:pPr><w:r><w:drawing><wp:inline %s><wp:extent %s /><wp:docPr id="1" name="Picture" />'
+            '<a:graphic><a:graphicData><pic:pic><pic:spPr><a:xfrm><a:off x="0" y="0" /><a:ext %s /></a:xfrm></pic:spPr></pic:pic>'
+            '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>' % (PICTURE_NAMESPACES, size, size))
+
+
+def _sizes(document):
+    return re.findall(r'<(wp:extent|a:ext) cx="(\d+)" cy="(\d+)"', document)
+
+
+def test_a_picture_fills_the_text_width_and_keeps_its_proportions():
+    # MC, 2026-12-08: figures are full size for the page. Pandoc writes 5,334,000 EMU (5.83 in) on a 6.5 in column.
+    with temporary_folder() as folder:
+        source = _document(folder, _picture(5334000, 2667000))
+        output = os.path.join(folder, "out.docx")
+        counts, _ = postprocess(source, output, "plan", final_section="portrait")
+        text_width_emu = profiles.PORTRAIT_TEXT_TWIPS * 635
+        assert _sizes(_parts(output)[0]) == [("wp:extent", str(text_width_emu), str(text_width_emu // 2)),
+                                             ("a:ext", str(text_width_emu), str(text_width_emu // 2))]
+        assert (counts["pictures"], counts["pictures_sized"]) == (1, 1)
+
+
+def test_a_tall_picture_stops_at_the_height_that_leaves_room_for_its_caption():
+    with temporary_folder() as folder:
+        source = _document(folder, _picture(4000000, 8000000))
+        output = os.path.join(folder, "out.docx")
+        postprocess(source, output, "plan", final_section="portrait")
+        height_emu = (profiles.LETTER_HEIGHT_TWIPS - 2 * profiles.PAGE_MARGIN_TWIPS - 1440) * 635
+        assert _sizes(_parts(output)[0])[0] == ("wp:extent", str(height_emu // 2), str(height_emu))
+
+
+def test_a_picture_in_a_landscape_final_section_reads_that_section():
+    with temporary_folder() as folder:
+        source = _document(folder, _picture(5334000, 1333500))
+        output = os.path.join(folder, "out.docx")
+        postprocess(source, output, "plan", final_section="landscape")
+        assert _sizes(_parts(output)[0])[0] == ("wp:extent", str(profiles.LANDSCAPE_TEXT_TWIPS * 635), str(profiles.LANDSCAPE_TEXT_TWIPS * 635 // 4))
+
+
+def test_a_table_caption_is_kept_with_its_table_and_a_picture_with_the_caption_below_it():
+    # MC, 2026-12-08: "Careful with the captions". A table's caption stands above it and a figure's below it.
+    with temporary_folder() as folder:
+        source = _document(
+            folder,
+            paragraph("Time in range rose (Figure 1)."),
+            _picture(5334000, 2667000), paragraph(run("Figure 1.", bold=True), " Time in range by period."),
+            _picture(5334000, 2667000), paragraph(run("Figure 2.", bold=True), " Time below range by period."),
+            paragraph(run("Table 1.", bold=True), " Users by filter."), table(TABLE_ROWS),
+            paragraph(run("Table 2.", bold=True), " A caption with no table below it."), paragraph("Body text."))
+        output = os.path.join(folder, "out.docx")
+        counts, _ = postprocess(source, output, "plan")
+        document = _parts(output)[0]
+        kept = ["picture" if "<w:drawing" in paragraph_xml else "".join(re.findall(r"<w:t\b[^>]*>([^<]*)</w:t>", paragraph_xml))[:8]
+                for paragraph_xml in re.findall(r"<w:p\b[^>]*>.*?</w:p>", document, flags=re.S) if "<w:keepNext" in paragraph_xml]
+        assert kept == ["picture", "picture", "Table 1."], kept   # the caption of Figure 1 is not chained to the picture of Figure 2
+        assert counts["captions_kept_with_what_they_name"] == 3
+        assert '<w:pStyle w:val="BodyText" /><w:keepNext />' in document
+
+
 if __name__ == "__main__":
     run_tests([value for name, value in sorted(globals().items()) if name.startswith("test_")], "test_postprocess_profiles")

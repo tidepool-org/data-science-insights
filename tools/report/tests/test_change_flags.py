@@ -155,6 +155,16 @@ def test_each_class_carries_its_text_colour_and_nothing_is_highlighted():
         assert len(identifiers) == len(set(identifiers)), "revision ids repeat"
 
 
+def test_a_value_inside_a_draft_mark_stays_in_the_mark_whatever_its_class():
+    with temporary_folder() as folder:
+        previous, _, _ = _evaluate(folder, "a", FLOW_A)
+        _evaluate(folder, "b", FLOW_B, compare_to=previous)      # opens a report that compares with the first
+        deleted = cells.cell("flow", "Final cohort", "share", "percent:1", _enclosing_mark="Deleted3").markdown
+        inserted = cells.cell("flow", "Final cohort", "difference", "signed:2", _enclosing_mark="Changed3").markdown
+        assert deleted == '[38.8%]{custom-style="CellValueDeleted3"}', deleted
+        assert inserted == '[\u22120.04]{custom-style="CellValueChanged3"}', inserted
+
+
 def test_flags_need_the_vintage_that_names_their_author():
     with temporary_folder() as folder:
         source = _flagged_document(os.path.join(folder, "flagged.docx"))

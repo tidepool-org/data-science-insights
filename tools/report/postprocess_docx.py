@@ -13,8 +13,9 @@ profile writes the same `document.xml` and `styles.xml` as the script it replace
         [--table-layout-rules <json>] [--issue]
 
 What every profile does: Arial throughout (Courier New for code styles), 10 pt body, black
-bold headings at the sizes of HEADING_STYLES, an explicit page size on the final section, and
-the table layout of the profile.
+bold headings at the sizes of HEADING_STYLES, an explicit page size on the final section, the
+table layout of the profile, every picture at the text width of its section, and every caption
+kept on the page of its table (below it) or its picture (above it).
 What the marks become:
 
     Changed<N> / Deleted<N> runs   tracked insertions and deletions by "<author>, draft <N>"
@@ -68,6 +69,10 @@ PREVIOUS_VALUE_STYLE = CELL_VALUE_STYLE + "Previous"   # the previous value of a
 GONE_VALUE_STYLE = CELL_VALUE_STYLE + "Gone"           # a value of a table row the new render no longer has, shown deleted
 GENERATED_VALUE_STYLES = (CELL_VALUE_STYLE, PREVIOUS_VALUE_STYLE, GONE_VALUE_STYLE)
 BLUE = "0000FF"
+# Text a source marks [text]{custom-style="Highlight"} is highlighted in yellow for the reviewer's
+# decision: a passage kept from the issued text that the reviewer asked to see before it is dropped
+# (MC, 2026-12-07). It is not a revision and survives acceptance, so the reviewer removes it by hand.
+HIGHLIGHT_STYLE = "Highlight"
 
 PAGE_SIZE = {
     "portrait": '<w:pgSz w:w="12240" w:h="15840"/>',
@@ -75,6 +80,18 @@ PAGE_SIZE = {
 }
 PAGE_MARGINS = ('<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" '
                 'w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>')
+
+# Figures: every picture is as wide as the text of its section, and no taller than the text height
+# less the room a caption needs, so a caption and its picture fit on one page (MC, 2026-12-08).
+EMU_PER_TWIP = 635                     # Word measures pictures in English Metric Units and pages in twips
+CAPTION_ROOM_TWIPS = 1440              # one inch left above a picture of full height for its caption
+# A caption as verify_docx.py reads it: "Table" or "Figure", a label, and a full stop.
+_CAPTION_TEXT = re.compile(r"^\s*(Table|Figure) [0-9]+(?:\.[0-9]+)?[a-z]?(?:-\w+)?(?: \((?:i|ii|iii|iv|v|vi)\))?\.")
+_PARAGRAPH = re.compile(r"<w:p\b[^>]*>.*?</w:p>", re.S)
+_WHITESPACE = re.compile(r"\s*")
+_INLINE_PICTURE = re.compile(r"<wp:inline\b.*?</wp:inline>", re.S)
+_SECTION = re.compile(r"<w:sectPr\b.*?</w:sectPr>", re.S)
+_PICTURE_SIZE = re.compile(r'(<(?:wp:extent|a:ext)\b[^>]*?\bcx=")(\d+)("[^>]*?\bcy=")(\d+)(")')
 
 _RUN = re.compile(r"<w:r\b[^>]*>.*?</w:r>", re.S)
 _RUN_STYLE = re.compile(r'<w:rStyle w:val="(\w+)"\s*/>')
@@ -514,6 +531,99 @@ def set_final_section(document_xml, profile, final_section, counts):
     return document_xml[:start] + section + document_xml[end:]
 
 
+# ---------------------------------------------------------------- figures and captions (every profile)
+
+def _text_area_twips(section_xml):
+    """(text width, text height) of one section in twips: its page size less its margins. A section
+    that states no page size is letter portrait with the house margins."""
+    size = re.search(r"<w:pgSz\b[^>]*>", section_xml or "")
+    margins = re.search(r"<w:pgMar\b[^>]*>", section_xml or "")
+
+    def twips(element, attribute, default):
+        found = re.search(r'\bw:%s="(\d+)"' % attribute, element.group(0)) if element else None
+        return int(found.group(1)) if found else default
+
+    width = twips(size, "w", profiles.LETTER_WIDTH_TWIPS) - twips(margins, "left", profiles.PAGE_MARGIN_TWIPS) \
+        - twips(margins, "right", profiles.PAGE_MARGIN_TWIPS)
+    height = twips(size, "h", profiles.LETTER_HEIGHT_TWIPS) - twips(margins, "top", profiles.PAGE_MARGIN_TWIPS) \
+        - twips(margins, "bottom", profiles.PAGE_MARGIN_TWIPS)
+    return width, height
+
+
+def size_pictures_to_the_text_width(document_xml, counts):
+    """Every inline picture fills the text width of its section, its proportions kept.
+
+    Reads each inline picture and the section properties that follow it (a section's properties
+    close the section). The picture is scaled to the section's text width; one that would then be
+    taller than the text height less CAPTION_ROOM_TWIPS is scaled to that height instead, so the
+    caption above it fits on the same page. Writes the new size on the picture's two size elements."""
+    sections = [(match.start(), match.group(0)) for match in _SECTION.finditer(document_xml)]
+    counts["pictures"] = counts["pictures_sized"] = 0
+
+    def resize(picture_match):
+        counts["pictures"] += 1
+        picture = picture_match.group(0)
+        governing = next((xml for start, xml in sections if start > picture_match.start()), None)
+        text_width, text_height = _text_area_twips(governing)
+        extent = re.search(r'<wp:extent\b[^>]*?\bcx="(\d+)"[^>]*?\bcy="(\d+)"', picture)
+        if not extent or not int(extent.group(1)) or not int(extent.group(2)):
+            raise PostprocessError("picture %d states no size" % counts["pictures"])
+        old_width, old_height = int(extent.group(1)), int(extent.group(2))
+        scale = min(text_width * EMU_PER_TWIP / old_width, (text_height - CAPTION_ROOM_TWIPS) * EMU_PER_TWIP / old_height)
+        new_width, new_height = int(round(old_width * scale)), int(round(old_height * scale))
+        if (new_width, new_height) == (old_width, old_height):
+            return picture
+
+        def write_size(size_match):
+            if (int(size_match.group(2)), int(size_match.group(4))) != (old_width, old_height):
+                return size_match.group(0)   # some other size inside the picture: left as it is
+            return "%s%d%s%d%s" % (size_match.group(1), new_width, size_match.group(3), new_height, size_match.group(5))
+
+        counts["pictures_sized"] += 1
+        return _PICTURE_SIZE.sub(write_size, picture)
+
+    return _INLINE_PICTURE.sub(resize, document_xml)
+
+
+def keep_captions_with_what_they_name(document_xml, counts):
+    """A caption is never parted from its table or picture by a page break.
+
+    The house places a table's caption straight above the table and a figure's caption straight
+    below the picture (STYLE.md section 3.2). Reads every paragraph and what follows it: a table
+    caption with a table next, and a picture paragraph with a figure caption next, get Word's
+    keep-with-next. Nothing else is kept, so two figures in a row are not chained to one page."""
+    counts["captions_kept_with_what_they_name"] = 0
+
+    def caption_kind(paragraph):
+        found = _CAPTION_TEXT.match(html.unescape("".join(re.findall(r"<w:t\b[^>]*>([^<]*)</w:t>", paragraph))))
+        return found.group(1) if found else None
+
+    def keep(paragraph_match):
+        paragraph = paragraph_match.group(0)
+        if "<w:keepNext" in paragraph:
+            return paragraph
+        next_start = _WHITESPACE.match(document_xml, paragraph_match.end()).end()
+        if "<w:drawing" in paragraph:
+            next_paragraph = _PARAGRAPH.match(document_xml, next_start)
+            wanted = bool(next_paragraph) and "<w:drawing" not in next_paragraph.group(0) \
+                and caption_kind(next_paragraph.group(0)) == "Figure"
+        else:
+            wanted = caption_kind(paragraph) == "Table" and document_xml.startswith(("<w:tbl>", "<w:tbl "), next_start)
+        if not wanted:
+            return paragraph
+        counts["captions_kept_with_what_they_name"] += 1
+        keep_next = "<w:keepNext />"
+        style = re.search(r"<w:pPr>\s*<w:pStyle\b[^>]*/>", paragraph)   # the schema puts keepNext straight after the style
+        if style:
+            return paragraph[:style.end()] + keep_next + paragraph[style.end():]
+        if "<w:pPr>" in paragraph:
+            return paragraph.replace("<w:pPr>", "<w:pPr>" + keep_next, 1)
+        open_end = paragraph.index(">") + 1
+        return paragraph[:open_end] + "<w:pPr>" + keep_next + "</w:pPr>" + paragraph[open_end:]
+
+    return _PARAGRAPH.sub(keep, document_xml)
+
+
 # ---------------------------------------------------------------- the post-processor
 
 
@@ -535,7 +645,7 @@ def postprocess(input_path, output_path, profile_name, final_section=None, marks
     package = DocxPackage(input_path)
     counts, authors_written = {}, set()
 
-    # ---- document.xml: tables, marks, the final section
+    # ---- document.xml: tables, marks, the final section, pictures, captions
     document_xml = package.text(DOCUMENT_PART)
     document_xml = lay_out_tables(document_xml, profile, table_layout_rules, counts)
     document_xml = marks_into_revisions(document_xml, marks, author, revision_date, vintage, counts, authors_written)
@@ -543,7 +653,16 @@ def postprocess(input_path, output_path, profile_name, final_section=None, marks
     if marks == profiles.MARKS_TRACKED and leftovers:
         raise PostprocessError("mark styles remain on runs after conversion: %s" % ", ".join(leftovers))
     document_xml = set_final_section(document_xml, profile, final_section, counts)
+    document_xml = size_pictures_to_the_text_width(document_xml, counts)   # after the final section has its page size
+    document_xml = keep_captions_with_what_they_name(document_xml, counts)
     styles_in_use = set(_RUN_STYLE.findall(document_xml))
+    if HIGHLIGHT_STYLE in styles_in_use:   # written on each run as well, so Word shows it whatever the style
+        runs = len(re.findall(r'<w:rStyle w:val="%s"\s*/>' % HIGHLIGHT_STYLE, document_xml))
+        document_xml, counts["highlighted_runs"] = re.subn(
+            r'(<w:rPr><w:rStyle w:val="%s"\s*/>)(</w:rPr>)' % HIGHLIGHT_STYLE, r'\1<w:highlight w:val="yellow" />\2', document_xml)
+        if counts["highlighted_runs"] != runs:
+            raise PostprocessError("%d run(s) carry the Highlight style but only %d hold nothing else to place it beside"
+                                   % (runs, counts["highlighted_runs"]))
     if issue:
         document_xml, counts["issue_styles_removed"] = re.subn(
             r'<w:rStyle w:val="(?:%s)"\s*/>' % "|".join(GENERATED_VALUE_STYLES), "", document_xml)
@@ -564,6 +683,8 @@ def postprocess(input_path, output_path, profile_name, final_section=None, marks
             names |= {name for name in styles_in_use if _DRAFT_MARK.match(name) and not name.startswith(CELL_VALUE_STYLE)}
         for name in sorted(names):
             styles_xml = define_character_style(styles_xml, name, blue_marks["Changed" if name.startswith("Changed") else "Deleted"])
+    if HIGHLIGHT_STYLE in styles_in_use:
+        styles_xml = define_character_style(styles_xml, HIGHLIGHT_STYLE, '<w:rPr><w:highlight w:val="yellow" /></w:rPr>')
     # The generated-value styles carry no formatting, so a value looks like the text around it.
     for name in GENERATED_VALUE_STYLES:
         if issue:

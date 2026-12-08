@@ -330,7 +330,11 @@ def _evaluate(file_or_alias, row, column, format_name, part, missing, null, alph
     record.update(table_fields)
 
     previous_value_span, value_span = "", _span(printed, CELL_VALUE_STYLE + (enclosing_mark or ""))
-    if status and change_classes.is_marked(status, previous_printed != printed):
+    # A value inside a draft change mark is part of that insertion or deletion: the mark is the
+    # change the reader accepts or rejects, so the value keeps the mark's style and carries no
+    # flag of its own. Under a flag it would print outside the revision, and accepting a deletion
+    # would leave the value in the text (2026-12-07). Its class is still recorded.
+    if status and not enclosing_mark and change_classes.is_marked(status, previous_printed != printed):
         # The new value in its class colour; the previous value beside it, to be shown deleted, only
         # for a class that needs attention.
         suffix = change_classes.CHANGE_MARKS[status]["style_suffix"]

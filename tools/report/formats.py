@@ -17,6 +17,7 @@ from report.errors import FormatError, UnknownFormat
 
 MINUS_SIGN = "−"            # the true minus sign of STYLE.md section 1.3
 MULTIPLICATION_SIGN = "×"   # used by the scientific p-value form
+ZERO = re.compile(r"^[0.]+$")  # a fixed-point text that reads as zero
 SUPERSCRIPT_DIGITS = str.maketrans("-0123456789", "⁻⁰¹²³⁴⁵⁶⁷⁸⁹")
 
 # The p-value forms (decision D3): below this value the house form prints "<0.001".
@@ -134,9 +135,22 @@ def is_number(text):
 
 
 def _fixed(value, decimals, always_signed=False):
-    """Python fixed-point formatting (decision D2) with a true minus sign."""
+    """Python fixed-point formatting (decision D2) with a true minus sign. A negative value
+    that rounds to zero prints as zero, with no minus sign (MC, 2026-12-08)."""
     text = format(value, ("+" if always_signed else "") + ".%df" % decimals)
+    if text.startswith("-") and ZERO.match(text[1:]):
+        text = ("+" if always_signed else "") + text[1:]
     return text.replace("-", MINUS_SIGN)
+
+
+def _signed_numbers(text):
+    """The numbers inside a string an analysis file writes, in the house form: a hyphen used
+    as a minus sign (not after a letter, digit, or point, so a range such as 6-11 is left as
+    it is) becomes the true minus sign, and a number that reads as a negative zero loses its
+    sign, or takes a plus sign when the string signs its positive numbers (MC, 2026-12-08)."""
+    text = re.sub(r"(?<![\w.])-(?=\d)", MINUS_SIGN, text)
+    zero_sign = "+" if re.search(r"(?<![\w.])\+\d", text) else ""
+    return re.sub(r"(?<![\w.])" + MINUS_SIGN + r"(0(?:\.0+)?)(?![\d.])", zero_sign + r"\1", text)
 
 
 def _print_count(text):
@@ -196,9 +210,9 @@ def print_value(format_name, raw_values):
     if base == "interval_to":
         return "%s to %s" % (_fixed(to_number(first), decimals), _fixed(to_number(raw_values[1]), decimals))
     if base == "text":
-        return first
+        return _signed_numbers(first)
     # verbatim: the characters as written, a hyphen before a digit becoming a true minus sign
-    return re.sub(r"-(?=\d)", MINUS_SIGN, first)
+    return _signed_numbers(re.sub(r"-(?=\d)", MINUS_SIGN, first))
 
 
 def last_place_unit(printed):

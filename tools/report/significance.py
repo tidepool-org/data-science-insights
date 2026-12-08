@@ -37,6 +37,10 @@ NOT_BOLD = ""
 # p-value that cannot be judged is not significant.
 STATED_P_VALUE = re.compile(r"^(?:p ?= ?)?(?P<value>%s)$" % NUMBER)
 P_VALUE_BELOW_A_BOUND = re.compile(r"^(?:p ?)?< ?(?P<bound>%s)$" % NUMBER)
+# A stated p-value in the printed scientific form, "1.93×10⁻¹¹": an analysis or a section's derived file
+# may hold a very small p-value this way (MC, 2026-12-08: such values printed without bold in a table).
+SUPERSCRIPT_DIGITS = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹⁻", "0123456789-")
+P_VALUE_TIMES_A_POWER_OF_TEN = re.compile(r"^(?:p ?= ?)?(?P<mantissa>\d+(?:\.\d+)?) ?× ?10(?P<exponent>⁻?[⁰¹²³⁴⁵⁶⁷⁸⁹]+)$")
 
 MARKDOWN_BOLD = "**"
 
@@ -58,7 +62,7 @@ def check_level(level):
 def is_significant(raw_value, level=SIGNIFICANCE_LEVEL):
     """Whether the raw text of one p-value says the p-value is strictly below the level.
 
-    A stated value is compared with the level as a number. A bound ("<0.001") is
+    A stated value, in plain or printed scientific form ("1.93×10⁻¹¹"), is compared with the level as a number. A bound ("<0.001") is
     significant when the bound itself is at or below the level, because every p-value
     under the bound is then under the level. A value that is missing, is not a number, is
     not a number of one of the forms above, or is negative is not significant.
@@ -67,6 +71,10 @@ def is_significant(raw_value, level=SIGNIFICANCE_LEVEL):
     stated = STATED_P_VALUE.match(text)
     if stated is not None:
         p_value = to_number(stated.group("value"))
+        return 0 <= p_value < level
+    power = P_VALUE_TIMES_A_POWER_OF_TEN.match(text)
+    if power is not None:
+        p_value = float(power.group("mantissa")) * 10 ** int(power.group("exponent").translate(SUPERSCRIPT_DIGITS))
         return 0 <= p_value < level
     below = P_VALUE_BELOW_A_BOUND.match(text)
     if below is not None:

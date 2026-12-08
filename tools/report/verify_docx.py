@@ -16,6 +16,10 @@ The groups of checks, in order:
                        every value the sidecar records as bold for significance is bold in the file,
                        and every other numeral matches the allow-list
     tables             the number of tables equals the number in the kept markdown
+    captions           each table and figure caption is a paragraph of its own (no picture in it), its label
+                       is bold, and whole-number labels run in order, a number repeating only as parts (i), (ii)
+                       of one table or figure; a table's caption stands straight above its table and a
+                       figure's straight below its picture
     comments           each comment is anchored once; each reply is threaded on its parent's last paragraph (G10)
     final section      the orientation the profile expects
 
@@ -45,6 +49,10 @@ LEFTOVER_TEXTS = ("{custom-style", "](http", "{python}")   # unconverted marks, 
 EXCERPT_LENGTH = 70
 BOLD_RUN_PROPERTY = re.compile(r'<w:b(?:\s+w:val="(?:1|true|on)")?\s*/>')   # bold that is switched on, as pandoc and Word write it
 BOLD_RECORD_COLUMN = "bold_significant"     # the sidecar column; a record written before 2026-12-04 does not have it
+# A caption paragraph: "Table 12." or "Figure 3 (ii)." or "Table 8.7c." at the start, then its title.
+CAPTION_PARAGRAPH = re.compile(r"^(Table|Figure) ([0-9]+(?:\.[0-9]+)?[a-z]?(?:-\w+)?)(?: \((i|ii|iii|iv|v|vi)\))?\.")
+CAPTION_PARTS = ("i", "ii", "iii", "iv", "v", "vi")   # the parts of one table or figure that share its number
+PICTURE_IN_PARAGRAPH = re.compile(r"<w:drawing\b|<w:pict\b")
 
 
 # ---------------------------------------------------------------- the allow-list
@@ -271,6 +279,85 @@ def check_final_section(document_xml, expected_orientation):
     return []
 
 
+_BODY_BLOCK = re.compile(r"<w:tbl>.*?</w:tbl>|<w:p\b[^>]*>.*?</w:p>", re.S)
+
+
+def check_caption_places(document_xml):
+    """A table's caption stands straight above its table and a figure's straight below its picture.
+
+    Reads the tables and paragraphs of the body in order, with the revisions accepted (STYLE.md
+    section 3.2; MC, 2026-12-08). One place for every caption lets a reader tell which caption
+    belongs to which picture where figures follow one another."""
+    problems = []
+    blocks = _BODY_BLOCK.findall(document_xml[document_xml.index("<w:body>"):])
+
+    def caption(block):
+        if block.startswith("<w:tbl>"):
+            return None
+        text = "".join(run.text for run in docx_package.paragraph_runs(block) if run.revision != "del")
+        return CAPTION_PARAGRAPH.match(text.lstrip())
+
+    for index, block in enumerate(blocks):
+        match = caption(block)
+        if not match:
+            continue
+        name = "%s %s" % (match.group(1), match.group(2))
+        if match.group(1) == "Table" and not (index + 1 < len(blocks) and blocks[index + 1].startswith("<w:tbl>")):
+            problems.append("the caption of %s does not stand straight above a table" % name)
+        if match.group(1) == "Figure" and not (index > 0 and not blocks[index - 1].startswith("<w:tbl>")
+                                                and PICTURE_IN_PARAGRAPH.search(blocks[index - 1])):
+            problems.append("the caption of %s does not stand straight below a picture" % name)
+    return problems
+
+
+def check_captions(document_xml):
+    """Every table and figure caption is a paragraph of its own with a bold label, and the numbers run in order.
+
+    Reads every paragraph of the body as it stands with the revisions accepted. A caption is a
+    paragraph that opens with "Table" or "Figure", a label, and a full stop. Three rules:
+    the caption does not share its paragraph with a picture; the label, up to its full stop, is
+    bold; and whole-number labels of each kind run 1, 2, 3 in document order, where one number
+    may repeat only as the parts (i), (ii), ... of one table or figure. A label that is not a
+    whole number (a report that keeps its plan's labels, "Table 8.7c") is not put in sequence,
+    and must not appear on two captions."""
+    problems = []
+    last_number = {"Table": 0, "Figure": 0}
+    last_part = {"Table": 0, "Figure": 0}
+    seen_labels = set()
+    for paragraph in docx_package.all_paragraphs(document_xml):
+        runs = [run for run in docx_package.paragraph_runs(paragraph) if run.revision != "del"]
+        text = "".join(run.text for run in runs)
+        match = CAPTION_PARAGRAPH.match(text.lstrip())
+        if not match:
+            continue
+        kind, label, part = match.groups()
+        shown = match.group(0)
+        if PICTURE_IN_PARAGRAPH.search(paragraph):
+            problems.append("the caption %r shares its paragraph with a picture; a caption is a paragraph of its own" % shown)
+        label_end = len(text) - len(text.lstrip()) + match.end()
+        position, label_is_bold = 0, True
+        for run in runs:
+            if position < label_end and run.text.strip() and not BOLD_RUN_PROPERTY.search(run.xml):
+                label_is_bold = False
+            position += len(run.text)
+        if not label_is_bold:
+            problems.append("the label of the caption %r is not bold" % shown)
+        part_number = CAPTION_PARTS.index(part) + 1 if part else 0
+        if label.isdigit():
+            number = int(label)
+            next_part_of_the_same = number == last_number[kind] and part_number == last_part[kind] + 1 and part_number > 1
+            next_number = number == last_number[kind] + 1 and part_number in (0, 1)
+            if not (next_part_of_the_same or next_number):
+                before = "%s %d%s" % (kind, last_number[kind], " (%s)" % CAPTION_PARTS[last_part[kind] - 1] if last_part[kind] else "")
+                problems.append("the caption %r follows %s; the %ss are not numbered in order" % (shown, before if last_number[kind] else "no earlier " + kind.lower(), kind.lower()))
+            last_number[kind], last_part[kind] = number, part_number
+        else:
+            if (kind, label, part) in seen_labels:
+                problems.append("the caption label %r is on more than one caption" % shown)
+            seen_labels.add((kind, label, part))
+    return problems
+
+
 def verify(docx_path, render_record=None, expected_authors=None, final_section=None, allow_list_path=None,
            expected_tables=None, marks="tracked"):
     """Run every group of checks; returns a list of (group name, list of problems)."""
@@ -295,6 +382,7 @@ def verify(docx_path, render_record=None, expected_authors=None, final_section=N
         ("no leftovers", check_no_leftovers(document_xml, marks)),
         ("generated values", check_generated_values(document_xml, cells_rows, allow_list)),
         ("tables", check_tables(document_xml, expected_tables)),
+        ("captions", check_captions(document_xml) + check_caption_places(document_xml)),
         ("comments", check_comments(package)),
         ("final section", check_final_section(document_xml, final_section)),
     ]

@@ -74,6 +74,12 @@ def test_a_p_value_a_file_holds_as_text_is_judged_by_its_number():
     assert significance.is_significant("<0.01", level=0.01) and not significance.is_significant("<0.05", level=0.01)
 
 
+def test_a_p_value_in_printed_scientific_form_is_judged_by_its_number():
+    assert significance.is_significant("1.93×10⁻¹¹") and significance.is_significant("p = 6.33 × 10⁻¹²")
+    assert significance.is_significant("4.9×10⁻²") and not significance.is_significant("5×10⁻²")
+    assert not significance.is_significant("1.2×10⁰") and not significance.is_significant("3×10")
+
+
 def test_the_level_is_a_number_between_zero_and_one():
     assert significance.check_level(0.01) == 0.01
     for level in (0, 1, 5, -0.05, "0.05", True, None):
