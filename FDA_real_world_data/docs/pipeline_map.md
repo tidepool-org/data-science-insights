@@ -289,17 +289,33 @@ flowchart LR
   oir6 --> d6
   oir6b --> d6b
 
-  subgraph RFAI["RFAI insulin-type analysis (1009; staging not written)"]
-    itd["insulin_type_by_day (planned)"]:::planned
-    dic["dosing_day_insulin_cohort (planned)"]:::planned
-    gic["glycemic_endpoints_dosing_days_insulin_class / _fine (planned)"]:::planned
+  subgraph RFAI["RFAI insulin class analysis (PLN-RFAI-0001; written 2026-12-05, not yet run on Spark)"]
+    itd["insulin_type_by_day"]:::table
+    dic["dosing_day_insulin_cohort"]:::table
+    dicbg["dosing_day_insulin_cbg"]:::table
+    gic["glycemic_endpoints_dosing_days_insulin"]:::table
+    tic["transition_insulin_cohort"]:::table
     rfai{{"analysis_rfai_insulin_class_outcomes"}}:::analysis
     orfai[/"outputs/analysis_rfai_insulin_class_outcomes"/]:::output
   end
+  ldc["loop_dose_classification"]:::table
+  tco["transition_cohort"]:::table
 
-  itd --> rfai
+  ldc -- "export_insulin_type_by_day" --> itd
+  abd -- "export_dosing_day_insulin_cohort" --> dic
+  itd -.-> dic
+  day -.-> dic
+  dates -.-> dic
+  dic -- "export_cbg_from_dosing_days" --> dicbg
+  cbg -.-> dicbg
+  dicbg -- "compute_glycemic_endpoints --mode dosing_days_insulin" --> gic
+  tco -- "export_transition_insulin_cohort" --> tic
+  itd -.-> tic
   dic --> rfai
   gic --> rfai
+  tic --> rfai
+  tco --> rfai
+  tend --> rfai
   abend --> rfai
   o81[/"outputs/analysis_8_1 (table of record, hard check)"/]:::output
   o81 --> rfai
