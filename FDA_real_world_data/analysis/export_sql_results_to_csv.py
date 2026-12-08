@@ -235,7 +235,10 @@ DEFAULT_JOBS = [
     # ("data_overview.sql", "none"),  # the dates and sizes a report states about its data: the day table, the glucose readings, the records by type, and each population's span (MC, 2026-12-03); run after a staging run; aggregates only (ran and filed 2026-12-03)
     # ("glucose_boundary_readings.sql", "none"),  # readings at the range bounds: whether the unit conversion puts a device's 180 or 250 mg/dL above the bound, and how many readings that concerns (2026-12-03); aggregates only (ran and filed 2026-12-03)
     # ("transition_window_daily_coverage.sql", "none"),  # how many transition windows would drop if every day of a window needed 70% CGM coverage, with the fall-back to another window counted (MC, 2026-12-03); aggregates only (ran and filed 2026-12-03)
-    ("one_window_per_user_moves.sql", "none"),  # tally item 3 (D40): how many users the one-window rule and the stable-period fallback move; run after a staging run on the code of 2026-12-04; aggregates only
+    # ("one_window_per_user_moves.sql", "none"),  # tally item 3 (D40): how many users the one-window rule and the stable-period fallback move; run after a staging run on the code of 2026-12-04; aggregates only
+    # ("preset_values_during_physical_activity.sql", "none"),  # can presets be read during physical activity: activity records, Loop's workout override, exercise-like preset names, the values in effect, and overrides started before or during a workout (MC, 2026-12-07); aggregates only (third version ran and filed 2026-12-08 04:13Z)
+    # ("rfai_insulin_model_check.sql", "none"),  # skipped by MC 2026-12-07, not run; which insulin model Loop applied on days of each insulin type: doses with no insulin type on typed days, and the pump-settings model of Fiasp and Lyumjev users (MC, 2026-12-07); aggregates only
+    ("settings_and_preset_record_ties.sql", "none"),  # how many pump settings and preset activation records tie on the creation time with different values, before the rule or the text is decided (MC, 2026-12-08)
 ]
 
 

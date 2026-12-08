@@ -81,8 +81,20 @@ def test_rfai_files_parse():
     assert cohort_views in probe_text, "autobolus-detection probe's cohort views drifted from rfai_insulin_type_by_age.sql"
 
 
+def test_preset_values_during_physical_activity_parses():
+    """The physical-activity probe (2026-12-07): results 0 to 9, and its three scratch tables
+    are dropped at the end."""
+    path = os.path.join(ROOT, "exploratory", "preset_values_during_physical_activity.sql")
+    kinds = _kinds(path)
+    assert [l for k, l in kinds if k == "result"] == [str(n) for n in range(10)], kinds
+    statements = split_statements(open(path, encoding="utf-8").read())
+    for table in ("pva_activity", "pva_override_windows", "pva_activity_overrides"):
+        assert f"DROP TABLE IF EXISTS dev.fda_510k_rwd.{table}" in statements[-3:], table
+
+
 if __name__ == "__main__":
     test_split_ignores_comment_semicolons()
     test_labels_follow_comment_convention()
     test_rfai_files_parse()
+    test_preset_values_during_physical_activity_parses()
     print("test_export_sql_results_to_csv: all checks passed")
