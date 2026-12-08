@@ -371,8 +371,9 @@ def _stacked_panel(ax, info: dict, label: str):
     return ax.get_legend_handles_labels()
 
 
-def _stacked_figure(frames: dict, cats, suptitle: str):
-    """One 2x2 stacked-ranges figure over four categories."""
+def _stacked_figure(frames: dict, cats):
+    """One 2x2 stacked-ranges figure over four categories. Each panel's
+    label is its category and member count."""
     fig, axes = plt.subplots(2, 2, figsize=(14, 12))
     legend_handles = None
     for ax, (key, label) in zip(axes.flat, cats):
@@ -390,25 +391,18 @@ def _stacked_figure(frames: dict, cats, suptitle: str):
                    fontsize=FONT["annotation"],
                    title_fontsize=FONT["annotation"], frameon=False,
                    bbox_to_anchor=(0.5, -0.015))
-    fig.suptitle(suptitle, fontsize=FONT["suptitle"], y=0.995)
-    fig.tight_layout(rect=[0, 0.02, 1, 0.93])
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    # The bottom of the layout stays reserved for the band legend.
+    fig.tight_layout(rect=[0, 0.02, 1, 1])
     return fig
 
 
 def create_figure_stacked_marginals(frames: dict):
-    return _stacked_figure(
-        frames, CATEGORIES[:N_MARGINALS],
-        "Whole-segment glycemic ranges — extreme-preset marginals\n"
-        "(nA/nC = active in that segment / carried from another segment)",
-    )
+    return _stacked_figure(frames, CATEGORIES[:N_MARGINALS])
 
 
 def create_figure_stacked_grid(frames: dict):
-    return _stacked_figure(
-        frames, CATEGORIES[N_MARGINALS:],
-        "Whole-segment glycemic ranges — joint needs × target grid cells\n"
-        "(nA/nC = active in that segment / carried from another segment)",
-    )
+    return _stacked_figure(frames, CATEGORIES[N_MARGINALS:])
 
 
 def _grouped_violin_panel(ax, frames: dict, cats, col: str, title: str):
@@ -484,7 +478,9 @@ def _grouped_violin_panel(ax, frames: dict, cats, col: str, title: str):
     ax.tick_params(axis="y", labelsize=FONT["tick"])
 
 
-def _create_panel_figure(frames: dict, cats, panels, suptitle: str):
+def _create_panel_figure(frames: dict, cats, panels):
+    """One grouped violin panel per endpoint, stacked in one column. Each
+    panel's label is its endpoint: the panels carry no y-axis label."""
     fig, axes = plt.subplots(len(panels), 1,
                              figsize=(11.5, 4.8 * len(panels)))
     for ax, (title, col) in zip(np.atleast_1d(axes), panels):
@@ -502,41 +498,30 @@ def _create_panel_figure(frames: dict, cats, panels, suptitle: str):
     fig.legend(handles=handles, loc="lower center", ncol=3,
                fontsize=FONT["annotation"], frameon=False,
                bbox_to_anchor=(0.5, -0.005))
-    fig.suptitle(suptitle, fontsize=FONT["suptitle"])
-    fig.tight_layout(rect=[0, 0.015, 1, 0.97], h_pad=2.5)
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    # The bottom of the layout stays reserved for the marker legend.
+    fig.tight_layout(rect=[0, 0.015, 1, 1], h_pad=2.5)
     return fig
 
 
 def create_figure_violin_ts_marginals(frames: dict):
     return _create_panel_figure(
-        frames, CATEGORIES[:N_MARGINALS], FIG_TARGET_SAFETY,
-        "Whole-segment time in range & hypoglycemia — extreme-preset "
-        "marginals (per user)",
-    )
+        frames, CATEGORIES[:N_MARGINALS], FIG_TARGET_SAFETY)
 
 
 def create_figure_violin_ts_grid(frames: dict):
     return _create_panel_figure(
-        frames, CATEGORIES[N_MARGINALS:], FIG_TARGET_SAFETY,
-        "Whole-segment time in range & hypoglycemia — joint needs × target "
-        "grid cells (per user)",
-    )
+        frames, CATEGORIES[N_MARGINALS:], FIG_TARGET_SAFETY)
 
 
 def create_figure_violin_ho_marginals(frames: dict):
     return _create_panel_figure(
-        frames, CATEGORIES[:N_MARGINALS], FIG_HYPER_OVERALL,
-        "Whole-segment hyperglycemia & overall glycemia — extreme-preset "
-        "marginals (per user)",
-    )
+        frames, CATEGORIES[:N_MARGINALS], FIG_HYPER_OVERALL)
 
 
 def create_figure_violin_ho_grid(frames: dict):
     return _create_panel_figure(
-        frames, CATEGORIES[N_MARGINALS:], FIG_HYPER_OVERALL,
-        "Whole-segment hyperglycemia & overall glycemia — joint needs × "
-        "target grid cells (per user)",
-    )
+        frames, CATEGORIES[N_MARGINALS:], FIG_HYPER_OVERALL)
 
 
 # =============================================================================

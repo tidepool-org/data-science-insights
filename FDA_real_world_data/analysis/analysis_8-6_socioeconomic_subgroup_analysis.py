@@ -46,8 +46,8 @@ from utils.data_loading import load_stable_cohort
 OUTPUT_DIR = "outputs/analysis_8_6"
 
 ENDPOINT_COLS = [
-    "tir", "tbr", "tbr_very_low", "tar", "tar_very_high",
-    "mean_glucose", "cv", "hypo_events", "cbg_count",
+    "tir", "tbr", "tbr_very_low", "hypo_events", "tar", "tar_very_high",
+    "mean_glucose", "cv", "cbg_count",
 ]
 
 # Subgroup figures (rendered from the partner's returned summary CSV).
@@ -142,9 +142,11 @@ def create_figure_8_6(
     ylabel: str,
     fname: str,
     output_dir: str,
-    letter: str,
 ):
-    """Render one metric across all 5 subgroups (each as a 2-box panel)."""
+    """Render one metric across all 5 subgroups (each as a 2-box panel).
+
+    Each panel is labelled with its subgroup and the shared y axis with the
+    metric; the image carries no figure title or number."""
     fig, axes = plt.subplots(1, len(SUBGROUP_ORDER), figsize=(15, 5), sharey=True)
 
     for ax, (subgroup, display) in zip(axes, SUBGROUP_ORDER):
@@ -160,11 +162,14 @@ def create_figure_8_6(
             ax.set_title(display, fontsize=FONT["title"], fontweight="bold")
             continue
 
-        # Whiskers collapsed to q1/q3 — the CSV doesn't carry min/max, so the
-        # figure shows IQR + median only.
+        # Whiskers run to the minimum and maximum when the partner's file carries them (the
+        # workbook of 2026-05-15 does, and the issued figures show them); a file with no such
+        # columns gives the interquartile range and the median only.
+        has_range = {"min", "max"}.issubset(rows.columns) and rows[["min", "max"]].notna().all().all()
         boxes = [
             {"med": r["median"], "q1": r["q1"], "q3": r["q3"],
-             "whislo": r["q1"], "whishi": r["q3"], "fliers": []}
+             "whislo": r["min"] if has_range else r["q1"],
+             "whishi": r["max"] if has_range else r["q3"], "fliers": []}
             for _, r in rows.iterrows()
         ]
         bp = ax.bxp(boxes, positions=[0, 1], widths=0.5,
@@ -180,8 +185,7 @@ def create_figure_8_6(
         ax.grid(axis="y", alpha=0.3)
 
     axes[0].set_ylabel(ylabel, fontsize=FONT["axis_label"])
-    plt.suptitle(f"Figure 8.6{letter}: {ylabel} by Subgroup",
-                 fontsize=FONT["suptitle"], fontweight="bold", y=1.02)
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
 
     path = os.path.join(output_dir, fname)
@@ -201,8 +205,8 @@ def render_subgroup_figures(csv_path: str, output_dir: str = OUTPUT_DIR):
     stats_df = load_subgroup_stats(csv_path)
 
     print(f"\nRendering {len(METRICS)} figures...")
-    for letter, (key, ylabel, fname) in zip("abc", METRICS):
-        create_figure_8_6(stats_df, key, ylabel, fname, output_dir, letter)
+    for key, ylabel, fname in METRICS:
+        create_figure_8_6(stats_df, key, ylabel, fname, output_dir)
 
     print("\n" + "=" * 60)
     print(f"Outputs saved to: {output_dir}/")

@@ -13,8 +13,8 @@ Rev 02 cohort frame, and checks that:
   user counts list every diagnosis group;
 - the rule list the script withholds the rate key from is the staging's;
 - analysis 8-1's full output set is written for the cohort without the
-  rate-key-dependent windows, every group counted and the figures titled
-  with the cohort.
+  rate-key-dependent windows, every group counted and every figure carrying
+  the cohort's note as its bottom line, with no title.
 
 pytest-free (the run_all_tests.py convention): assertions run from __main__.
 
@@ -182,8 +182,21 @@ def test_withheld_rule_list_is_the_stagings():
 
 def test_analysis_8_1_outputs_for_the_cohort_without_the_tag():
     # kept: u0, u1, u2, u6, u7 (type1), u8 (lada), u9 (unknown); dropped: u3, u4, u5
+    # every figure as it stands when it is saved: the texts drawn on the figure itself
+    # (a title over the panels and the cohort note are both among them)
+    figure_texts = {}
+    save = sens.analysis_8_1.plt.savefig
+
+    def record_then_save(path, *args, **kwargs):
+        figure_texts[os.path.basename(path)] = [text.get_text() for text in sens.analysis_8_1.plt.gcf().texts]
+        return save(path, *args, **kwargs)
+
     with tempfile.TemporaryDirectory() as out:
-        results = sens.write_analysis_8_1_without_rate_key(flagged(), out)
+        sens.analysis_8_1.plt.savefig = record_then_save
+        try:
+            results = sens.write_analysis_8_1_without_rate_key(flagged(), out)
+        finally:
+            sens.analysis_8_1.plt.savefig = save
         written = sorted(os.listdir(out))
         assert written == [
             "figure_8_1a_paired_differences_by_diagnosis_group_i.png",
@@ -216,9 +229,10 @@ def test_analysis_8_1_outputs_for_the_cohort_without_the_tag():
         by_series = pd.read_csv(os.path.join(out, "table_8_1a_parametric_by_diagnosis_group.csv"))
         lada = by_series[by_series["Series"] == "LADA"]
         assert set(lada["N"]) == {1} and set(lada["Drawn"]) == {0}, "one LADA user: a count, no statistic"
-    assert sens.analysis_8_1.titled("Figure", sens.WITHOUT_RATE_KEY_COHORT_NOTE).endswith(sens.WITHOUT_RATE_KEY_COHORT_NOTE)
-    assert sens.analysis_8_1.titled("Figure", "") == "Figure", "the production run's titles are unchanged"
-    print("PASS: analysis 8-1's output set for the cohort without the tag, LADA counted apart")
+    assert sorted(figure_texts) == [name for name in written if name.endswith(".png")]
+    for name, texts in figure_texts.items():
+        assert texts == [sens.WITHOUT_RATE_KEY_COHORT_NOTE], f"{name}: the cohort note alone, no title: {texts}"
+    print("PASS: analysis 8-1's output set for the cohort without the tag, LADA counted apart, the cohort note on every figure")
 
 
 if __name__ == "__main__":

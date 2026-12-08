@@ -346,14 +346,7 @@ def create_figure_8_5a(df: pd.DataFrame, output_path: str):
         info = SUBGROUPS[sg_col]
         cats = info["categories"]
 
-        groups      = [df.loc[df[sg_col] == cat, "delta_tir"].dropna().values for cat in cats]
-        between_res = compute_between_subgroup_stats(
-            [df.loc[df[sg_col] == cat, "delta_tir"] for cat in cats]
-        )
-        p_str = (
-            f"ANOVA {format_p(between_res['p_anova'])}  "
-            f"KW {format_p(between_res['p_kruskal'])}"
-        )
+        groups = [df.loc[df[sg_col] == cat, "delta_tir"].dropna().values for cat in cats]
 
         # Boxplots
         bp = ax.boxplot(
@@ -378,19 +371,18 @@ def create_figure_8_5a(df: pd.DataFrame, output_path: str):
                 alpha=0.35, s=15, zorder=3,
             )
 
+        # The dashed line marks no change.
         ax.axhline(0, color=COLORS_ACCENT, ls="--", lw=1.5, alpha=0.7)
         ax.set_xticks(range(len(cats)))
         ax.set_xticklabels(cats, fontsize=FONT["tick"], rotation=20, ha="right")
         ax.set_ylabel("ΔTIR (Autobolus − Temp Basal, %)", fontsize=FONT["axis_label"])
-        ax.set_title(f"{info['label']}\n{p_str}", fontsize=FONT["title"], fontweight="bold")
+        # The panel label names the demographic factor; the between-subgroup
+        # tests and the significance level are in Table 8.5c.
+        ax.set_title(info["label"], fontsize=FONT["title"], fontweight="bold")
         ax.tick_params(axis="y", labelsize=FONT["tick"])
         ax.grid(axis="y", alpha=0.3)
 
-    plt.suptitle(
-        "Figure 8.5a: Change in Time-in-Range by Demographic Subgroup\n"
-        f"Bonferroni-corrected α = {ALPHA_BONFERRONI:.3f}; dashed line at 0",
-        fontsize=FONT["suptitle"], fontweight="bold", y=1.03,
-    )
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()
@@ -429,13 +421,6 @@ def create_figure_8_5b(df: pd.DataFrame, output_path: str):
             cats = info["categories"]
 
             groups = [df.loc[df[sg_col] == cat, delta_col].dropna().values for cat in cats]
-            between_res = compute_between_subgroup_stats(
-                [df.loc[df[sg_col] == cat, delta_col] for cat in cats]
-            )
-            p_str = (
-                f"ANOVA {format_p(between_res['p_anova'])}  "
-                f"KW {format_p(between_res['p_kruskal'])}"
-            )
 
             bp = ax.boxplot(
                 groups,
@@ -457,17 +442,13 @@ def create_figure_8_5b(df: pd.DataFrame, output_path: str):
                 f"Δ {outcome_name}\n(Autobolus − Temp Basal, {unit})",
                 fontsize=FONT["axis_label"] - 1,
             )
-            ax.set_title(
-                f"{outcome_name} | {info['label']}\n{p_str}",
-                fontsize=FONT["title"] - 1, fontweight="bold",
-            )
+            # The panel label names the demographic factor alone: the y label
+            # already names the outcome, and no test result is drawn.
+            ax.set_title(info["label"], fontsize=FONT["title"] - 1, fontweight="bold")
             ax.tick_params(axis="y", labelsize=FONT["tick"])
             ax.grid(axis="y", alpha=0.3)
 
-    plt.suptitle(
-        "Figure 8.5b: Safety Outcome Changes by Demographic Subgroup",
-        fontsize=FONT["suptitle"], fontweight="bold", y=1.02,
-    )
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()
@@ -513,10 +494,7 @@ def create_figure_8_5c(df: pd.DataFrame, output_path: str):
         ax.grid(axis="y", alpha=0.3)
         ax.set_ylim(0, max(counts) * 1.2 if counts else 1)
 
-    plt.suptitle(
-        "Figure 8.5c: Demographic Distribution of Eligible Users",
-        fontsize=FONT["suptitle"], fontweight="bold", y=1.02,
-    )
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()

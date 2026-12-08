@@ -41,8 +41,10 @@ from scipy.stats import beta as beta_dist
 
 from utils.constants import COLORS_ACCENT, COLORS_PRIMARY, COLORS_SECONDARY, FONT
 from utils.data_loading import load_durability_cohort
+from utils.spark_frames import to_pandas
 
 OUTPUT_DIR = "outputs/analysis_8_7"
+COUNT_LABEL_HEADROOM = 0.10   # share of the y range added above the tallest box of Figure 8.7d for its count label
 
 # Subgroup figure (figure 8.7d) — partner returns one row per (subgroup, level)
 # with N, NumDiscontinued, PropDiscontinued, and a Bonferroni-corrected CI on
@@ -83,7 +85,7 @@ def load_event_times(spark, qualified_user_ids: set, table_suffix: str = "") -> 
     `is_event_week` row flag, so that terminal-dropoff events (whose week may
     fall outside any data-containing week) are not lost.
     """
-    df = spark.table(f"dev.fda_510k_rwd.autobolus_event_times{table_suffix}").toPandas()
+    df = to_pandas(spark.table(f"dev.fda_510k_rwd.autobolus_event_times{table_suffix}"))
     df = df[df["_userId"].isin(qualified_user_ids)]
 
     summary = df.groupby("_userId").agg(
@@ -261,7 +263,7 @@ def create_figure_8_7a(df: pd.DataFrame, filepath: str):
         )
 
     ax.set_ylabel("Proportion of Users (%)", fontsize=FONT["axis_label"])
-    ax.set_title("Autobolus Adoption Durability", fontsize=FONT["title"])
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     ax.set_xticks([0])
     ax.set_xticklabels(["All Users"], fontsize=FONT["tick"])
     ax.set_ylim(0, 105)
@@ -293,8 +295,11 @@ def create_figure_8_7b(events: pd.DataFrame, filepath: str):
 
     fig, ax = plt.subplots(figsize=(8, 5))
 
-    # Step function for survival curve
-    ax.step(km_times, km_surv * 100, where="post", color=COLORS_PRIMARY, lw=2)
+    # Step function for survival curve. Its legend entry names the estimate,
+    # which the title held until 2026-12-08 and which tells this figure from
+    # the fixed-denominator curve of Figure 8.7c.
+    ax.step(km_times, km_surv * 100, where="post", color=COLORS_PRIMARY, lw=2,
+            label="Kaplan-Meier estimate")
     ax.fill_between(
         km_times, km_lo * 100, km_hi * 100,
         step="post", alpha=0.2, color=COLORS_PRIMARY, label="95% CI",
@@ -302,10 +307,7 @@ def create_figure_8_7b(events: pd.DataFrame, filepath: str):
 
     ax.set_xlabel("Weeks Since Autobolus Adoption", fontsize=FONT["axis_label"])
     ax.set_ylabel("Users Remaining on Autobolus (%)", fontsize=FONT["axis_label"])
-    ax.set_title(
-        "Autobolus Retention Curve (Kaplan-Meier Estimate)",
-        fontsize=FONT["title"],
-    )
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     ax.set_ylim(0, 105)
     ax.set_xlim(left=0)
     ax.tick_params(axis="both", labelsize=FONT["tick"])
@@ -338,10 +340,7 @@ def create_figure_8_7c(events: pd.DataFrame, filepath: str):
 
     ax.set_xlabel("Weeks Since Autobolus Adoption", fontsize=FONT["axis_label"])
     ax.set_ylabel("Users Remaining on Autobolus (%)", fontsize=FONT["axis_label"])
-    ax.set_title(
-        "Autobolus Retention — Fixed Denominator (No Censoring Adjustment)",
-        fontsize=FONT["title"],
-    )
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     ax.set_ylim(0, 105)
     ax.set_xlim(left=0)
     ax.tick_params(axis="both", labelsize=FONT["tick"])
@@ -489,7 +488,9 @@ def create_figure_8_7d(stats_df: pd.DataFrame, filepath: str):
     One panel per subgroup, two boxes per panel: each box is centered at the
     point-estimate proportion (`PropDiscontinued`), with whiskers collapsed to
     the 95% Clopper-Pearson CI bounds computed from `N` and `NumDiscontinued`.
-    p-value (Barnard's, Bonferroni-corrected) annotated in each panel title.
+    Each panel is labelled with its subgroup. No p-value is drawn: the
+    partner's `pValue` column (Barnard's, Bonferroni-corrected) belongs in the
+    table, and what the box means belongs in the caption.
     """
     fig, axes = plt.subplots(1, len(SUBGROUP_ORDER), figsize=(15, 5), sharey=True)
 
@@ -527,18 +528,15 @@ def create_figure_8_7d(stats_df: pd.DataFrame, filepath: str):
                            fontsize=FONT["tick"], rotation=15, ha="right")
         ax.tick_params(axis="y", labelsize=FONT["tick"])
 
-        p_val = rows["pValue"].dropna()
-        p_str = f"p = {p_val.iloc[0]:.3f}" if len(p_val) else ""
-        title = display if not p_str else f"{display}\n{p_str}"
-        ax.set_title(title, fontsize=FONT["title"], fontweight="bold")
+        ax.set_title(display, fontsize=FONT["title"], fontweight="bold")
         ax.grid(axis="y", alpha=0.3)
 
+    # room above the tallest box for its count label, so the count stays clear of the panel label
+    lowest, highest = axes[0].get_ylim()
+    axes[0].set_ylim(lowest, highest + COUNT_LABEL_HEADROOM * (highest - lowest))
+
     axes[0].set_ylabel("Discontinuation Rate", fontsize=FONT["axis_label"])
-    plt.suptitle(
-        "Figure 8.7d: Discontinuation Rate by Demographic Subgroup\n"
-        "(box = point estimate ± 95% Clopper-Pearson CI)",
-        fontsize=FONT["suptitle"], fontweight="bold", y=1.02,
-    )
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
 
     plt.savefig(filepath, dpi=300, bbox_inches="tight")

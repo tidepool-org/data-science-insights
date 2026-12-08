@@ -397,7 +397,12 @@ CONTENTS_INDENT = "    "
 LABEL = r"[0-9]+(?:\.[0-9]+)?[a-z]?(?:-(?:expanded|Adult|Pediatric))?"
 LABEL_JOIN = r"(?:, and |, | and |–|/)"
 LABEL_REFERENCE = re.compile(rf"\b(Tables?|Figures?) ({LABEL}(?:{LABEL_JOIN}(?:(?:Tables?|Figures?) )?{LABEL})*)")
-CAPTION_LINE = re.compile(rf"^(?:!\[[^\]]*\]\([^)]*\))?\**(Table|Figure) ({LABEL})\b")   # a caption may follow its picture on one line
+CAPTION_PART = r'(?: (?:\((?:i|ii|iii|iv|v|vi)\)|\[\((?:i|ii|iii|iv|v|vi)\)\]\{custom-style="\w+"\}))?'   # " (ii)", plain or inside a draft mark
+# a caption opens its own line: the kind, the label, the part if any, and a full stop, with or without the bold marks.
+# The full stop keeps a sentence that opens with "Table 3 lists" from being taken for a caption.
+CAPTION_LINE = re.compile(rf"^\**(Table|Figure) ({LABEL})({CAPTION_PART})\.\**(?= |$)")   # the third group is the part, or empty
+CAPTION_ON_A_PICTURE_LINE = re.compile(rf"^!\[[^\]]*\]\([^)]*\)(?:\{{[^}}]*\}})?\s*\**(?:Table|Figure) {LABEL}\b")
+PLAIN_CAPTION_LABEL = re.compile(rf"^(?:Table|Figure) {LABEL}{CAPTION_PART}\.(?= |$)")   # the label of a caption with no bold marks
 PROTECTED_MARK = ""                # stands for a section mark that must stay as written
 GENERAL_ALLOWED = [
     r"\bSections? [0-9]+(\.[0-9]+)*((, and |, | and | to |–|/)(Section )?[0-9]+(\.[0-9]+)*)* ## cross-references to sections of this document, written by the builder",
@@ -490,7 +495,8 @@ def lay_out(document, layout, bodies):
     """One document written from the prose of others, under its own headings and numbers.
 
     `layout` (sections/<document>/layout.json) is a tree. A node has a `heading` and `items`;
-    an item is another node, `{"text": ...}` (a paragraph of this document's own), or
+    an item is another node, `{"text": ...}` (a paragraph of this document's own; with
+    "owner": "<document>" its § references resolve through that document's targets), or
     `{"take": "<document>/<section>", "from": "<first words of a heading there>"}`, which
     places the prose under that heading here: the source heading is dropped ("as": "text", the
     default) or kept without its old number as a heading one level down ("as": "child").
@@ -502,8 +508,9 @@ def lay_out(document, layout, bodies):
     Numbers are this document's own. Sections are numbered by position, appendices lettered.
     Each owner's old cross-references are rewritten from `references[owner]`: `targets` maps an
     old section number to the source heading it meant (in another document's section where the
-    passage has been replaced: "<document>/<section>#<heading>"), and the builder writes the number
-    that heading has here; `rules` are the phrases that need a hand-written replacement. Tables and
+    passage has been replaced: "<document>/<section>#<heading>"; a heading the layout writes itself,
+    such as a chapter of the Test Methods: "layout#<title>", or "layout#<parent>/<title>" when the
+    title repeats), and the builder writes the number that heading has here; `rules` are the phrases that need a hand-written replacement. Tables and
     figures are numbered in the order their captions appear, and every mention follows its
     caption; `label_corrections` holds a mention that names a label with no caption. A label
     or section the text gives to the plan (`plan_label_prefixes`, a mark after the plan's
@@ -519,6 +526,7 @@ def lay_out(document, layout, bodies):
     sources = {name: SourceSection(name, body) for name, body in bodies.items()}
     records = []            # ("heading", depth, number, title, owner, identifier) or ("line", text, owner, in_fence)
     counters, placed_headings = [0] * (DEEPEST_HEADING + 1), {}
+    layout_headings = {}    # "Parent/Child" path of each heading the layout itself writes -> (number, in appendix)
     state = {"appendix": False, "letters": 0, "identifiers": 0}
 
     def emit_heading(depth, title, owner, source=None):
@@ -568,16 +576,21 @@ def lay_out(document, layout, bodies):
                 continue
             records.append(("line", line, owner, in_fence or bool(CODE_FENCE.match(line))))
 
-    def walk(node, depth):
+    def walk(node, depth, path=()):
         if depth == 1:
             if node.get("appendix") and not state["appendix"]:
                 state["appendix"], counters[1] = True, 0
         number = emit_heading(depth, node["heading"], document)
+        path = path + (node["heading"],)
+        layout_headings["/".join(path)] = (number, state["appendix"])
         for item in node["items"]:
             if "heading" in item:
-                walk(item, depth + 1)
+                walk(item, depth + 1, path)
             elif "text" in item:
-                records.extend([("line", "", document, False), ("line", item["text"], document, False), ("line", "", document, False)])
+                # a text the layout writes is rewritten like a source of the document it names as "owner",
+                # so its § references resolve through that document's targets
+                writer = item.get("owner", document)
+                records.extend([("line", "", writer, False), ("line", item["text"], writer, False), ("line", "", writer, False)])
             else:
                 place(item, depth, (number, state["appendix"]))
 
@@ -604,6 +617,14 @@ def lay_out(document, layout, bodies):
             report["unresolved_sections"].append((owner, old))
             return None
         section, words = target.split("#", 1)
+        if section == "layout":
+            # a heading the layout writes itself, such as a chapter of the Test Methods: named by its
+            # title when no other layout heading ends with that title, else by its "Parent/Child" path
+            found = [key for key in layout_headings if key == words or key.endswith("/" + words)]
+            if len(found) != 1:
+                raise ValueError(f"{owner}: the target of old section {old}, '{target}', names {len(found)} layout headings; it must name one")
+            number, in_appendix = layout_headings[found[0]]
+            return number if bare else (f"Appendix {number}" if in_appendix else f"Section {number}")
         # a target may name a section of another document ("<document>/<section>#<heading>"): the
         # passage an old number meant has been replaced by one written elsewhere
         taken = section if "/" in section else f"{owner}/{section}"
@@ -665,14 +686,31 @@ def lay_out(document, layout, bodies):
                 text = outside_code(text, lambda part: reword_terms(rewrite_sections(owner, part)))
             rewritten.append((kind, text, owner, in_fence))
 
-    # ---- tables and figures, numbered in the order of their captions
-    new_label, next_number = {}, {"Table": 0, "Figure": 0}
+    # ---- tables and figures: each caption on a line of its own with a bold label (MC, 2026-12-08), numbered in the order of the captions
+    for index, record in enumerate(rewritten):
+        if record[0] == "line" and not record[3]:
+            if CAPTION_ON_A_PICTURE_LINE.match(record[1]):
+                raise ValueError(f"{record[2]}: a caption shares a line with its picture, so it would not be numbered or checked; "
+                                 f"put the caption on a line of its own after a blank line: {record[1][:120]!r}")
+            if PLAIN_CAPTION_LABEL.match(record[1]):
+                rewritten[index] = (record[0], PLAIN_CAPTION_LABEL.sub(lambda label: f"**{label.group(0)}**", record[1]), record[2], record[3])
+    # Every caption takes a number of its own, the parts (i), (ii) of one source label included (MC, 2026-12-08:
+    # "drop the ii and just make everything sequential"). A reference to a label with parts names all its numbers.
+    caption_number, new_label, next_number = {}, {}, {"Table": 0, "Figure": 0}
     for record in rewritten:
         if record[0] == "line" and not record[3] and CAPTION_LINE.match(record[1]):
-            kind, old = CAPTION_LINE.match(record[1]).groups()
-            if (record[2], kind, old) not in new_label:
+            kind, old, part = CAPTION_LINE.match(record[1]).groups()
+            part = re.sub(r"[^ivx]", "", part.split("]")[0])   # " [(ii)]{custom-style=...}" and " (ii)" both give "ii"
+            if (record[2], kind, old, part) not in caption_number:
                 next_number[kind] += 1
-                new_label[(record[2], kind, old)] = str(next_number[kind])
+                caption_number[(record[2], kind, old, part)] = next_number[kind]
+                new_label.setdefault((record[2], kind, old), []).append(next_number[kind])
+
+    def numbers_in_words(numbers):
+        """'16' for one caption, '16 and 17' for two parts, '16–18' for more."""
+        if len(numbers) == 1:
+            return str(numbers[0])
+        return f"{numbers[0]} and {numbers[1]}" if len(numbers) == 2 else f"{numbers[0]}–{numbers[-1]}"
 
     def rewrite_labels(owner, text):
         rules = layout["references"][owner]
@@ -683,6 +721,7 @@ def lay_out(document, layout, bodies):
                 report["plan_labels_left"].append((owner, match.group(0)))
                 return match.group(0)
             kind = match.group(1).rstrip("s")
+            several = [False]   # whether a label of this reference stands for more than one caption
 
             def one(token):
                 nonlocal kind
@@ -694,12 +733,21 @@ def lay_out(document, layout, bodies):
                 if new is None:
                     report["unresolved_labels"].append((owner, f"{kind} {token.group(2)}"))
                     return token.group(0)
-                return new
+                several[0] = several[0] or len(new) > 1
+                return numbers_in_words(new)
             body = re.sub(rf"(Tables?|Figures?)|({LABEL})", one, match.group(2))
             if "–" in match.group(2):
                 report["ranges"].append((owner, match.group(0), f"{match.group(1)} {body}"))
-            return f"{match.group(1)} {body}"
+            word = match.group(1) + "s" if several[0] and not match.group(1).endswith("s") else match.group(1)
+            return f"{word} {body}"
         return LABEL_REFERENCE.sub(group, text)
+
+    def rewrite_caption(owner, text):
+        """A caption line under its own number: '**Table 17.**' and the title, the part mark dropped."""
+        match = CAPTION_LINE.match(text)
+        kind, old, part = match.groups()
+        number = caption_number[(owner, kind, old, re.sub(r"[^ivx]", "", part.split("]")[0]))]
+        return f"**{kind} {number}.**" + outside_code(text[match.end():], lambda piece: rewrite_labels(owner, piece))
 
     chapters, current, allowed = [], None, list(GENERAL_ALLOWED)
     contents = [f"# {layout['contents']['heading']}", "", layout["contents"]["note"], ""]
@@ -718,10 +766,15 @@ def lay_out(document, layout, bodies):
                 contents.append(CONTENTS_INDENT * (depth - 1) + f"- [{'**' + shown + '**' if depth == 1 else shown}](#{identifier})")
         else:
             kind, text, owner, in_fence = record
-            current.append(text if in_fence or owner not in owners else outside_code(text, lambda part: rewrite_labels(owner, part)))
+            if in_fence or owner not in owners:
+                current.append(text)
+            elif CAPTION_LINE.match(text):
+                current.append(rewrite_caption(owner, text))
+            else:
+                current.append(outside_code(text, lambda part: rewrite_labels(owner, part)))
     report["tables"], report["figures"], report["headings"] = next_number["Table"], next_number["Figure"], state["identifiers"]
     report["terms"] = terms
-    report["labels"] = {f"{owner} {kind} {old}": f"{kind} {new}" for (owner, kind, old), new in new_label.items()}
+    report["labels"] = {f"{owner} {kind} {old}{' (' + part + ')' if part else ''}": f"{kind} {number}" for (owner, kind, old, part), number in caption_number.items()}
     report["sections"] = {f"{name} | {text}": ("Appendix " if in_appendix else "Section ") + number for (name, text), (number, in_appendix) in placed_headings.items()}
     return ([(CONTENTS_CHAPTER, "\n".join(contents) + "\n")] + [(name, "\n".join(lines) + "\n") for name, lines in chapters], sorted(set(allowed)), report)
 

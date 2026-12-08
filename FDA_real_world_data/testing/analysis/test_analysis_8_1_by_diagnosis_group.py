@@ -7,7 +7,10 @@ returns it, with every diagnosis group present, and checks that:
 - Table 8.1a is produced once per series of DIAGNOSIS_SERIES, with the series'
   users counted; the LADA series is both LADA groups; a series below
   MIN_USERS_PER_SERIES carries its N and no statistic;
-- the two figures are written, with and without a thin series;
+- the two figures are written, with and without a thin series, with no title
+  and no statistic in the image;
+- write_outputs draws a cohort note as one small grey line at the bottom left
+  of every figure and nothing else on the figure, and no line without a note;
 - the Python diagnosis-group twin agrees with the SQL CASE of the Step 1
   files on every combination of diagnosis and LADA flag.
 
@@ -17,6 +20,7 @@ Run locally:
     /Users/mconn/miniconda3/envs/tidepool-data-science-simulator-dev/bin/python \\
         FDA_real_world_data/testing/analysis/test_analysis_8_1_by_diagnosis_group.py
 """
+import contextlib
 import importlib.util
 import os
 import re
@@ -40,6 +44,48 @@ _spec = importlib.util.spec_from_file_location(
                  "analysis_8-1_comparative_clinical_performance_and_safety_of_autobolus_vs_temporary_basal_dosing_strategies.py"))
 a81 = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(a81)
+
+
+@contextlib.contextmanager
+def figures_as_saved(analysis):
+    """Record every figure the analysis saves, as it stands at the save: the
+    file name, the texts drawn on the figure itself (a title over the panels
+    and the cohort note are both among them), each panel's label, and each
+    legend's entries. Yields the list the records are appended to."""
+    saved = []
+    save = analysis.plt.savefig
+
+    def record_then_save(path, *args, **kwargs):
+        figure = analysis.plt.gcf()
+        saved.append({
+            "file": os.path.basename(path),
+            "figure_texts": [(text.get_text(), text.get_position(), text.get_ha(), text.get_color(), text.get_fontsize())
+                             for text in figure.texts],
+            "panel_labels": [ax.get_title() for ax in figure.axes],
+            "legend_entries": [[entry.get_text() for entry in ax.get_legend().get_texts()]
+                               for ax in figure.axes if ax.get_legend() is not None],
+        })
+        return save(path, *args, **kwargs)
+
+    analysis.plt.savefig = record_then_save
+    try:
+        yield saved
+    finally:
+        analysis.plt.savefig = save
+
+
+def assert_no_title_and_no_statistic(figure):
+    """A saved figure names itself nowhere in the image and draws no test
+    result: a panel label is one line, the endpoint, and a single-panel
+    figure (the stacked bars) has no label at all."""
+    for label in figure["panel_labels"]:
+        assert "Figure" not in label and "\n" not in label and "p=" not in label and "p<" not in label, (figure["file"], label)
+    if "figure_8_1c" in figure["file"]:
+        assert figure["panel_labels"] == [""], figure
+    else:
+        assert len(figure["panel_labels"]) == 4 and all(label.startswith("(") for label in figure["panel_labels"]), figure
+    for entries in figure["legend_entries"]:
+        assert not any(":" in entry or "=" in entry for entry in entries), (figure["file"], entries)
 
 
 def cohort(users_per_group, seed=0):
@@ -98,13 +144,17 @@ def test_thin_series_is_a_count_only():
 
 def test_figures_written_with_and_without_a_thin_series():
     for users in (FULL, dict(FULL, lada=2, **{"type1 with LADA label": 1})):
-        with tempfile.TemporaryDirectory() as out:
+        with tempfile.TemporaryDirectory() as out, figures_as_saved(a81) as saved:
             a81.create_figure_8_1a_by_diagnosis(cohort(users), f"{out}/figure_8_1a_by_diagnosis_group.png")
             a81.create_figure_8_1c_by_diagnosis(cohort(users), f"{out}/figure_8_1c_by_diagnosis_group.png")
             written = sorted(os.listdir(out))
             assert written == ["figure_8_1a_by_diagnosis_group_i.png", "figure_8_1a_by_diagnosis_group_ii.png",
                                "figure_8_1c_by_diagnosis_group.png"], written
-    print("PASS: both figures written, with a full and with a thin LADA series")
+        assert sorted(figure["file"] for figure in saved) == written
+        for figure in saved:
+            assert figure["figure_texts"] == [], f"no title and, without a cohort note, no line: {figure}"
+            assert_no_title_and_no_statistic(figure)
+    print("PASS: both figures written, with a full and with a thin LADA series, no title in the image")
 
 
 def test_write_by_diagnosis_outputs_names_every_file():
@@ -172,10 +222,11 @@ def test_python_group_twin_matches_the_sql_case():
 
 def test_write_outputs_writes_the_whole_set_with_a_cohort_note():
     """write_outputs is the production run's output half; another script hands
-    it a cohort and a note that becomes the last line of every figure title."""
+    it a cohort and a note that every figure carries as one small grey line at
+    its bottom left. No figure has a title, with or without the note."""
     df_all = cohort(FULL)
     df = df_all[df_all["diagnosis_group"].isin(data_loading.PRIMARY_DIAGNOSIS_GROUPS)]
-    with tempfile.TemporaryDirectory() as out:
+    with tempfile.TemporaryDirectory() as out, figures_as_saved(a81) as saved:
         results = a81.write_outputs(df, df_all, out, "Cohort cut elsewhere")
         written = sorted(os.listdir(out))
         assert len(written) == 23 and "table_8_1a_parametric.csv" in written and \
@@ -183,9 +234,30 @@ def test_write_outputs_writes_the_whole_set_with_a_cohort_note():
             "figure_8_1c_stacked_bars_type1_lada.png" in written, written
         assert set(results["table_parametric"]["N"]) == {32}, "Table 8.1a on the primary groups"
         assert results["by_diagnosis_group"][0].set_index("Diagnosis group")["N"]["lada"] == 6
-    assert a81.titled("Figure 8.1a", "Cohort cut elsewhere") == "Figure 8.1a\nCohort cut elsewhere"
-    assert a81.titled("Figure 8.1a", "") == "Figure 8.1a"
-    print("PASS: write_outputs writes the whole set, the cohort note on the titles")
+    assert sorted(figure["file"] for figure in saved) == [name for name in written if name.endswith(".png")]
+    assert len(saved) == 12
+    for figure in saved:
+        # the note is the only text on the figure itself, so there is no title over the panels
+        assert [text for text, *_ in figure["figure_texts"]] == ["Cohort cut elsewhere"], figure
+        _, (x, y), horizontal, colour, size = figure["figure_texts"][0]
+        assert x < 0.05 and y < 0.05 and horizontal == "left", f"the note is at the bottom left: {figure}"
+        assert colour == a81.COHORT_NOTE_COLOR == "#888888" and size <= a81.FONT["legend"], figure
+        assert_no_title_and_no_statistic(figure)
+    histograms = [figure for figure in saved if "figure_8_1b" in figure["file"]]
+    assert len(histograms) == 2 and all(figure["legend_entries"] == [["Zero", "Mean"]] * 4 for figure in histograms), \
+        "the mean line is named, its value is in the table"
+
+    # the production run passes no note: nothing is drawn on the figure itself
+    with tempfile.TemporaryDirectory() as out, figures_as_saved(a81) as saved:
+        a81.create_figure_8_1a(df, f"{out}/figure_8_1a_paired_differences.png")
+        a81.create_figure_8_1b(df, f"{out}/figure_8_1b_diff_histograms.png")
+        a81.create_figure_8_1c(df, f"{out}/figure_8_1c_stacked_bars.png")
+        a81.create_figure_8_1c_horizontal(df, f"{out}/figure_8_1c_stacked_bars_horizontal.png")
+    assert len(saved) == 6
+    for figure in saved:
+        assert figure["figure_texts"] == [], f"no title and no note on a production figure: {figure}"
+        assert_no_title_and_no_statistic(figure)
+    print("PASS: write_outputs writes the whole set, no title, the cohort note as the bottom line of every figure")
 
 
 def test_series_cover_every_group_once():

@@ -16,6 +16,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
+from utils.spark_frames import to_pandas
+
 spark = spark  # type: ignore[name-defined]  # noqa: F841
 
 # --- Parameters ---
@@ -23,19 +25,19 @@ AB_THRESHOLDS = np.round(np.arange(0.50, 1.01, 0.05), 2)
 DAYS_AFTER_FIRST_AB = np.arange(0, 121, 10)
 
 # --- Load data ---
-segments = spark.table("dev.fda_510k_rwd.stable_autobolus_segments").toPandas()
+segments = to_pandas(spark.table("dev.fda_510k_rwd.stable_autobolus_segments"))
 print(f"Total scored windows: {len(segments)}")
 print(f"Unique users: {segments['_userId'].nunique()}")
 
 # --- Jaeb linkage ---
-jaeb_users = spark.sql("""
+jaeb_users = to_pandas(spark.sql("""
     --begin-sql
     SELECT DISTINCT b._userId
     FROM dev.default.bddp_sample_all_2 b
     INNER JOIN dev.default.jaeb_upload_to_userid j ON b._userId = j.userid
     WHERE j.reason = 'loop'
 ;
-""").toPandas()
+"""))
 
 jaeb_user_set = set(jaeb_users["_userId"])
 print(f"Jaeb-linked users: {len(jaeb_user_set)}")
@@ -108,7 +110,7 @@ ax0.set_yticks(y_pos)
 ax0.set_yticklabels(labels, fontsize=9)
 ax0.invert_yaxis()
 ax0.set_xlabel("Number of Users")
-ax0.set_title("User Attrition by Filter Step (Jaeb vs Non-Jaeb)")
+# no title in the figure (MC, 2026-12-08)
 ax0.legend(loc="lower right")
 
 for bar, n in zip(bars_j, jaeb_counts):
@@ -154,7 +156,7 @@ ax.set_yticklabels(pivot.index)
 
 ax.set_xlabel("Autobolus Percentage Threshold")
 ax.set_ylabel("Days After First Autobolus")
-ax.set_title("Jaeb-Linked Sample Size by Stable AB Segment Criteria")
+# no title in the figure (MC, 2026-12-08)
 
 # Annotate cells
 for i in range(len(pivot.index)):
@@ -191,7 +193,7 @@ ax2.hist(jaeb_max, bins=bins, alpha=0.6, density=True, label=f"Jaeb (n={len(jaeb
 
 ax2.set_xlabel("Max Autobolus %")
 ax2.set_ylabel("Density")
-ax2.set_title("Distribution of Per-User Max Autobolus % (Jaeb vs Non-Jaeb)")
+# no title in the figure (MC, 2026-12-08)
 ax2.legend()
 ax2.set_xticks(np.arange(0, 1.1, 0.1))
 ax2.xaxis.set_major_formatter(plt.FuncFormatter(lambda x, _: f"{x:.0%}"))

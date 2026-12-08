@@ -19,7 +19,7 @@ import matplotlib.pyplot as plt
 
 # House style: larger fonts across every NMA figure. All four analyses import this module (after
 # matplotlib.use("Agg")), so this rcParams bump applies everywhere; the explicit sizes below feed
-# the panel helpers / are re-exported for suptitles so hand-set sizes scale too.
+# the panel helpers and are imported by the analyses so hand-set sizes scale too.
 mpl.rcParams.update({
     "font.size": 13,
     "axes.titlesize": 15,
@@ -29,11 +29,15 @@ mpl.rcParams.update({
     "legend.fontsize": 11,
     "figure.titlesize": 16,
 })
-SUPTITLE_FS = 15   # figure suptitles
-TITLE_FS = 14      # panel titles
+TITLE_FS = 14      # panel labels (the endpoint, the group, or the strategy a subplot shows)
 LABEL_FS = 13      # axis labels
 TICK_FS = 11       # x-group tick labels (4 multi-line groups → kept a touch smaller)
 LEGEND_FS = 10.5
+
+# y label of the panels that draw a marker with a whisker (figures 8.3g, 12.3i, 8.4a, 12.4a-c): the
+# marker is the across-user mean and the whisker its 95% confidence interval. The label is the key
+# to that encoding in the image (the figure title that used to give it is gone, MC, 2026-12-08).
+MEAN_WITH_INTERVAL_YLABEL = "Mean (95% confidence interval)"
 
 # Deterministic jitter (same seed the analyses use for bootstrap).
 BOOTSTRAP_SEED = 20260520
@@ -63,17 +67,20 @@ ENDPOINT_COLORS = {
     "hypo_events": TIDEPOOL,
 }
 
-# Two semantically-grouped 2×2 grids spanning all 8 endpoints: (key, grid title, [(col, label)]).
+# Two semantically-grouped 2×2 grids spanning all 8 endpoints: (key, [(col, label)]). The key goes
+# into the file name of a split grid: time in range and hypoglycemia first, then hyperglycemia and
+# overall glycemia. No grid name is drawn (no title in the image: the caption carries it, MC,
+# 2026-12-08).
 GRIDS = [
-    ("grid1_target_safety", "Time in range & hypoglycemia",
+    ("grid1_target_safety",
      [("tir", "Time 70-180 (%)"), ("tbr", "Time <70 (%)"),
       ("tbr_very_low", "Time <54 (%)"), ("hypo_events", "Hypo events / day")]),
-    ("grid2_hyper_overall", "Hyperglycemia & overall glycemia",
+    ("grid2_hyper_overall",
      [("tar", "Time >180 (%)"), ("tar_very_high", "Time >250 (%)"),
       ("mean_glucose", "Mean glucose (mg/dL)"), ("cv", "CV (%)")]),
 ]
-# Per-endpoint short label (panel titles), pulled from GRIDS.
-ENDPOINT_LABELS = {col: lab for _, _, eps in GRIDS for col, lab in eps}
+# Per-endpoint short label (panel labels), pulled from GRIDS.
+ENDPOINT_LABELS = {col: lab for _, eps in GRIDS for col, lab in eps}
 
 
 def endpoint_color(endpoint):
@@ -180,6 +187,8 @@ def overlay_hist_panel(ax, series, *, xlabel="", title=None, title_color=None, b
 
     series: list of (values(1-D array), legend_label, colour). A solid vertical line marks each
     series' mean; a dashed line marks 0. Edges are derived from the pooled values across series.
+    The legend names each series with its number of users; the value of the mean is in the tables,
+    not on the figure (MC, 2026-12-08).
     """
     series = [(np.asarray(v, dtype=float), lab, c) for v, lab, c in series]
     nonempty = [v for v, _, _ in series if len(v)]
@@ -188,7 +197,7 @@ def overlay_hist_panel(ax, series, *, xlabel="", title=None, title_color=None, b
     for vals, lab, color in series:
         if len(vals):
             ax.hist(vals, bins=edges, color=color, alpha=0.55, edgecolor="white",
-                    label=f"{lab} (n={len(vals)}, μ={vals.mean():.1f})")
+                    label=f"{lab} (n={len(vals)})")
             ax.axvline(float(vals.mean()), color=color, ls="-", lw=1.8)
     if zero_line:
         ax.axvline(0, color="#333333", ls="--", lw=1)
@@ -198,13 +207,7 @@ def overlay_hist_panel(ax, series, *, xlabel="", title=None, title_color=None, b
         ax.set_title(title, fontsize=TITLE_FS, color=title_color or "#000000")
 
 
-# Title→panel reservation for the merged 4×2 grid (tighter than the legacy split grids' 0.90–0.92,
-# which left a wide whitespace band above the panels). The suptitle leads the figure, then the panels.
-GRID_TOP_MERGED = 0.955
-
-
-def render_4x2_grid(panel_fn, *, fig_stem, subtitle, figsize=(12, 15.5), bottom=0.0,
-                    top=GRID_TOP_MERGED, decorate=None):
+def render_4x2_grid(panel_fn, *, fig_stem, figsize=(12, 15.5), bottom=0.0, decorate=None):
     """Render all 8 endpoints (both GRIDS, grid1 then grid2 order) as a SINGLE 4×2 figure →
     ``{f"{fig_stem}_4x2.png": fig}``.
 
@@ -213,17 +216,16 @@ def render_4x2_grid(panel_fn, *, fig_stem, subtitle, figsize=(12, 15.5), bottom=
     Dense violin grids stay split (their own builders keep the GRIDS loop).
 
     panel_fn(ax, col, label): draws one endpoint's panel. decorate(fig): optional, adds a shared
-    figure-level legend (call before layout); pair it with ``bottom`` to reserve space. The suptitle
-    leads with both grid titles + ``subtitle`` — NO baked-in "Figure X.Xy" prefix (the report caption
-    owns the figure number, so the in-image number can't contradict it).
+    figure-level legend (call before layout); pair it with ``bottom`` to reserve space. The figure
+    carries no title: the report caption names the figure and its number, and each panel is labelled
+    with its endpoint.
     """
-    eps = [ep for _, _, eps in GRIDS for ep in eps]   # 8 endpoints, grid1 (target+safety) then grid2
+    eps = [ep for _, eps in GRIDS for ep in eps]   # 8 endpoints, grid1 (target+safety) then grid2
     fig, axes = plt.subplots(4, 2, figsize=figsize)
     for ax, (col, label) in zip(axes.ravel(), eps):
         panel_fn(ax, col, label)
     if decorate is not None:
         decorate(fig)
-    head = " · ".join(t for _, t, _ in GRIDS)
-    fig.suptitle(f"{head}\n{subtitle}", fontsize=SUPTITLE_FS)
-    fig.tight_layout(rect=[0, bottom, 1, top])
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    fig.tight_layout(rect=[0, bottom, 1, 1])
     return {f"{fig_stem}_4x2.png": fig}

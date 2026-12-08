@@ -76,6 +76,7 @@ from utils.data_loading import (  # noqa: E402
     load_guardrail_group_cohort,
 )
 from utils.figures import stacked_bar_with_callouts  # noqa: E402
+from utils.spark_frames import to_pandas  # noqa: E402
 from utils.preset_characterization import (  # noqa: E402
     dist_row,
     linkage_checks,
@@ -103,15 +104,15 @@ FIG_LABELS = {"Compliant preset user": "Compliant user"}
 
 # (display label, column, decimal places) — the PLN §4 endpoint stack.
 ENDPOINTS = [
-    ("Time <54 mg/dL (%)",        "tbr_very_low",       1),
-    ("Time <70 mg/dL (%)",        "tbr",                1),
     ("Time 70–180 mg/dL (%)",     "tir",                1),
+    ("Time <70 mg/dL (%)",        "tbr",                1),
+    ("Time <54 mg/dL (%)",        "tbr_very_low",       1),
+    ("Hypo events per hour of outcome days",  "hypo_rate_per_hour", 3),
+    ("Hypo events per included AB day", "hypo_rate_per_day", 3),
     ("Time >180 mg/dL (%)",       "tar",                1),
     ("Time >250 mg/dL (%)",       "tar_very_high",      1),
     ("Mean glucose (mg/dL)",      "mean_glucose",       1),
     ("Coefficient of variation (%)", "cv",              1),
-    ("Hypo events per hour of outcome days",  "hypo_rate_per_hour", 3),
-    ("Hypo events per included AB day", "hypo_rate_per_day", 3),
 ]
 
 # Figure panels: the semantic endpoint grouping used across the submission's
@@ -171,7 +172,7 @@ def load_data(spark):
     override_guardrail_flags, each loader asserting its table's predicates.
     """
     groups = load_guardrail_group_cohort(spark, predicate="in_outcome_cohort")
-    endpoints = spark.table(f"{CATALOG}.glycemic_endpoints_ab_days").toPandas()
+    endpoints = to_pandas(spark.table(f"{CATALOG}.glycemic_endpoints_ab_days"))
     # Spark's decimal arithmetic (SUM(...) * 100.0 / COUNT(*)) surfaces as
     # Python Decimal objects through toPandas(); pandas stats crash mixing
     # Decimal with float, so coerce every numeric column.
@@ -430,8 +431,7 @@ def create_figure_ir2a(users: pd.DataFrame):
     ax.set_ylabel("Mean time in each glycemic range (% of CGM time)",
                   fontsize=FONT["axis_label"])
     ax.set_ylim(0, 100)
-    ax.set_title("Glycemic ranges on autobolus days by guardrail group",
-                 fontsize=FONT["title"])
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     # Horizontal legend below the axis, ordered >250 first (matching the
     # bars top-to-bottom), tightened spacing.
     handles, legend_labels = ax.get_legend_handles_labels()
@@ -479,28 +479,24 @@ def _violin_panel(ax, frames, col, title):
     ax.tick_params(axis="y", labelsize=FONT["tick"])
 
 
-def _create_panel_figure(users, panels, suptitle):
+def _create_panel_figure(users, panels):
+    """One violin panel per endpoint, stacked in one column. Each panel's
+    label is its endpoint: the panels carry no y-axis label."""
     frames = _group_frames(users)
     fig, axes = plt.subplots(4, 1, figsize=(10, 18))
     for ax, (title, col) in zip(axes, panels):
         _violin_panel(ax, frames, col, title)
-    fig.suptitle(suptitle, fontsize=FONT["suptitle"])
-    fig.tight_layout(rect=[0, 0, 1, 0.97])
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    fig.tight_layout()
     return fig
 
 
 def create_figure_ir2b(users: pd.DataFrame):
-    return _create_panel_figure(
-        users, FIG_TARGET_SAFETY,
-        "Time in range & hypoglycemia by guardrail group (per user)",
-    )
+    return _create_panel_figure(users, FIG_TARGET_SAFETY)
 
 
 def create_figure_ir2c(users: pd.DataFrame):
-    return _create_panel_figure(
-        users, FIG_HYPER_OVERALL,
-        "Hyperglycemia & overall glycemia by guardrail group (per user)",
-    )
+    return _create_panel_figure(users, FIG_HYPER_OVERALL)
 
 
 # =============================================================================

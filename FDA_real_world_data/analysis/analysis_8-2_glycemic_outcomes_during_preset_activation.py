@@ -91,12 +91,12 @@ POOLED_PRESETS = "_all"
 USERS_IN_BOTH_PERIODS_LABEL = "Users with preset use in both periods"
 
 ENDPOINTS = [
-    ("Time <54 mg/dL (%)",                "tbr_very_low_seg1",  "tbr_very_low_seg2",  "%"),
-    ("Time <70 mg/dL (%)",                "tbr_seg1",           "tbr_seg2",           "%"),
     ("Time 70–180 mg/dL (%)",             "tir_seg1",           "tir_seg2",           "%"),
+    ("Time <70 mg/dL (%)",                "tbr_seg1",           "tbr_seg2",           "%"),
+    ("Time <54 mg/dL (%)",                "tbr_very_low_seg1",  "tbr_very_low_seg2",  "%"),
+    ("Hypoglycemic event rate (n/hour)",  "hypo_rate_seg1",     "hypo_rate_seg2",     "n/hr"),
     ("Time >180 mg/dL (%)",               "tar_seg1",           "tar_seg2",           "%"),
     ("Time >250 mg/dL (%)",               "tar_very_high_seg1", "tar_very_high_seg2", "%"),
-    ("Hypoglycemic event rate (n/hour)",  "hypo_rate_seg1",     "hypo_rate_seg2",     "n/hr"),
     ("Mean glucose (mg/dL)",              "mean_glucose_seg1",  "mean_glucose_seg2",  "mg/dL"),
     ("Coefficient of variation (%)",      "cv_seg1",            "cv_seg2",            "%"),
 ]
@@ -381,9 +381,6 @@ def create_figure_8_2a(datasets: Dict[str, pd.DataFrame], output_dir: str):
                                  fontsize=FONT["title"])
                     continue
 
-                s = compute_paired_statistics(df[c1], df[c2])
-                p_str = f"t: {format_p(s['p_ttest'])}  WSRT: {format_p(s['p_wsrt'])}"
-
                 for s1, s2 in zip(v1, v2):
                     ax.plot([0, 1], [s1, s2], "o-", color="gray", alpha=0.3, lw=0.5, ms=3)
 
@@ -403,7 +400,8 @@ def create_figure_8_2a(datasets: Dict[str, pd.DataFrame], output_dir: str):
                 ax.set_xticklabels(["Temp Basal", "Autobolus"], fontsize=FONT["tick"])
                 ax.tick_params(axis="y", labelsize=FONT["tick"])
                 ax.set_ylabel(unit, fontsize=FONT["axis_label"])
-                ax.set_title(f"{labels_subset[idx]} {title}\n{p_str}",
+                # the panel label names the endpoint; the p-values are in Table 8.2b
+                ax.set_title(f"{labels_subset[idx]} {title}",
                              fontsize=FONT["title"], fontweight="bold")
                 ax.grid(axis="y", alpha=0.3)
 
@@ -411,10 +409,9 @@ def create_figure_8_2a(datasets: Dict[str, pd.DataFrame], output_dir: str):
                 ax.set_visible(False)
 
             part_label = "i" if part == 0 else "ii"
-            otype_display = "All Overrides (Pooled)" if otype == "_all" else otype.title()
-            plt.suptitle(f"Figure 8.2a ({part_label}): Paired Differences — {otype_display}\n"
-                         "Individual users connected by lines; box + violin overlay",
-                         fontsize=FONT["suptitle"], fontweight="bold", y=1.02)
+            # no title in the image: the caption carries it (MC, 2026-12-08). A preset's
+            # name is typed by a user, so the image never draws it; the file name alone
+            # tells the pooled figure from a per-preset one.
             plt.tight_layout()
 
             subdir = output_dir if otype == "_all" else f"{output_dir}/by_preset"
@@ -505,10 +502,8 @@ def create_figure_8_2b(spark, activations: pd.DataFrame, output_dir: str, suffix
             ax.tick_params(axis="both", labelsize=FONT["tick"])
             ax.grid(True, alpha=0.3)
 
-    plt.suptitle(
-        f"Figure 8.2b: Example Glucose Traces During Preset Activation — {demo_preset}",
-        fontsize=FONT["suptitle"], fontweight="bold", y=1.0,
-    )
+    # no title in the image: the caption carries it (MC, 2026-12-08). The preset's
+    # name is typed by a user and is drawn nowhere in the image.
     plt.tight_layout()
     os.makedirs(output_dir, exist_ok=True)
     path = f"{output_dir}/figure_8_2b.png"

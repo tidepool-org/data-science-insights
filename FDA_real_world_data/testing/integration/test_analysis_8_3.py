@@ -59,11 +59,19 @@ try:
             "figure_8_3a_paired_parameters.png",
             "figure_8_3b_diff_histograms.png",
             "figure_8_3c_parameter_correlations.png",
+            "table_8_3c_parameter_correlations.csv",
         )
         for f in expected_outputs:
             path = os.path.join(output_dir, f)
             assert os.path.exists(path), f"missing expected output: {f}"
         print("PASS: expected output artifacts written")
+
+        import pandas as pd
+        correlations = pd.read_csv(os.path.join(output_dir, "table_8_3c_parameter_correlations.csv"))
+        assert list(correlations.columns) == ["Parameter X", "Parameter Y", "r", "p", "n"], list(correlations.columns)
+        assert len(correlations) == 3, correlations
+        assert (correlations["n"] <= len(df)).all(), (correlations, len(df))
+        print("PASS: Table 8.3c holds the three pairs of parameters")
 
         u8 = df[df["_userId"] == "int_user_08"]
         assert len(u8) == 3, (

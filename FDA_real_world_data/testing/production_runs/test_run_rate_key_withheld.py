@@ -10,8 +10,9 @@ Checks that:
   rule without a suffix, or an unknown rule, is refused;
 - the day table's SQL lists every rule by default and drops the withheld one;
 - teardown drops this build's tables and nothing bare;
-- a suffixed analysis 8-1 run puts the build on its figure titles, the
-  production run nothing.
+- a suffixed analysis 8-1 run hands its figures a cohort note naming the
+  build (the line at the bottom left of each figure), the production run
+  an empty one.
 
 pytest-free (the run_all_tests.py convention): assertions run from __main__.
 
@@ -166,7 +167,7 @@ def test_teardown_drops_this_builds_tables_only():
     print("PASS: teardown drops the day table and the subtree of this build only")
 
 
-def test_suffixed_8_1_run_titles_the_build():
+def test_suffixed_8_1_run_names_the_build_on_its_figures():
     spec = importlib.util.spec_from_file_location(
         "a81", os.path.join(PROJECT, "analysis", run_rate_key_withheld.ANALYSES[0]))
     a81 = importlib.util.module_from_spec(spec)
@@ -193,5 +194,5 @@ if __name__ == "__main__":
     test_build_tables_hands_the_day_table_to_the_window_search()
     test_day_table_sql_withholds_the_rule()
     test_teardown_drops_this_builds_tables_only()
-    test_suffixed_8_1_run_titles_the_build()
+    test_suffixed_8_1_run_names_the_build_on_its_figures()
     print("test_run_rate_key_withheld: all checks passed")

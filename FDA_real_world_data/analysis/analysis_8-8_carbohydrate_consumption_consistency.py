@@ -80,6 +80,7 @@ GLYCEMIC_OUTCOMES = [
 
 from utils.constants import FONT, COLORS_PRIMARY, COLORS_SECONDARY, COLORS_ACCENT
 from utils.data_loading import CARB_ENTRY_MAX_GRAMS, CARB_ENTRY_MIN_GRAMS, load_transition_endpoints
+from utils.spark_frames import to_pandas
 from utils.statistics import test_normality, compute_paired_statistics, format_p
 COLOR_CONSISTENT   = "#76D3A6"  # green — stable diet
 COLOR_INCONSISTENT = "#FF8B7C"  # orange-red — changed diet
@@ -103,7 +104,7 @@ def load_data(spark, suffix: str = "") -> pd.DataFrame:
     wide = load_transition_endpoints(spark, suffix=suffix)
 
     # --- Carbohydrate data ---
-    carbs = spark.table(f"dev.fda_510k_rwd.valid_transition_carbs{suffix}").toPandas()
+    carbs = to_pandas(spark.table(f"dev.fda_510k_rwd.valid_transition_carbs{suffix}"))
     # Plausible entries only, the bounds the cohort table applies when it
     # decides whether a period has carbohydrate data (cohort_constants).
     carbs["carb_grams"] = pd.to_numeric(carbs["carb_grams"], errors="coerce")
@@ -472,7 +473,8 @@ def create_figure_8_8a(df: pd.DataFrame, output_path: str):
     """
     Histogram of percent change in total CHO (seg2 vs seg1).
     Vertical dashed lines at ±25% mark the consistency threshold.
-    Shaded region between −25% and +25% = "consistent".
+    Shaded region between −25% and +25% = "consistent"; its legend entry
+    says so.
     """
     pct_change = df["cho_pct_change"].dropna()
 
@@ -500,19 +502,22 @@ def create_figure_8_8a(df: pd.DataFrame, output_path: str):
         else:
             patch.set_facecolor(COLOR_INCONSISTENT)
 
-    # Shaded consistency region
+    # Shaded consistency region. Its legend entry is the key the figure's
+    # subtitle held until 2026-12-08.
+    threshold_percent = int(CHO_CHANGE_THRESHOLD * 100)
     ax.axvspan(
         -CHO_CHANGE_THRESHOLD * 100,
         CHO_CHANGE_THRESHOLD * 100,
         alpha=0.1,
         color=COLOR_CONSISTENT,
         zorder=1,
+        label=f"Consistent consumers (−{threshold_percent}% to +{threshold_percent}%)",
     )
 
     # Threshold lines
     ax.axvline(
         -CHO_CHANGE_THRESHOLD * 100, color=COLORS_ACCENT, ls="--", lw=2,
-        label=f"±{int(CHO_CHANGE_THRESHOLD * 100)}% threshold",
+        label=f"±{threshold_percent}% threshold",
     )
     ax.axvline(
         CHO_CHANGE_THRESHOLD * 100, color=COLORS_ACCENT, ls="--", lw=2,
@@ -543,13 +548,7 @@ def create_figure_8_8a(df: pd.DataFrame, output_path: str):
     ax.legend(fontsize=FONT["legend"], loc="upper right")
     ax.grid(axis="y", alpha=0.3)
 
-    ax.set_title(
-        "Figure 8.8a: Distribution of Carbohydrate Change Between Periods\n"
-        "Shaded region = consistent consumers (−25% to +25%)",
-        fontsize=FONT["suptitle"],
-        fontweight="bold",
-    )
-
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()
@@ -563,7 +562,8 @@ def create_figure_8_8a(df: pd.DataFrame, output_path: str):
 def create_figure_8_8b(df: pd.DataFrame, output_path: str):
     """
     Forest plot of paired treatment effect (AB − TB) on TIR for consistent
-    and inconsistent carbohydrate consumers, with 95% CIs.
+    and inconsistent carbohydrate consumers, with 95% CIs. The estimates, the
+    counts, and the interaction test are in Table 8.8d and are not drawn.
     """
     consistent = df[df["cho_consistent"]].copy()
     inconsistent = df[~df["cho_consistent"]].copy()
@@ -608,14 +608,6 @@ def create_figure_8_8b(df: pd.DataFrame, output_path: str):
             zorder=5,
         )
 
-        # Annotation
-        ax.text(
-            ci_hi + 0.3, y_pos,
-            f"Δ = {mean:.2f} ({ci_lo:.2f}, {ci_hi:.2f})\nn = {len(delta)}",
-            va="center",
-            fontsize=FONT["annotation"],
-        )
-
     # Reference line
     ax.axvline(0, color=COLORS_ACCENT, ls="--", lw=2, alpha=0.7,
                label="No effect")
@@ -633,28 +625,7 @@ def create_figure_8_8b(df: pd.DataFrame, output_path: str):
     ax.grid(axis="x", alpha=0.3)
     ax.legend(fontsize=FONT["legend"], loc="lower right")
 
-    # Interaction p-value
-    delta_con = (
-        consistent["tir_seg2"].astype(float)
-        - consistent["tir_seg1"].astype(float)
-    ).dropna()
-    delta_inc = (
-        inconsistent["tir_seg2"].astype(float)
-        - inconsistent["tir_seg1"].astype(float)
-    ).dropna()
-    if len(delta_con) >= 3 and len(delta_inc) >= 3:
-        _, p_int = stats.ttest_ind(delta_con, delta_inc, equal_var=False)
-        p_str = format_p(p_int)
-    else:
-        p_str = "N/A"
-
-    ax.set_title(
-        "Figure 8.8b: Treatment Effect on TIR by Carbohydrate Consistency Group\n"
-        f"Interaction test: {p_str}; dashed line = no effect",
-        fontsize=FONT["suptitle"],
-        fontweight="bold",
-    )
-
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     ax.set_ylim(-0.5, 1.5)
     plt.tight_layout()
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
@@ -669,7 +640,8 @@ def create_figure_8_8b(df: pd.DataFrame, output_path: str):
 def create_figure_8_8c(df: pd.DataFrame, output_path: str):
     """
     Paired dot + box + violin overlay (mirrors Figure 8.1a) for TIR, with one
-    panel per carbohydrate-consistency group.
+    panel per carbohydrate-consistency group, labelled with the group's name.
+    The counts and the paired tests are in Tables 8.8b and 8.8c.
     """
     consistent = df[df["cho_consistent"]].copy()
     inconsistent = df[~df["cho_consistent"]].copy()
@@ -695,9 +667,6 @@ def create_figure_8_8c(df: pd.DataFrame, output_path: str):
             ax.set_title(label, fontsize=FONT["title"], fontweight="bold")
             continue
 
-        s = compute_paired_statistics(sub.loc[valid, c1], sub.loc[valid, c2])
-        p_str = f"t: {format_p(s['p_ttest'])}  WSRT: {format_p(s['p_wsrt'])}"
-
         # Individual paired lines, colored by direction
         for s1, s2 in zip(v1, v2):
             color = COLOR_IMPROVED if s2 >= s1 else COLOR_WORSENED
@@ -719,11 +688,7 @@ def create_figure_8_8c(df: pd.DataFrame, output_path: str):
         ax.set_xticklabels(["Temp Basal", "Autobolus"], fontsize=FONT["axis_label"])
         ax.set_ylabel("TIR 70–180 mg/dL (%)", fontsize=FONT["axis_label"])
         ax.tick_params(axis="y", labelsize=FONT["tick"])
-        ax.set_title(
-            f"{label}\nn = {len(v1)}; {p_str}",
-            fontsize=FONT["title"],
-            fontweight="bold",
-        )
+        ax.set_title(label, fontsize=FONT["title"], fontweight="bold")
         ax.grid(axis="y", alpha=0.3)
 
     legend_elements = [
@@ -734,13 +699,7 @@ def create_figure_8_8c(df: pd.DataFrame, output_path: str):
         handles=legend_elements, fontsize=FONT["legend"], loc="lower right",
     )
 
-    plt.suptitle(
-        "Figure 8.8c: Paired TIR by Carbohydrate Consistency\n"
-        "Lines colored by direction of change; box + violin overlay",
-        fontsize=FONT["suptitle"],
-        fontweight="bold",
-        y=1.02,
-    )
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()

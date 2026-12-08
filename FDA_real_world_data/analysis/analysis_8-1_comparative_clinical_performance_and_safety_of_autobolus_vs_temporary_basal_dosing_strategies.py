@@ -56,13 +56,16 @@ from utils.diagnosis_series import (
 # Endpoint definitions: (display_name, seg1_col, seg2_col, unit)
 # =============================================================================
 
+# In the house order (STYLE.md §4; MC, 2026-12-07): target and safety first, then high and
+# overall. The figures draw the first four as part (i) and the last four as part (ii), and the
+# tables list their rows in this order.
 ENDPOINTS = [
-    ("Time <54 mg/dL (%)",            "tbr_very_low_seg1", "tbr_very_low_seg2", "%"),
-    ("Time <70 mg/dL (%)",            "tbr_seg1",          "tbr_seg2",          "%"),
     ("Time 70–180 mg/dL (%)",         "tir_seg1",          "tir_seg2",          "%"),
+    ("Time <70 mg/dL (%)",            "tbr_seg1",          "tbr_seg2",          "%"),
+    ("Time <54 mg/dL (%)",            "tbr_very_low_seg1", "tbr_very_low_seg2", "%"),
+    ("Hypoglycemic events (n/14 d)",  "hypo_events_seg1",  "hypo_events_seg2",  "n"),
     ("Time >180 mg/dL (%)",           "tar_seg1",          "tar_seg2",          "%"),
     ("Time >250 mg/dL (%)",           "tar_very_high_seg1","tar_very_high_seg2","%"),
-    ("Hypoglycemic events (n/14 d)",  "hypo_events_seg1",  "hypo_events_seg2",  "n"),
     ("Mean glucose (mg/dL)",          "mean_glucose_seg1",  "mean_glucose_seg2", "mg/dL"),
     ("Coefficient of variation (%)",  "cv_seg1",            "cv_seg2",           "%"),
 ]
@@ -141,13 +144,28 @@ def create_table_8_1a(df: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
 
 
 # =============================================================================
-# Figure 8.1a — Paired dot + violin with p-values in titles
+# Figure 8.1a — Paired dot + violin, one panel per endpoint
 # =============================================================================
 
-def titled(title: str, cohort_note: str) -> str:
-    """A figure title with the cohort note as its last line when the cohort
-    is not the production one, so a figure of another cohort names it."""
-    return f"{title}\n{cohort_note}" if cohort_note else title
+# The cohort note of a figure whose cohort is not the production one: one
+# small grey line at the bottom left of the image.
+COHORT_NOTE_COLOR = "#888888"
+# The note's band at the bottom of the figure, in heights of its own line.
+COHORT_NOTE_BAND_LINES = 1.8
+POINTS_PER_INCH = 72
+
+
+def lay_out_with_cohort_note(fig, cohort_note: str) -> None:
+    """Fit the panels to the figure and, when the cohort is not the production
+    one, keep a band at the bottom and write the cohort note there, so a
+    figure of another cohort names it. The production run passes an empty
+    note and its figures carry nothing."""
+    if not cohort_note:
+        fig.tight_layout()
+        return
+    band = COHORT_NOTE_BAND_LINES * FONT["legend"] / POINTS_PER_INCH / fig.get_figheight()
+    fig.tight_layout(rect=(0, band, 1, 1))
+    fig.text(0.01, 0.005, cohort_note, ha="left", va="bottom", fontsize=FONT["legend"], color=COHORT_NOTE_COLOR)
 
 
 def create_figure_8_1a(df: pd.DataFrame, output_path: str, cohort_note: str = ""):
@@ -169,9 +187,6 @@ def create_figure_8_1a(df: pd.DataFrame, output_path: str, cohort_note: str = ""
                              fontsize=FONT["title"])
                 continue
 
-            s = compute_paired_statistics(df[c1], df[c2])
-            p_str = f"t: {format_p(s['p_ttest'])}  WSRT: {format_p(s['p_wsrt'])}"
-
             for s1, s2 in zip(v1, v2):
                 ax.plot([0, 1], [s1, s2], "o-", color="gray", alpha=0.3, lw=0.5, ms=3)
 
@@ -191,15 +206,14 @@ def create_figure_8_1a(df: pd.DataFrame, output_path: str, cohort_note: str = ""
             ax.set_xticklabels(["Temp Basal", "Autobolus"], fontsize=FONT["axis_label"])
             ax.tick_params(axis="y", labelsize=FONT["tick"])
             ax.set_ylabel(unit, fontsize=FONT["axis_label"])
-            ax.set_title(f"{labels_subset[idx]} {title}\n{p_str}",
+            # the panel label names the endpoint; the p-values are in Table 8.1a
+            ax.set_title(f"{labels_subset[idx]} {title}",
                          fontsize=FONT["title"], fontweight="bold")
             ax.grid(axis="y", alpha=0.3)
 
         part_label = "i" if part == 0 else "ii"
-        plt.suptitle(titled(f"Figure 8.1a ({part_label}): Paired Differences in Glycemic Endpoints\n"
-                            "Individual users connected by lines; box + violin overlay", cohort_note),
-                     fontsize=FONT["suptitle"], fontweight="bold", y=1.02)
-        plt.tight_layout()
+        # no title in the image: the caption carries it (MC, 2026-12-08)
+        lay_out_with_cohort_note(fig, cohort_note)
 
         path = output_path.replace(".png", f"_{part_label}.png")
         plt.savefig(path, dpi=300, bbox_inches="tight")
@@ -207,7 +221,7 @@ def create_figure_8_1a(df: pd.DataFrame, output_path: str, cohort_note: str = ""
         print(f"Saved: {path}")
 
 # =============================================================================
-# Figure 8.1b — Histograms of paired differences with p-values in titles
+# Figure 8.1b — Histograms of paired differences, one panel per endpoint
 # =============================================================================
 
 def create_figure_8_1b(df: pd.DataFrame, output_path: str, cohort_note: str = ""):
@@ -229,27 +243,23 @@ def create_figure_8_1b(df: pd.DataFrame, output_path: str, cohort_note: str = ""
                              fontsize=FONT["title"])
                 continue
 
-            s = compute_paired_statistics(df[c1], df[c2])
-            p_str = f"t: {format_p(s['p_ttest'])}  WSRT: {format_p(s['p_wsrt'])}"
-
             ax.hist(diff, bins=20, edgecolor="black", alpha=0.7, color=COLORS_PRIMARY)
             ax.axvline(0, color=COLORS_ACCENT, ls="--", lw=2, label="Zero")
-            ax.axvline(diff.mean(), color='#8B0000', ls="-", lw=2,
-                       label=f"Mean: {diff.mean():.1f}")
+            # the mean line is drawn and named; its value is in Table 8.1a
+            ax.axvline(diff.mean(), color='#8B0000', ls="-", lw=2, label="Mean")
 
             ax.set_xlabel("Δ (Autobolus − Temp Basal)", fontsize=FONT["axis_label"])
             ax.set_ylabel("Number of Users", fontsize=FONT["axis_label"])
             ax.tick_params(axis="both", labelsize=FONT["tick"])
-            ax.set_title(f"{labels_subset[idx]} {title}\n{p_str}",
+            # the panel label names the endpoint; the p-values are in Table 8.1a
+            ax.set_title(f"{labels_subset[idx]} {title}",
                          fontsize=FONT["title"], fontweight="bold")
             ax.legend(fontsize=FONT["legend"])
             ax.grid(axis="y", alpha=0.3)
 
         part_label = "i" if part == 0 else "ii"
-        plt.suptitle(titled(f"Figure 8.1b ({part_label}): Distribution of Paired Differences in Glycemic Endpoints",
-                            cohort_note),
-                     fontsize=FONT["suptitle"], fontweight="bold", y=1.02)
-        plt.tight_layout()
+        # no title in the image: the caption carries it (MC, 2026-12-08)
+        lay_out_with_cohort_note(fig, cohort_note)
 
         path = output_path.replace(".png", f"_{part_label}.png")
         plt.savefig(path, dpi=300, bbox_inches="tight")
@@ -305,11 +315,10 @@ def create_figure_8_1c(df: pd.DataFrame, output_path: str, cohort_note: str = ""
     handles, labels = ax.get_legend_handles_labels()
     ax.legend(handles[::-1], labels[::-1], loc="upper right", bbox_to_anchor=(1.3, 1),
               fontsize=FONT["legend"])
-    
-    ax.set_title(titled("Figure 8.1c: Time in Glycemic Ranges\nTemp Basal vs Autobolus", cohort_note),
-                 fontsize=FONT["suptitle"], fontweight="bold")
+
     ax.grid(axis="y", alpha=0.3)
-    plt.tight_layout()
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    lay_out_with_cohort_note(fig, cohort_note)
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()
     print(f"Saved: {output_path}")
@@ -399,10 +408,9 @@ def create_figure_8_1c_horizontal(df: pd.DataFrame, output_path: str, cohort_not
     ax.legend(handles, labels, loc="upper center", bbox_to_anchor=(0.5, -0.1),
               ncol=len(categories), fontsize=FONT["legend"], frameon=False)
 
-    ax.set_title(titled("Figure 8.1c: Time in Glycemic Ranges\nTemp Basal vs Autobolus", cohort_note),
-                 fontsize=FONT["suptitle"], fontweight="bold")
     ax.grid(axis="x", alpha=0.3)
-    plt.tight_layout()
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    lay_out_with_cohort_note(fig, cohort_note)
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()
     print(f"Saved: {output_path}")
@@ -475,7 +483,8 @@ def create_figure_8_1a_by_diagnosis(df_all: pd.DataFrame, output_path: str, coho
     Each series is a temp-basal and an autobolus position with the users'
     pairs as thin grey connectors; a series with at least MIN_USERS_PER_SERIES
     users gets the box and violin, a smaller one open markers only. No
-    p-values on the figure (STYLE.md §4).
+    title and no p-values on the figure (STYLE.md §4); the figure has no
+    legend, so the caption says what the open markers mean.
     """
     labels = [f"({chr(97 + i)})" for i in range(len(ENDPOINTS))]
     # a series with no user has nothing to draw; the groups table lists it
@@ -527,11 +536,8 @@ def create_figure_8_1a_by_diagnosis(df_all: pd.DataFrame, output_path: str, coho
             ax.grid(axis="y", alpha=0.3)
 
         part_label = "i" if part == 0 else "ii"
-        plt.suptitle(titled(f"Figure 8.1a ({part_label}) by diagnosis group: paired glycemic endpoints\n"
-                            f"Series with fewer than {MIN_USERS_PER_SERIES} users are drawn as open markers",
-                            cohort_note),
-                     fontsize=FONT["suptitle"], fontweight="bold", y=1.02)
-        plt.tight_layout()
+        # no title in the image: the caption carries it (MC, 2026-12-08)
+        lay_out_with_cohort_note(fig, cohort_note)
         path = output_path.replace(".png", f"_{part_label}.png")
         plt.savefig(path, dpi=300, bbox_inches="tight")
         plt.close()
@@ -599,10 +605,8 @@ def create_figure_8_1c_by_diagnosis(df_all: pd.DataFrame, output_path: str, coho
     ax.set_ylabel("Percent Time (%)", fontsize=FONT["axis_label"])
     handles, labels = ax.get_legend_handles_labels()
     ax.legend(handles[::-1], labels[::-1], loc="upper left", bbox_to_anchor=(1.02, 1), fontsize=FONT["legend"])
-    plt.suptitle(titled("Figure 8.1c by diagnosis group: time in glycemic ranges, temp basal beside autobolus",
-                        cohort_note),
-                 fontsize=FONT["suptitle"], fontweight="bold")
-    plt.tight_layout()
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    lay_out_with_cohort_note(fig, cohort_note)
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()
     print(f"Saved: {output_path}")
@@ -670,9 +674,9 @@ def write_outputs(df: pd.DataFrame, df_all: pd.DataFrame, output_dir: str, cohor
     df      the primary cohort (the primary diagnosis groups): Table 8.1a,
             Figures 8.1a to 8.1c, the non-inferiority test
     df_all  the same cohort with every diagnosis group: the by-group appendix
-    cohort_note  the last line of every figure title when the cohort is not
-            the production one (e.g. a cohort another script cut), empty for
-            the production run
+    cohort_note  one small grey line at the bottom left of every figure when
+            the cohort is not the production one (e.g. a cohort another script
+            cut), empty for the production run
     """
     os.makedirs(output_dir, exist_ok=True)
     print(f"   {len(df)} users with paired TB→AB segments")
@@ -725,8 +729,8 @@ def run_analysis(spark, output_dir=None, suffix: str = "", coverage_rule: str = 
     df = load_data(spark, suffix=suffix, coverage_rule=coverage_rule)
     df_all = load_data(spark, suffix=suffix, diagnosis_groups=None, coverage_rule=coverage_rule)
     # a suffixed build (a window-rule or classifier variant) and a run under
-    # the per-day coverage rule name themselves on every figure; the
-    # production build's titles carry nothing
+    # the per-day coverage rule name themselves in a line at the bottom left
+    # of every figure; the production build's figures carry nothing
     notes = []
     if suffix:
         notes.append(f"Variant build {suffix}, not the production cohort")

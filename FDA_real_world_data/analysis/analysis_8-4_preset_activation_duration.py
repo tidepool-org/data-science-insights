@@ -232,9 +232,6 @@ def create_figure_8_4a(df: pd.DataFrame, output_path: str):
                          fontsize=FONT["title"])
             continue
 
-        s     = compute_paired_statistics(df[c1], df[c2])
-        p_str = f"t: {format_p(s['p_ttest'])}  WSRT: {format_p(s['p_wsrt'])}"
-
         for s1_val, s2_val in zip(v1, v2):
             ax.plot([0, 1], [s1_val, s2_val], "o-", color="gray", alpha=0.3, lw=0.5, ms=3)
 
@@ -254,15 +251,12 @@ def create_figure_8_4a(df: pd.DataFrame, output_path: str):
         ax.set_xticklabels(["Temp Basal", "Autobolus"], fontsize=FONT["axis_label"])
         ax.tick_params(axis="y", labelsize=FONT["tick"])
         ax.set_ylabel(unit, fontsize=FONT["axis_label"])
-        ax.set_title(f"{labels[idx]} {title}\n{p_str}",
+        # The panel label names the outcome; the test results are in Table 8.4a.
+        ax.set_title(f"{labels[idx]} {title}",
                      fontsize=FONT["title"], fontweight="bold")
         ax.grid(axis="y", alpha=0.3)
 
-    plt.suptitle(
-        "Figure 8.4a: Paired Comparison of Preset Activation Duration\n"
-        "Individual users connected by lines; box + violin overlay",
-        fontsize=FONT["suptitle"], fontweight="bold", y=1.02,
-    )
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()
@@ -289,24 +283,20 @@ def create_figure_8_4b(df: pd.DataFrame, output_path: str):
                          fontsize=FONT["title"])
             continue
 
-        s     = compute_paired_statistics(df[c1], df[c2])
-        p_str = f"t: {format_p(s['p_ttest'])}  WSRT: {format_p(s['p_wsrt'])}"
-
         ax.hist(diff, bins=20, edgecolor="black", alpha=0.7, color=COLORS_PRIMARY)
         ax.axvline(0, color=COLORS_ACCENT, ls="--", lw=2, label="Zero")
-        ax.axvline(diff.mean(), color="#8B0000", ls="-", lw=2,
-                   label=f"Mean: {diff.mean():.1f}")
+        ax.axvline(diff.mean(), color="#8B0000", ls="-", lw=2, label="Mean")
 
         ax.set_xlabel(f"Δ (Autobolus − Temp Basal, {unit})", fontsize=FONT["axis_label"])
         ax.set_ylabel("Number of Users", fontsize=FONT["axis_label"])
         ax.tick_params(axis="both", labelsize=FONT["tick"])
-        ax.set_title(f"{labels[idx]} {title}\n{p_str}",
+        # The panel label names the outcome; the mean and the test results are in Table 8.4a.
+        ax.set_title(f"{labels[idx]} {title}",
                      fontsize=FONT["title"], fontweight="bold")
         ax.legend(fontsize=FONT["legend"])
         ax.grid(axis="y", alpha=0.3)
 
-    plt.suptitle("Figure 8.4b: Distribution of Paired Differences in Preset Activation Duration",
-                 fontsize=FONT["suptitle"], fontweight="bold", y=1.02)
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()

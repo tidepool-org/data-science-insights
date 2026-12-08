@@ -869,19 +869,6 @@ AXIS_LABELS = {
 }
 
 
-def _metric_short(metric_label):
-    """'TB70 — time below 70 mg/dL (%)' -> 'TB70' — titles use the short
-    name; the y-axis label keeps the full definition."""
-    return metric_label.split(" — ")[0]
-
-
-def _axis_phrase(axis):
-    """The axis label as a mid-sentence phrase: first letter lowercased,
-    everything else kept — a bare .lower() would mangle 'mg/dL'."""
-    label = AXIS_LABELS[axis]
-    return label[0].lower() + label[1:]
-
-
 def _bucket_width_label(axis):
     """Legend text for the bucket width, in the axis's own unit — '20%-wide'
     on the needs axis but '20 mg/dL-wide' on the target axes. Returns None
@@ -1071,12 +1058,11 @@ def create_primary_figure(cells, summary, metric_key, metric_label, axis,
     fig.legend(handles=legend_handles, loc="lower center",
                ncol=len(legend_handles), fontsize=FONT["legend"],
                frameon=False, bbox_to_anchor=(0.5, -0.02))
-    fig.suptitle(
-        f"{_metric_short(metric_label)} vs {_axis_phrase(axis)}, "
-        "by starting glucose"
-        f"{' — during preset only' if during else ''}",
-        fontsize=FONT["suptitle"])
-    fig.tight_layout(rect=[0, 0.05, 1, 0.95])
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    # The y-axis label names the metric (and the during-preset variant), the
+    # x-axis label the setting, and each panel label its starting-glucose
+    # bin. The bottom of the layout stays reserved for the legend.
+    fig.tight_layout(rect=[0, 0.05, 1, 1])
     return fig
 
 
@@ -1133,9 +1119,9 @@ def create_combined_figure(cells, metric_key, metric_label, axis):
     fig, ax = plt.subplots(figsize=(12, 6.8))
     _reference_lines(ax, metric_key, axis, annotate_ada=True)
 
-    ax.set_title(
-        f"{_metric_short(metric_label)} vs {_axis_phrase(axis)} — "
-        "all starting-glucose bins", fontsize=FONT["title"])
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    # The axis labels name the metric and the setting; the legend names the
+    # starting-glucose bins.
     drawn = _draw_bin_colored_panel(
         ax, cells[cells["series"] == "C2"], axis, metric_key)
     for bin_value in STARTING_BINS:
@@ -1197,7 +1183,7 @@ def create_c1_dose_response_figure(cells, metric_key, metric_label, axis):
             if info["line_drawn"])
         any_small_n_drawn = any_small_n_drawn or any(
             info["small_n_drawn"] for info in drawn.values())
-        # counts for the panel title: users once each; activations only from
+        # counts for the panel label: users once each; activations only from
         # the real-bin rows (the pooled ALL_BINS rows would double-count)
         real_bin_cells = series_cells[series_cells["starting_bin"] != ALL_BINS]
         n_users = real_bin_cells["_userId"].nunique()
@@ -1242,20 +1228,20 @@ def create_c1_dose_response_figure(cells, metric_key, metric_label, axis):
     fig.legend(handles=legend_handles, loc="lower center", ncol=2,
                fontsize=FONT["legend"], frameon=False,
                bbox_to_anchor=(0.5, -0.04))
-    # brief one-line title (MC, 2026-08-26): identifiable standalone, but
-    # explainers live in the legend and the full name in the report caption
-    fig.suptitle(
-        f"Transition cohort — {_metric_short(metric_label)} vs "
-        f"{_axis_phrase(axis)}", fontsize=FONT["suptitle"])
-    fig.tight_layout(rect=[0, 0.13, 1, 0.96])
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    # The axis labels name the metric and the setting, and the panel labels
+    # the phase; the caption says these users are the transition cohort. The
+    # bottom of the layout stays reserved for the two-column legend.
+    fig.tight_layout(rect=[0, 0.13, 1, 1])
     return fig
 
 
 def create_c1_comparison_figure(episodes):
     """The C1 evidence: per-user pooled TB70/TIR/TAR, temp basal vs
     autobolus. Built directly from ALL retained C1 episodes — no exposure-
-    parameter conditioning — so the title's 'all activations pooled' is
-    literally true."""
+    parameter conditioning — so the caption's 'all activations pooled' is
+    literally true. Each panel's label is its metric: the panels carry no
+    y-axis label."""
     retained = episodes[episodes["is_retained"]]
     fig, axes = plt.subplots(1, 3, figsize=(13, 5.2), sharey=False)
     for ax, (metric_key, numerator, metric_label) in zip(axes, METRICS):
@@ -1275,8 +1261,8 @@ def create_c1_comparison_figure(episodes):
                 ax.hlines(user_values.median(), x - 0.2, x + 0.2,
                           color=color, linewidth=2.6)
         ax.set_xticks([0, 1])
-        # n lives in the tick labels — as a title-line annotation it collided
-        # with the panel titles
+        # n lives in the tick labels — as a line above the panels it collided
+        # with the panel labels
         ax.set_xticklabels(
             [f"Temp-basal phase\n(n={group_counts['C1a']} users)",
              f"Autobolus phase\n(n={group_counts['C1b']} users)"],
@@ -1290,9 +1276,9 @@ def create_c1_comparison_figure(episodes):
     fig.legend(handles=handles, loc="lower center", ncol=2,
                fontsize=FONT["legend"], frameon=False,
                bbox_to_anchor=(0.5, -0.02))
-    fig.suptitle("Transition cohort — temp basal vs autobolus, "
-                 "all activations pooled", fontsize=FONT["suptitle"])
-    fig.tight_layout(rect=[0, 0.03, 1, 0.95])
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    # The bottom of the layout stays reserved for the legend.
+    fig.tight_layout(rect=[0, 0.03, 1, 1])
     return fig
 
 

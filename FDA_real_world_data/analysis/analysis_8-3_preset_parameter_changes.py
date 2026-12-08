@@ -253,9 +253,6 @@ def create_figure_8_3a(df: pd.DataFrame, output_path: str):
                          fontsize=FONT["title"])
             continue
 
-        s = compute_paired_statistics(df[c1], df[c2])
-        p_str = f"t: {format_p(s['p_ttest'])}  WSRT: {format_p(s['p_wsrt'])}"
-
         for s1_val, s2_val in zip(v1, v2):
             ax.plot([0, 1], [s1_val, s2_val], "o-", color="gray", alpha=0.3, lw=0.5, ms=3)
 
@@ -275,15 +272,12 @@ def create_figure_8_3a(df: pd.DataFrame, output_path: str):
         ax.set_xticklabels(["Temp Basal", "Autobolus"], fontsize=FONT["axis_label"])
         ax.tick_params(axis="y", labelsize=FONT["tick"])
         ax.set_ylabel(unit, fontsize=FONT["axis_label"])
-        ax.set_title(f"{labels[idx]} {title}\n{p_str}",
+        # The panel label names the parameter; the test results are in Table 8.3a.
+        ax.set_title(f"{labels[idx]} {title}",
                      fontsize=FONT["title"], fontweight="bold")
         ax.grid(axis="y", alpha=0.3)
 
-    plt.suptitle(
-        "Figure 8.3a: Paired Changes in Preset Parameters\n"
-        "Individual (user × preset) pairs connected by lines; box + violin overlay",
-        fontsize=FONT["suptitle"], fontweight="bold", y=1.02,
-    )
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()
@@ -310,26 +304,20 @@ def create_figure_8_3b(df: pd.DataFrame, output_path: str):
                          fontsize=FONT["title"])
             continue
 
-        s = compute_paired_statistics(df[c1], df[c2])
-        p_str = f"t: {format_p(s['p_ttest'])}  WSRT: {format_p(s['p_wsrt'])}"
-
         ax.hist(diff, bins=20, edgecolor="black", alpha=0.7, color=COLORS_PRIMARY)
         ax.axvline(0, color=COLORS_ACCENT, ls="--", lw=2, label="Zero")
-        ax.axvline(diff.mean(), color="#8B0000", ls="-", lw=2,
-                   label=f"Mean: {diff.mean():.3f}")
+        ax.axvline(diff.mean(), color="#8B0000", ls="-", lw=2, label="Mean")
 
         ax.set_xlabel("Δ (Autobolus − Temp Basal)", fontsize=FONT["axis_label"])
         ax.set_ylabel("Number of Pairs", fontsize=FONT["axis_label"])
         ax.tick_params(axis="both", labelsize=FONT["tick"])
-        ax.set_title(f"{labels[idx]} {title}\n{p_str}",
+        # The panel label names the parameter; the mean and the test results are in Table 8.3a.
+        ax.set_title(f"{labels[idx]} {title}",
                      fontsize=FONT["title"], fontweight="bold")
         ax.legend(fontsize=FONT["legend"])
         ax.grid(axis="y", alpha=0.3)
 
-    plt.suptitle(
-        "Figure 8.3b: Distribution of Paired Differences in Preset Parameters",
-        fontsize=FONT["suptitle"], fontweight="bold", y=1.02,
-    )
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()
@@ -342,10 +330,17 @@ def create_figure_8_3b(df: pd.DataFrame, output_path: str):
 
 def create_figure_8_3c(df: pd.DataFrame, output_path: str):
     """
-    6-panel (2×3) grid of pairwise scatterplots of paired Δ values
-    (Δ = autobolus − temp_basal). Each panel includes an OLS regression
-    line and Pearson r with p-value annotation.
+    3-panel grid of pairwise scatterplots of paired Δ values
+    (Δ = autobolus − temp_basal; each axis label says so). Each panel draws
+    the points and an OLS regression line, and no statistic as text.
+
+    Returns Table 8.3c: one row per pair of parameters with the Pearson r, its p, and the
+    number of configurations with both changes (written to a file since 2026-12-07, so the
+    report reads them and does not transcribe them; the panels printed them until
+    2026-12-08). r and p are empty for a pair with fewer than three configurations or no
+    variance, and such a panel has no regression line.
     """
+    rows = []
     # Compute deltas on a copy to avoid mutating the caller's DataFrame
     df = df.copy()
     delta_cols   = []
@@ -355,7 +350,9 @@ def create_figure_8_3c(df: pd.DataFrame, output_path: str):
         valid = df[c1].notna() & df[c2].notna()
         df[col] = np.where(valid, df[c2] - df[c1], np.nan)
         delta_cols.append(col)
-        delta_labels.append(f"Δ {name}")
+        # The axis label carries the direction of the difference, which the
+        # figure's subtitle held until 2026-12-08.
+        delta_labels.append(f"Δ {name}\n(Autobolus − Temp Basal)")
 
     # All 6 unique pairwise combinations
     pairs = [(i, j) for i in range(len(delta_cols)) for j in range(i + 1, len(delta_cols))]
@@ -377,19 +374,15 @@ def create_figure_8_3c(df: pd.DataFrame, output_path: str):
 
         # Skip regression + correlation when either axis has zero variance —
         # np.polyfit (SVD) and pearsonr both fail on degenerate input.
+        r, p_r = np.nan, np.nan
         if len(x) >= 3 and np.std(x) > 0 and np.std(y) > 0:
             m, b = np.polyfit(x, y, 1)
             x_line = np.linspace(x.min(), x.max(), 100)
             ax.plot(x_line, m * x_line + b, color=COLORS_ACCENT, lw=1.5)
             r, p_r = pearsonr(x, y)
-            annot = f"r={r:.2f}, {format_p(p_r)}\nn={len(x)}"
-        elif len(x) >= 3:
-            annot = f"n={len(x)} (no variance)"
-        else:
-            annot = f"n={len(x)} (insufficient)"
+        rows.append({"Parameter X": PARAMETERS[i][0], "Parameter Y": PARAMETERS[j][0],
+                     "r": r, "p": p_r, "n": len(x)})
 
-        ax.text(0.05, 0.95, annot, transform=ax.transAxes, va="top",
-                fontsize=FONT["annotation"], color=COLORS_ACCENT)
         ax.set_xlabel(xlabel, fontsize=FONT["axis_label"])
         ax.set_ylabel(ylabel, fontsize=FONT["axis_label"])
         ax.tick_params(axis="both", labelsize=FONT["tick"])
@@ -397,15 +390,12 @@ def create_figure_8_3c(df: pd.DataFrame, output_path: str):
         ax.spines["top"].set_visible(False)
         ax.spines["right"].set_visible(False)
 
-    plt.suptitle(
-        "Figure 8.3c: Correlation Between Preset Parameter Changes\n"
-        "Δ = Autobolus − Temp Basal  (per user × preset pair)",
-        fontsize=FONT["suptitle"], fontweight="bold",
-    )
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
     plt.savefig(output_path, dpi=300, bbox_inches="tight")
     plt.close()
     print(f"Saved: {output_path}")
+    return pd.DataFrame(rows, columns=["Parameter X", "Parameter Y", "r", "p", "n"])
 
 
 # =============================================================================
@@ -442,7 +432,9 @@ def run_analysis(spark, output_dir=None, suffix: str = ""):
     create_figure_8_3b(df, f"{output_dir}/figure_8_3b_diff_histograms.png")
 
     print("\n5. Creating Figure 8.3c...")
-    create_figure_8_3c(df, f"{output_dir}/figure_8_3c_parameter_correlations.png")
+    correlations = create_figure_8_3c(df, f"{output_dir}/figure_8_3c_parameter_correlations.png")
+    correlations.to_csv(f"{output_dir}/table_8_3c_parameter_correlations.csv", index=False)
+    print("\n" + correlations.to_string(index=False))
 
     print("\n6. By diagnosis group (every group loaded; Table 8.3a per series)...")
     df_all_groups = load_data(spark, suffix=suffix, diagnosis_groups=None)
