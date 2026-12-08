@@ -43,7 +43,7 @@ spark = run_pipeline.get_spark()
 
 REPORT_STAGES = [
     "BDDP sample", "Loop automated dosing observed", "Candidate 28-day window",
-    "Valid TB→AB transition segment", "Glycemic endpoints computed", "Analysis cohort gate",
+    "Day-coverage gate", "Valid TB→AB transition segment", "Glycemic endpoints computed", "Analysis cohort gate",
     "Type 1 diabetes", "CGM coverage filter", "Guardrail exclusion", "Paired TB/AB halves",
     "Final transition cohort",
 ]

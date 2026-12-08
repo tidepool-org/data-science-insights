@@ -21,7 +21,7 @@ _ANALYSIS_DIR = os.path.join(_HERE, "..", "..", "analysis")
 sys.path.insert(0, _ANALYSIS_DIR)
 sys.path.insert(0, os.path.join(_HERE, "..", ".."))
 
-from utils.statistics import hodges_lehmann_ci, compute_paired_statistics  # noqa: E402
+from utils.statistics import hodges_lehmann_ci, compute_paired_statistics, compute_posthoc  # noqa: E402
 
 
 def _hl(diffs):
@@ -164,6 +164,32 @@ def test_table_8_1a_parametric_ci_matches_compute_paired_statistics():
     assert row["Paired Diff 95% CI"] == expected
 
 
+def test_tukey_with_two_groups_is_the_pooled_t_test_and_needs_no_statsmodels():
+    """Tukey's test is scipy's, so it runs where statsmodels does not import (the Databricks run
+    of 2026-12-07 skipped it there). With two groups the studentized range test is the
+    pooled-variance t-test: the same p-value, and meandiff is the mean of the second group less
+    the mean of the first."""
+    from scipy import stats
+    first, second = pd.Series([1.0, 2.0, 3.0, 4.0]), pd.Series([5.0, 6.0, 7.0, 9.0])
+    tukey, _ = compute_posthoc({"x": first, "y": second})
+    assert tukey is not None and list(tukey["group1"]) == ["x"] and list(tukey["group2"]) == ["y"], tukey
+    row = tukey.iloc[0]
+    assert row["meandiff"] == round(second.mean() - first.mean(), 4), row
+    assert abs(row["p-adj"] - stats.ttest_ind(first, second).pvalue) < 1e-4, (row["p-adj"], stats.ttest_ind(first, second).pvalue)
+    assert row["lower"] < row["meandiff"] < row["upper"] and bool(row["reject"]), row
+    import importlib
+    held = {name: sys.modules.pop(name) for name in list(sys.modules)
+            if name == "statsmodels" or name.startswith("statsmodels.") or name == "utils.statistics"}
+    sys.modules["statsmodels"] = None   # any import of statsmodels now raises ImportError
+    try:
+        without = importlib.import_module("utils.statistics").compute_posthoc({"x": first, "y": second})[0]
+    finally:
+        sys.modules.pop("statsmodels", None)
+        sys.modules.pop("utils.statistics", None)
+        sys.modules.update(held)
+    assert without is not None and without.equals(tukey), without
+
+
 if __name__ == "__main__":
     test_hl_equals_median_of_walsh_averages_and_ci_brackets_it()
     test_hl_locked_regression_example()
@@ -175,4 +201,5 @@ if __name__ == "__main__":
     test_hl_ci_consistent_with_paired_statistics_n()
     test_table_8_1a_emits_both_ci_columns()
     test_table_8_1a_parametric_ci_matches_compute_paired_statistics()
+    test_tukey_with_two_groups_is_the_pooled_t_test_and_needs_no_statsmodels()
     print("test_statistics: all checks passed")

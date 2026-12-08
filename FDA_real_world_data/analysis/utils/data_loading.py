@@ -78,6 +78,7 @@ CATALOG = "dev.fda_510k_rwd"
 # attribute: a Spark Connect frame answers any attribute name with a column, and a column
 # refuses to be read as true or false (the Databricks run of 2026-11-19 stopped on exactly that).
 from utils.local_tables import BundleTable, LocalTables  # noqa: E402
+from utils.spark_frames import to_pandas  # noqa: E402
 
 # The cohort tables, by population, with the suffix placeholder for the
 # window builds.
@@ -290,7 +291,7 @@ def load_transition_cohort(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOSIS_
     every window). The whole table is read first so the best-window rule can
     be re-derived across each user's windows."""
     table = f"{CATALOG}.{TRANSITION_COHORT_TABLE.format(suffix=suffix)}"
-    return prepare_transition_cohort(spark.table(table).toPandas(), predicate, diagnosis_groups, label=table)
+    return prepare_transition_cohort(to_pandas(spark.table(table)), predicate, diagnosis_groups, label=table)
 
 
 def prepare_transition_cohort(frame, predicate="in_transition_cohort", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
@@ -315,7 +316,7 @@ def load_transition_endpoints(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOS
     cohort = load_transition_cohort(spark, suffix=suffix, diagnosis_groups=diagnosis_groups,
                                     predicate=predicate)
     endpoints_table = f"{CATALOG}.glycemic_endpoints_transition{suffix}"
-    endpoints = spark.table(endpoints_table).toPandas()
+    endpoints = to_pandas(spark.table(endpoints_table))
     endpoints = _coerce_numeric(endpoints)
     keys = cohort[SEGMENT_KEY].drop_duplicates()
     endpoints = endpoints.merge(keys, on=SEGMENT_KEY, how="inner")
@@ -371,9 +372,9 @@ def load_activation_cohort(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOSIS_
     activation of a rank-1 window.
     """
     table = f"{CATALOG}.{ACTIVATION_COHORT_TABLE.format(suffix=suffix)}"
-    flags = prepare_activation_cohort(spark.table(table).toPandas(), predicate, diagnosis_groups, label=table)
+    flags = prepare_activation_cohort(to_pandas(spark.table(table)), predicate, diagnosis_groups, label=table)
 
-    overrides = spark.table(f"{CATALOG}.overrides_by_segment{suffix}").toPandas()
+    overrides = to_pandas(spark.table(f"{CATALOG}.overrides_by_segment{suffix}"))
     overrides = overrides.drop(columns=[c for c in overrides.columns
                                         if c in flags.columns and c not in ACTIVATION_KEY])
     merged = flags.merge(overrides, on=ACTIVATION_KEY, how="inner")
@@ -415,10 +416,10 @@ def load_override_endpoints(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOSIS
     plus a 2-hour tail).
     """
     table = f"{CATALOG}.{ACTIVATION_COHORT_TABLE.format(suffix=suffix)}"
-    every_activation = spark.table(table).toPandas()
+    every_activation = to_pandas(spark.table(table))
     flags = prepare_override_activations(every_activation.copy(), diagnosis_groups, label=table)
 
-    endpoints = spark.table(f"{CATALOG}.glycemic_endpoints_override{suffix}").toPandas()
+    endpoints = to_pandas(spark.table(f"{CATALOG}.glycemic_endpoints_override{suffix}"))
     # The stricter match is counted before the starting-glucose selection, as the staged
     # match by name is: over the covered activations of the cohort's windows.
     strict_match = name_and_parameter_match(every_activation, endpoints)
@@ -578,9 +579,9 @@ def load_stable_cohort(spark, diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS, predica
     in_jaeb_cohort for the socioeconomic hand-off), one row per user, with
     the segment's glycemic endpoints joined on."""
     table = f"{CATALOG}.{STABLE_COHORT_TABLE}"
-    frame = prepare_stable_cohort(spark.table(table).toPandas(), predicate, diagnosis_groups, label=table)
+    frame = prepare_stable_cohort(to_pandas(spark.table(table)), predicate, diagnosis_groups, label=table)
 
-    endpoints = spark.table(f"{CATALOG}.glycemic_endpoints_stable_autobolus").toPandas()
+    endpoints = to_pandas(spark.table(f"{CATALOG}.glycemic_endpoints_stable_autobolus"))
     endpoints = _coerce_numeric(endpoints).drop(columns=["segment", "cbg_count"], errors="ignore")
     merged = frame.merge(endpoints, on="_userId", how="left")
     assert merged["_userId"].is_unique, "the stable cohort is not one segment per user"
@@ -605,7 +606,7 @@ def load_durability_cohort(spark, table_suffix="", diagnosis_groups=PRIMARY_DIAG
     (in_durability_cohort for Table 8.7a and the curves, in_jaeb_cohort for
     the hand-off), with every column of the table."""
     table = f"{CATALOG}.{DURABILITY_COHORT_TABLE.format(suffix=table_suffix)}"
-    return prepare_durability_cohort(spark.table(table).toPandas(), predicate, diagnosis_groups, label=table)
+    return prepare_durability_cohort(to_pandas(spark.table(table)), predicate, diagnosis_groups, label=table)
 
 
 # ---------------------------------------------------------------------------
@@ -654,7 +655,7 @@ def load_ab_day_cohort(spark, diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS, predica
     frame = spark.table(table)
     if columns is not None:
         frame = frame.select(*columns)
-    return prepare_ab_day_cohort(frame.toPandas(), predicate, diagnosis_groups, label=table)
+    return prepare_ab_day_cohort(to_pandas(frame), predicate, diagnosis_groups, label=table)
 
 
 def prepare_ab_day_cohort(frame, predicate="is_outcome_day", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
@@ -692,7 +693,7 @@ def load_guardrail_group_cohort(spark, diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS
     with an eligible autobolus day (None), or those with an outcome day
     (in_outcome_cohort, the IR-2 population), with their group."""
     table = f"{CATALOG}.{GUARDRAIL_GROUPS_TABLE}"
-    return prepare_guardrail_group_cohort(spark.table(table).toPandas(), predicate, diagnosis_groups, label=table)
+    return prepare_guardrail_group_cohort(to_pandas(spark.table(table)), predicate, diagnosis_groups, label=table)
 
 
 def prepare_guardrail_group_cohort(frame, predicate="in_outcome_cohort", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
@@ -721,7 +722,7 @@ def load_guardrail_flags(spark, diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS, predi
     (is_qualifying for IR-2's checks, in_characterization_cohort for IR-3,
     None for every activation), with the P and M verdicts."""
     table = f"{CATALOG}.{GUARDRAIL_FLAGS_TABLE}"
-    return prepare_guardrail_flags(spark.table(table).toPandas(), predicate, diagnosis_groups, label=table)
+    return prepare_guardrail_flags(to_pandas(spark.table(table)), predicate, diagnosis_groups, label=table)
 
 
 def prepare_guardrail_flags(frame, predicate="is_qualifying", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
@@ -749,7 +750,7 @@ def load_extreme_preset_cohort(spark, diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
     the category memberships, the per-segment active flags and exposure, and
     the whole-segment endpoints."""
     table = f"{CATALOG}.{EXTREME_PRESET_COHORT_TABLE}"
-    return prepare_extreme_preset_cohort(spark.table(table).toPandas(), predicate, diagnosis_groups, label=table)
+    return prepare_extreme_preset_cohort(to_pandas(spark.table(table)), predicate, diagnosis_groups, label=table)
 
 
 def prepare_extreme_preset_cohort(frame, predicate="in_extreme_cohort", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
@@ -762,7 +763,7 @@ def load_extreme_preset_activations(spark, diagnosis_groups=PRIMARY_DIAGNOSIS_GR
     """Every preset activation of the transition cohort's windows with
     its extreme-category flags (IR-6's Table IR-6b and exposure)."""
     table = f"{CATALOG}.{EXTREME_PRESET_ACTIVATIONS_TABLE}"
-    frame = _coerce_numeric(spark.table(table).toPandas())
+    frame = _coerce_numeric(to_pandas(spark.table(table)))
     return _select_groups(frame, diagnosis_groups, table)
 
 
@@ -812,7 +813,7 @@ def _dose_response_frame(spark, table):
         for column in _DOSE_RESPONSE_TIMESTAMP_COLUMNS + ("override_day",):
             if column in rows.columns:
                 rows = rows.withColumn(column, rows[column].cast("string"))
-    return _coerce_numeric(rows.toPandas())
+    return _coerce_numeric(to_pandas(rows))
 
 
 def load_dose_response_candidates(spark, diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS, predicate="in_candidate_pool"):
@@ -847,9 +848,9 @@ def load_dose_response_staged_checks(spark):
 
     Computed in pandas from whole tables, so the same code runs on a Spark session and on
     the analysis bundle (they were four SQL statements until 2026-11-19)."""
-    flags = _coerce_numeric(spark.table(f"{CATALOG}.{GUARDRAIL_FLAGS_TABLE}").toPandas())
+    flags = _coerce_numeric(to_pandas(spark.table(f"{CATALOG}.{GUARDRAIL_FLAGS_TABLE}")))
     candidates = _dose_response_frame(spark, f"{CATALOG}.{DOSE_RESPONSE_CANDIDATES_TABLE}")
-    days = spark.table(f"{CATALOG}.{AB_DAY_COHORT_TABLE}").select("_userId", "day", "is_eligible_ab_day").toPandas()
+    days = to_pandas(spark.table(f"{CATALOG}.{AB_DAY_COHORT_TABLE}").select("_userId", "day", "is_eligible_ab_day"))
 
     # one row per user and day, so a duplicated cohort row cannot fan the violation count out
     days = days.assign(day=days["day"].astype(str), eligible=as_bool(days["is_eligible_ab_day"]))
@@ -882,7 +883,7 @@ def load_staged_starting_glucose(spark):
     episodes = _dose_response_frame(spark, f"{CATALOG}.{DOSE_RESPONSE_EPISODES_TABLE}")
     in_c1 = episodes.loc[as_bool(episodes["in_c1"]), ["_userId", "t0"]]
     in_c1 = in_c1.assign(_time=_as_time(in_c1["t0"]))
-    staged = spark.table(f"{CATALOG}.overrides_by_segment").select("_userId", "override_time", "starting_glucose").toPandas()
+    staged = to_pandas(spark.table(f"{CATALOG}.overrides_by_segment").select("_userId", "override_time", "starting_glucose"))
     staged = staged.assign(_time=_as_time(staged["override_time"]),
                            staged_anchor=pd.to_numeric(staged["starting_glucose"], errors="coerce"))
     return staged.merge(in_c1, on=["_userId", "_time"], how="inner")[["_userId", "t0", "staged_anchor"]]
@@ -902,8 +903,8 @@ def load_override_cbg_traces(spark, users, preset, suffix=""):
     rows = spark.table(f"{CATALOG}.valid_override_cbg{suffix}")
     if not isinstance(rows, BundleTable):
         rows = rows.filter(rows["_userId"].isin(users)).filter(rows["overridePreset"] == preset)
-    frame = rows.select(*OVERRIDE_CBG_TRACE_COLUMNS, "overridePreset", "is_valid_name_only_seg2",
-                        "is_starting_glucose_in_range", "passes_outcome_window_coverage").toPandas()
+    frame = to_pandas(rows.select(*OVERRIDE_CBG_TRACE_COLUMNS, "overridePreset", "is_valid_name_only_seg2",
+                        "is_starting_glucose_in_range", "passes_outcome_window_coverage"))
     keep = (frame["_userId"].isin(users) & (frame["overridePreset"] == preset)
             & as_bool(frame["is_valid_name_only_seg2"]) & as_bool(frame["is_starting_glucose_in_range"])
             & as_bool(frame["passes_outcome_window_coverage"]))
@@ -922,6 +923,336 @@ def prepare_dose_response_episodes(frame, predicate="is_survivor", diagnosis_gro
                                    label="dose-response episodes"):
     """The pure half of load_dose_response_episodes."""
     return _admit(frame, assert_dose_response_episode_predicates, predicate, diagnosis_groups, label, "episode(s)")
+
+
+# ---------------------------------------------------------------------------
+# The insulin class analysis (PLN-RFAI-0001 §7 and Appendix C; Test Methods,
+# "Confirmed Insulin Class"): the dosing days by insulin type, with their
+# per-user endpoints by subgroup, and the transition windows by insulin type
+# ---------------------------------------------------------------------------
+
+import cohort_constants  # noqa: E402  (the insulin vocabulary and the twins insulin_class and age_band)
+from cohort_constants import (  # noqa: E402,F401  (re-exported for the analyses and the flows)
+    AGE_BAND_BELOW_MINIMUM,
+    AGE_BAND_UNKNOWN,
+    AGE_BANDS,
+    AGE_GROUP_ALL,
+    AGE_GROUP_LEVEL_ALL,
+    AGE_GROUP_LEVEL_BAND,
+    AGE_GROUP_LEVEL_PEDIATRIC,
+    AGE_GROUP_PEDIATRIC,
+    BRAND_SEPARATOR,
+    DOSING_STRATEGY_AUTOBOLUS,
+    DOSING_STRATEGY_TEMP_BASAL,
+    INSULIN_BRANDS,
+    INSULIN_CLASS_NOT_ON_LABEL,
+    INSULIN_CLASS_OF_BRAND,
+    INSULIN_CLASS_RAPID_ACTING,
+    INSULIN_CLASS_ULTRA_RAPID_ACTING,
+    INSULIN_GROUP_LEVEL_BRAND,
+    INSULIN_GROUP_LEVEL_CLASS,
+    INSULIN_SUBGROUP_COLUMNS,
+    PEDIATRIC_AGE_BANDS,
+    WINDOW_BRANDS_BOTH_RAPID_ACTING,
+    WINDOW_INSULIN_BOTH_RAPID_ACTING,
+    WINDOW_INSULIN_MULTIPLE,
+    WINDOW_INSULIN_NOT_CONFIRMED,
+)
+
+# The cohort tables (data_staging/export_dosing_day_insulin_cohort.py and
+# export_transition_insulin_cohort.py) and the endpoints table
+# (data_staging/compute_glycemic_endpoints.py, mode dosing_days_insulin).
+DOSING_DAY_INSULIN_COHORT_TABLE = "dosing_day_insulin_cohort"
+DOSING_DAY_INSULIN_ENDPOINTS_TABLE = "glycemic_endpoints_dosing_days_insulin"
+TRANSITION_INSULIN_COHORT_TABLE = "transition_insulin_cohort{suffix}"
+
+# The columns of the dosing-day table the predicates, the flow, and the
+# closure check of the endpoints read. The table is one row per Loop user-day,
+# so the loader reads these unless asked for more.
+DOSING_DAY_INSULIN_COLUMNS = [
+    "_userId", "day", "diagnosis_group", "is_primary_diagnosis",
+    "is_ab_day", "is_temp_basal_day", "dosing_strategy", "is_dosing_day",
+    "is_version_eligible", "is_age_eligible", "is_settings_within_guardrails", "is_eligible_dosing_day",
+    "is_coverage_ok", "has_branded_dose", "brand_count", "insulin_type", "insulin_class", "is_single_brand_day",
+    "inhaled_doses", "has_inhaled_dose", "loop_version_int", "is_loop_3_day",
+    "age_years", "age_band", "in_dosing_day_insulin_cohort",
+]
+
+# The derived columns of the two cohort tables that hold a label and not a
+# yes-or-no flag; they are compared value for value, a NULL equal to a NULL.
+DOSING_DAY_INSULIN_LABEL_COLUMNS = ("dosing_strategy", "insulin_class", "age_band")
+TRANSITION_INSULIN_LABEL_COLUMNS = ("window_insulin_type", "insulin_class", "age_band")
+
+# The cohort table's column an insulin group of each level is read from.
+INSULIN_GROUP_COLUMN_OF_LEVEL = {INSULIN_GROUP_LEVEL_CLASS: "insulin_class", INSULIN_GROUP_LEVEL_BRAND: "insulin_type"}
+AGE_GROUP_LEVELS = (AGE_GROUP_LEVEL_BAND, AGE_GROUP_LEVEL_PEDIATRIC, AGE_GROUP_LEVEL_ALL)
+# How many disagreeing subgroup rows a refusal of the endpoints table names.
+CLOSURE_ROWS_NAMED = 5
+# What stands for a missing subgroup label while the two tables are matched.
+_MISSING_SUBGROUP_LABEL = "(missing)"
+
+
+def _labels(values, index):
+    """A Series of labels (text, or None for no label) on `index`."""
+    return pd.Series(list(values), index=index, dtype=object)
+
+
+def _assert_equal_labels(frame, name, expected, label):
+    """The label twin of _assert_equal_flags: the staged column equals the
+    re-derived one on every row, a missing value equal to a missing value."""
+    staged = frame[name]
+    both_missing = staged.isna() & expected.isna()
+    one_missing = staged.isna() != expected.isna()
+    differs = ~both_missing & (one_missing | (staged.astype(str) != expected.astype(str)))
+    mismatches = int(differs.sum())
+    assert mismatches == 0, (
+        f"{label}: the staged {name} disagrees with its criterion columns on {mismatches} row(s); "
+        f"re-stage the cohort table before analysing"
+    )
+
+
+def _assert_derived_columns(frame, expected, label_columns, label):
+    for name in expected.columns:
+        if name in label_columns:
+            _assert_equal_labels(frame, name, expected[name], label)
+        else:
+            _assert_equal_flags(frame, name, expected[name], label)
+
+
+def _age_bands(age_years, index):
+    """cohort_constants.age_band of each age, a missing age read as unknown."""
+    ages = pd.to_numeric(age_years, errors="coerce")
+    return _labels((cohort_constants.age_band(age) for age in ages), index)
+
+
+def _insulin_classes(brands, index):
+    """cohort_constants.insulin_class of each brand; None for no brand."""
+    return _labels((cohort_constants.insulin_class(brand) for brand in brands), index)
+
+
+def dosing_day_insulin_predicates(frame):
+    """Re-derive every derived column of the dosing-day cohort table from its
+    criterion columns: the dosing strategy, the dosing day, the eligible
+    dosing day, the two brand flags from the brand count, the inhaled-dose
+    flag from the day's inhaled doses, the Loop 3 flag from the day's version
+    (no version record is not Loop 3), the insulin class and the age band by
+    the staging's twins, and the population column, from which a day with an
+    inhaled dose is left out (MC, 2026-12-07)."""
+    autobolus, temp_basal, version, age, settings, coverage = _flags(
+        frame, "is_ab_day", "is_temp_basal_day", "is_version_eligible", "is_age_eligible",
+        "is_settings_within_guardrails", "is_coverage_ok",
+    )
+    brand_count = pd.to_numeric(frame["brand_count"], errors="coerce").fillna(0)
+    # An autobolus day is named first, as the staging's CASE names it; a day
+    # flagged with both strategies is refused by the assert.
+    strategy = _labels([None] * len(frame), frame.index)
+    strategy[temp_basal] = DOSING_STRATEGY_TEMP_BASAL
+    strategy[autobolus] = DOSING_STRATEGY_AUTOBOLUS
+    dosing = autobolus | temp_basal
+    eligible = dosing & version & age & settings
+    single_brand = brand_count == 1
+    inhaled = pd.to_numeric(frame["inhaled_doses"], errors="coerce").fillna(0) > 0
+    loop_3 = pd.to_numeric(frame["loop_version_int"], errors="coerce") >= cohort_constants.LOOP_3_MIN_VERSION_INT
+    return pd.DataFrame({
+        "dosing_strategy": strategy,
+        "is_dosing_day": dosing,
+        "is_eligible_dosing_day": eligible,
+        "has_branded_dose": brand_count > 0,
+        "is_single_brand_day": single_brand,
+        "has_inhaled_dose": inhaled,
+        "is_loop_3_day": loop_3,
+        "insulin_class": _insulin_classes(frame["insulin_type"], frame.index),
+        "age_band": _age_bands(frame["age_years"], frame.index),
+        "in_dosing_day_insulin_cohort": eligible & coverage & single_brand & ~inhaled,
+    })
+
+
+def assert_dosing_day_insulin_predicates(frame, label="dosing days by insulin type"):
+    autobolus, temp_basal = _flags(frame, "is_ab_day", "is_temp_basal_day")
+    both = int((autobolus & temp_basal).sum())
+    assert both == 0, (
+        f"{label}: {both} row(s) are flagged both an autobolus day and a temporary-basal day; "
+        f"a day has one dosing strategy or none; re-stage the cohort table before analysing"
+    )
+    _assert_derived_columns(frame, dosing_day_insulin_predicates(frame), DOSING_DAY_INSULIN_LABEL_COLUMNS, label)
+    print(f"  {label}: predicates reproduced on {len(frame)} user-day(s)")
+
+
+def load_dosing_day_insulin_cohort(spark, diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
+                                   predicate="in_dosing_day_insulin_cohort", columns=DOSING_DAY_INSULIN_COLUMNS):
+    """The user-days a predicate admits from dosing_day_insulin_cohort
+    (in_dosing_day_insulin_cohort for the outcome days of the insulin class
+    analysis, None for every day, which the flow counts), the columns of
+    DOSING_DAY_INSULIN_COLUMNS by default."""
+    table = f"{CATALOG}.{DOSING_DAY_INSULIN_COHORT_TABLE}"
+    frame = spark.table(table)
+    if columns is not None:
+        frame = frame.select(*columns)
+    return prepare_dosing_day_insulin_cohort(to_pandas(frame), predicate, diagnosis_groups, label=table)
+
+
+def prepare_dosing_day_insulin_cohort(frame, predicate="in_dosing_day_insulin_cohort",
+                                      diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
+                                      label="dosing days by insulin type"):
+    """The pure half of load_dosing_day_insulin_cohort."""
+    return _admit(frame, assert_dosing_day_insulin_predicates, predicate, diagnosis_groups, label, "user-day(s)")
+
+
+def _subgroup_days(outcome_days):
+    """The number of outcome days each user has in each subgroup, counted
+    from the cohort table's rows: one row per user and subgroup with a day,
+    keyed as the endpoints table is, the count in `cohort_days`. A day counts
+    under its class and under its brand, and for each of those under its age
+    band, under every age, and, for a day in a pediatric band, under the
+    pediatric group (compute_glycemic_endpoints.insulin_subgroup_readings)."""
+    is_pediatric = outcome_days["age_band"].isin(PEDIATRIC_AGE_BANDS)
+    counts = []
+    for insulin_level, insulin_column in INSULIN_GROUP_COLUMN_OF_LEVEL.items():
+        for age_level in AGE_GROUP_LEVELS:
+            days = outcome_days[is_pediatric] if age_level == AGE_GROUP_LEVEL_PEDIATRIC else outcome_days
+            age_group = {AGE_GROUP_LEVEL_BAND: days["age_band"],
+                         AGE_GROUP_LEVEL_PEDIATRIC: AGE_GROUP_PEDIATRIC,
+                         AGE_GROUP_LEVEL_ALL: AGE_GROUP_ALL}[age_level]
+            subgroup = pd.DataFrame({
+                "_userId": days["_userId"], "dosing_strategy": days["dosing_strategy"],
+                "insulin_group_level": insulin_level, "insulin_group": days[insulin_column],
+                "age_group_level": age_level, "age_group": age_group,
+            })
+            counts.append(_subgroup_key_as_text(subgroup).groupby(INSULIN_SUBGROUP_COLUMNS).size()
+                          .rename("cohort_days").reset_index())
+    return pd.concat(counts, ignore_index=True)
+
+
+def _subgroup_key_as_text(frame):
+    """The subgroup key columns as text with a missing label spelled out, so
+    the two tables match on them whatever types they arrived with."""
+    frame = frame.copy()
+    for column in INSULIN_SUBGROUP_COLUMNS:
+        frame[column] = frame[column].astype(object).where(frame[column].notna(), _MISSING_SUBGROUP_LABEL).astype(str)
+    return frame
+
+
+def prepare_dosing_day_insulin_endpoints(endpoints, outcome_days, label="endpoints of the dosing days by insulin type"):
+    """The pure half of load_dosing_day_insulin_endpoints.
+
+    `endpoints` is glycemic_endpoints_dosing_days_insulin as a frame: one row
+    per user and subgroup. `outcome_days` is the admitted rows of the cohort
+    table (prepare_dosing_day_insulin_cohort with the population predicate):
+    one row per outcome day of the diagnosis groups selected.
+
+    Keeps the endpoint rows of the users in `outcome_days`, attaches each
+    user's `diagnosis_group`, and checks that the two tables close: the
+    `outcome_days` of every endpoint row is the number of that user's days in
+    the row's subgroup, and every user and subgroup with a day has an endpoint
+    row. A disagreement raises and names the first subgroups, never a user.
+    """
+    assert as_bool(outcome_days["in_dosing_day_insulin_cohort"]).all(), (
+        f"{label}: the outcome days handed over hold a day outside the population; "
+        f"pass the rows in_dosing_day_insulin_cohort admits"
+    )
+    assert not outcome_days.duplicated(["_userId", "day"]).any(), f"{label}: a user-day is on more than one row of the outcome days"
+    groups = outcome_days[["_userId", "diagnosis_group"]].drop_duplicates()
+    assert groups["_userId"].is_unique, f"{label}: a user of the outcome days has more than one diagnosis group"
+
+    # Read: the endpoints table. Do: keep the rows of the users with an
+    # outcome day in the diagnosis groups selected, and attach the group.
+    endpoints = _coerce_numeric(endpoints.copy(), keep=INSULIN_SUBGROUP_COLUMNS)
+    kept = endpoints.merge(groups, on="_userId", how="inner")
+    assert not _subgroup_key_as_text(kept).duplicated(INSULIN_SUBGROUP_COLUMNS).any(), (
+        f"{label}: a user and subgroup is on more than one row of the endpoints table"
+    )
+
+    # Do: match every endpoint row to the days counted from the cohort table,
+    # both ways. A row of one table with none in the other counts zero days there.
+    endpoint_days = _subgroup_key_as_text(kept)[INSULIN_SUBGROUP_COLUMNS].assign(
+        endpoint_days=pd.to_numeric(kept["outcome_days"], errors="coerce").to_numpy())
+    matched = endpoint_days.merge(_subgroup_days(outcome_days), on=INSULIN_SUBGROUP_COLUMNS, how="outer")
+    matched[["endpoint_days", "cohort_days"]] = matched[["endpoint_days", "cohort_days"]].fillna(0)
+    disagreeing = matched[matched["endpoint_days"] != matched["cohort_days"]]
+    if len(disagreeing):
+        subgroup_columns = [column for column in INSULIN_SUBGROUP_COLUMNS if column != "_userId"]
+        named = disagreeing.sort_values(subgroup_columns + ["endpoint_days", "cohort_days"]).head(CLOSURE_ROWS_NAMED)
+        described = "; ".join(
+            f"{row.dosing_strategy}, {row.insulin_group_level} {row.insulin_group}, "
+            f"{row.age_group_level} {row.age_group}: {int(row.endpoint_days)} day(s) in the endpoints table "
+            f"and {int(row.cohort_days)} in the cohort table"
+            for row in named.itertuples()
+        )
+        raise AssertionError(
+            f"{label}: the outcome days of {len(disagreeing)} user and subgroup row(s) disagree between the "
+            f"endpoints table and the cohort table; the first {len(named)}: {described}; "
+            f"re-stage the two tables from the same build before analysing"
+        )
+    print(f"  {label}: {len(kept)} user and subgroup row(s) for {kept['_userId'].nunique()} user(s), "
+          f"outcome days closed against the cohort table")
+    return kept
+
+
+def load_dosing_day_insulin_endpoints(spark, outcome_days):
+    """The per-user glycemic endpoints of the dosing days by insulin type,
+    one row per user and subgroup, for the users of `outcome_days` (the rows
+    load_dosing_day_insulin_cohort admits), with each user's diagnosis group
+    and the day counts checked against those days."""
+    table = f"{CATALOG}.{DOSING_DAY_INSULIN_ENDPOINTS_TABLE}"
+    return prepare_dosing_day_insulin_endpoints(to_pandas(spark.table(table)), outcome_days, label=table)
+
+
+def transition_insulin_predicates(frame):
+    """Re-derive every derived column of the transition insulin cohort table
+    from its evidence: the four criteria of the rule, the confirmed insulin
+    type, the window's insulin type (its one brand when confirmed on one, the
+    label of the two rapid-acting brands when confirmed on both, the multiple
+    word for any other set of more than one brand, the not-confirmed word otherwise),
+    the insulin class and the age band by the staging's twins, and the
+    population column."""
+    (in_transition,) = _flags(frame, "in_transition_cohort")
+    days_seg1 = pd.to_numeric(frame["single_brand_days_seg1"], errors="coerce").fillna(0)
+    days_seg2 = pd.to_numeric(frame["single_brand_days_seg2"], errors="coerce").fillna(0)
+    brand_count = pd.to_numeric(frame["window_brand_count"], errors="coerce").fillna(0)
+    has_seg1 = days_seg1 > 0
+    has_seg2 = days_seg2 > 0
+    one_brand = brand_count == 1
+    # The two rapid-acting brands and no other: confirmed in the class, under the label of neither brand.
+    both_rapid_acting = (frame["window_brands"].astype(object) == WINDOW_BRANDS_BOTH_RAPID_ACTING).fillna(False).astype(bool)
+    confirmed = (one_brand | both_rapid_acting) & has_seg1 & has_seg2
+    # Any other set of more than one brand is named before the periods are looked at, as the staging names it.
+    window_type = _labels([WINDOW_INSULIN_NOT_CONFIRMED] * len(frame), frame.index)
+    window_type[confirmed & one_brand] = frame.loc[confirmed & one_brand, "window_brands"].astype(object)
+    window_type[confirmed & both_rapid_acting] = WINDOW_INSULIN_BOTH_RAPID_ACTING
+    window_type[(brand_count > 1) & ~both_rapid_acting] = WINDOW_INSULIN_MULTIPLE
+    return pd.DataFrame({
+        "has_single_brand_day_seg1": has_seg1,
+        "has_single_brand_day_seg2": has_seg2,
+        "has_one_brand": one_brand,
+        "has_both_rapid_acting_brands_only": both_rapid_acting,
+        "has_confirmed_insulin_type": confirmed,
+        "window_insulin_type": window_type,
+        "insulin_class": _insulin_classes(window_type.where(confirmed, None), frame.index),
+        "age_band": _age_bands(frame["tb_to_ab_age_years"], frame.index),
+        "in_transition_insulin_cohort": in_transition & confirmed,
+    })
+
+
+def assert_transition_insulin_predicates(frame, label="transition windows by insulin type"):
+    _assert_derived_columns(frame, transition_insulin_predicates(frame), TRANSITION_INSULIN_LABEL_COLUMNS, label)
+    print(f"  {label}: predicates reproduced on {len(frame)} window(s)")
+
+
+def load_transition_insulin_cohort(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
+                                   predicate="in_transition_insulin_cohort"):
+    """The windows a predicate admits from transition_insulin_cohort{suffix}
+    (in_transition_insulin_cohort for the windows of the transition
+    population with a confirmed insulin type, None for every window, which
+    the flow counts), every column of the table."""
+    table = f"{CATALOG}.{TRANSITION_INSULIN_COHORT_TABLE.format(suffix=suffix)}"
+    return prepare_transition_insulin_cohort(to_pandas(spark.table(table)), predicate, diagnosis_groups, label=table)
+
+
+def prepare_transition_insulin_cohort(frame, predicate="in_transition_insulin_cohort",
+                                      diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
+                                      label="transition windows by insulin type"):
+    """The pure half of load_transition_insulin_cohort."""
+    return _admit(frame, assert_transition_insulin_predicates, predicate, diagnosis_groups, label, "window(s)")
 
 
 # ---------------------------------------------------------------------------
@@ -946,11 +1277,11 @@ NMA_ENDPOINTS = [
     ("tir", "Time 70-180 mg/dL (%)"),
     ("tbr", "Time <70 mg/dL (%)"),
     ("tbr_very_low", "Time <54 mg/dL (%)"),
+    ("hypo_events", "Hypo events / day"),
     ("tar", "Time >180 mg/dL (%)"),
     ("tar_very_high", "Time >250 mg/dL (%)"),
     ("mean_glucose", "Mean glucose (mg/dL)"),
     ("cv", "CV (%)"),
-    ("hypo_events", "Hypo events / day"),
 ]
 
 # The three nested NMA-like classifications: (arm flag column, label).
@@ -1063,18 +1394,32 @@ def load_nma_day_level(spark, analysis_ready_table=f"{CATALOG}.{NMA_ANALYSIS_REA
     if version is not None and key in _NMA_DAY_LEVEL_PULLS:
         print(f"  {analysis_ready_table}: reusing the pull of version {version} made earlier in this run")
         return _NMA_DAY_LEVEL_PULLS[key]
-    frame = prepare_nma_day_level(spark.table(analysis_ready_table).toPandas(), label=analysis_ready_table)
+    frame = prepare_nma_day_level(to_pandas(spark.table(analysis_ready_table)), label=analysis_ready_table)
     if version is not None:
         _NMA_DAY_LEVEL_PULLS.clear()          # one table version at a time: an older pull is of no use
         _NMA_DAY_LEVEL_PULLS[key] = frame
     return frame
 
 
+# The age groups of the meal announcement analyses, in the order every table and figure shows
+# them (MC, 2026-12-08: "everywhere age comes up, show All, peds, adult, none"). The key is the
+# cohort name in code and the name of the cohort's output folder; the label is what a document
+# prints. "age_unknown" holds the users whose date of birth is unknown or implausible, who were
+# until then counted only inside "all".
+NMA_AGE_COHORT_LABELS = {
+    "all": "All ages",
+    "pediatric": "Pediatric",
+    "adult": "Adult",
+    "age_unknown": "Age unknown",
+}
+NMA_AGE_COHORTS = tuple(NMA_AGE_COHORT_LABELS)
+
+
 def select_nma_cohort(frame, cohort="all", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS):
     """§7.6 age cohort and the diagnosis-group selection. NULL `is_pediatric` (DOB unknown or
-    implausible) is excluded from both adult and pediatric, retained in `all`. The §6 age
-    floor is a column of the cohort table (`passes_age_gate`) and already applied by
-    prepare_nma_day_level.
+    implausible) is excluded from both adult and pediatric, is the whole of `age_unknown`, and
+    is retained in `all`, so the three age groups partition `all`. The §6 age floor is a column
+    of the cohort table (`passes_age_gate`) and already applied by prepare_nma_day_level.
 
     `diagnosis_groups` selects the groups kept (cohort_constants.DIAGNOSIS_GROUPS): the
     primary cohort by default (type 1, the LADA-labelled JAEB members included), None for
@@ -1084,6 +1429,8 @@ def select_nma_cohort(frame, cohort="all", diagnosis_groups=PRIMARY_DIAGNOSIS_GR
         out = out[out["is_pediatric"] == False]  # noqa: E712
     elif cohort == "pediatric":
         out = out[out["is_pediatric"] == True]  # noqa: E712
+    elif cohort == "age_unknown":
+        out = out[out["is_pediatric"].isna()]
     elif cohort != "all":
         raise ValueError(f"unknown cohort: {cohort!r}")
     return _select_groups(out, diagnosis_groups, f"NMA cohort {cohort!r}").copy()
@@ -1173,3 +1520,236 @@ def windowed_matched_means(pdf, nma_flag, cmp_flag, endpoints, half=NMA_WINDOW_H
     coverage = {"total_nma_days": total_nma, "matched_nma_days": matched_nma,
                 "n_users_matched": len(per_user)}
     return per_user, coverage
+
+
+# ---------------------------------------------------------------------------
+# The exercise sessions (the exercise presets plan, draft 1, 2026-12-07, §7.1 to
+# §7.7): one row per exercise session of a Loop user in exercise_sessions, the
+# endpoints of its two windows in glycemic_endpoints_exercise_sessions, and the
+# tables the flow and the data checks read (data_staging/export_exercise_sessions.py
+# and export_exercise_endpoints.py). Every constant and label comes from cohort_constants;
+# nothing is imported from the staging modules.
+# ---------------------------------------------------------------------------
+
+from cohort_constants import (  # noqa: E402,F401  (re-exported for the exercise analyses)
+    EXERCISE_ACTIVITY_ORDER,
+    EXERCISE_AFTER_WINDOW_MINUTES,
+    EXERCISE_GLUCOSE_LOOKBACK_MINUTES,
+    EXERCISE_EARLY_START_MINUTES,
+    EXERCISE_MAXIMUM_MINUTES,
+    EXERCISE_MINIMUM_MINUTES,
+    EXERCISE_OVERRIDE_TYPES,
+    EXERCISE_OVERRIDE_TYPES_NOT_LOOP,
+    LOOP_3_MIN_VERSION_INT,
+    EXERCISE_GROUP_AT_START,
+    EXERCISE_GROUP_ENDED_BEFORE,
+    EXERCISE_GROUP_NONE,
+    EXERCISE_GROUP_PREMEAL_ONLY,
+    EXERCISE_GROUP_STARTED_DURING,
+    EXERCISE_GROUPS,
+    EXERCISE_NAME_CLASS_CUSTOM,
+    EXERCISE_NAME_CLASS_EXERCISE,
+    EXERCISE_NAME_CLASS_OTHER,
+    EXERCISE_NEEDS_BAND_FIRST_UPPER_PERCENT,
+    EXERCISE_NEEDS_BAND_SECOND_UPPER_PERCENT,
+    EXERCISE_NEEDS_BAND_THIRD_UPPER_PERCENT,
+    EXERCISE_NEEDS_UNCHANGED_PERCENT,
+    EXERCISE_PAIR_MINIMUM_SESSIONS,
+    EXERCISE_REFERENCE_NARROW_NEEDS_HIGH_PERCENT,
+    EXERCISE_REFERENCE_NARROW_NEEDS_LOW_PERCENT,
+    EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MAXIMUM_MGDL,
+    EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MINIMUM_MGDL,
+    EXERCISE_REFERENCE_NARROW_TARGET_LOW_MAXIMUM_MGDL,
+    EXERCISE_REFERENCE_NARROW_TARGET_LOW_MINIMUM_MGDL,
+    EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT,
+    EXERCISE_REFERENCE_NEEDS_LOW_PERCENT,
+    EXERCISE_REFERENCE_TARGET_HIGH_MAXIMUM_MGDL,
+    EXERCISE_REFERENCE_TARGET_HIGH_MINIMUM_MGDL,
+    EXERCISE_REFERENCE_TARGET_LOW_MAXIMUM_MGDL,
+    EXERCISE_REFERENCE_TARGET_LOW_MINIMUM_MGDL,
+    EXERCISE_TARGET_BAND_FIRST_MGDL,
+    EXERCISE_TARGET_BAND_SECOND_MGDL,
+    EXERCISE_TARGET_BAND_THIRD_MGDL,
+    # the labels the staging writes: the duration bands of §7.2, the two windows of §7.6, and the
+    # Loop version classes of exercise_override_recording (data check 8.4a)
+    EXERCISE_DURATION_BAND_LONG,
+    EXERCISE_DURATION_BAND_MIDDLE,
+    EXERCISE_DURATION_BAND_SHORT,
+    EXERCISE_VERSION_BEFORE_LOOP_3,
+    EXERCISE_VERSION_LOOP_3,
+    EXERCISE_VERSION_NO_DAY,
+    EXERCISE_VERSION_NONE,
+    EXERCISE_VERSION_NOT_LOOP_TYPE,
+    EXERCISE_WINDOW_AFTER,
+    EXERCISE_WINDOW_SESSION,
+)
+
+EXERCISE_DURATION_BANDS = (EXERCISE_DURATION_BAND_SHORT, EXERCISE_DURATION_BAND_MIDDLE, EXERCISE_DURATION_BAND_LONG)
+# The version classes of a Loop override type's records, in the order data check 8.4a prints them;
+# the override types not analyzed carry EXERCISE_VERSION_NOT_LOOP_TYPE instead.
+EXERCISE_VERSION_CLASSES = (EXERCISE_VERSION_BEFORE_LOOP_3, EXERCISE_VERSION_LOOP_3, EXERCISE_VERSION_NONE,
+                            EXERCISE_VERSION_NO_DAY)
+EXERCISE_SESSIONS_TABLE = "exercise_sessions"
+EXERCISE_ENDPOINTS_TABLE = "glycemic_endpoints_exercise_sessions"
+EXERCISE_RECORD_COUNTS_TABLE = "exercise_record_counts"
+EXERCISE_OVERRIDE_RECORDING_TABLE = "exercise_override_recording"
+EXERCISE_GLUCOSE_TRACE_TABLE = "exercise_glucose_trace"
+
+# A session is identified by its user and its start (the staging keeps one session per user
+# and start); a window of a session by that and the window's name.
+EXERCISE_SESSION_KEY = ["_userId", "session_start"]
+EXERCISE_WINDOW_COLUMN = "window_name"
+EXERCISE_WINDOWS = (EXERCISE_WINDOW_SESSION, EXERCISE_WINDOW_AFTER)
+
+# §7.3: the four criteria of the population, each a yes-or-no column of the sessions table.
+EXERCISE_CRITERION_COLUMNS = ("is_eligible_dosing_day", "is_override_recording_day", "passes_duration", "is_isolated")
+# The derived columns the loader re-derives from their evidence: the population (§7.3), whether
+# the after window is analyzed (§7.6), and the exposure group (§7.5, a label).
+EXERCISE_SESSION_LABEL_COLUMNS = ("exposure_group",)
+
+
+def exercise_session_predicates(frame):
+    """Re-derive the sessions table's derived columns from their evidence:
+
+      in_exercise_population    every criterion of §7.3 (EXERCISE_CRITERION_COLUMNS)
+      is_after_window_analyzed  no other session and no override starts in the after window (§7.6)
+      exposure_group            the first rule of §7.5 the session meets, in the plan's order: a
+                                preset or custom override in effect at the start (its kind is
+                                recorded), one started during, one that ended in the lookback,
+                                a pre-meal override in the lookback or the session, and no
+                                override of the three types there; no group when none applies
+    """
+    eligible, recording, duration, isolated = _flags(frame, *EXERCISE_CRITERION_COLUMNS)
+    no_session_after, override_after, premeal, any_override = _flags(
+        frame, "has_no_session_after", "has_override_start_after", "has_premeal_override", "has_any_override")
+    group = _labels([None] * len(frame), frame.index)
+    # The rules are applied from the last to the first, so the first rule that holds is the one kept.
+    group[~any_override] = EXERCISE_GROUP_NONE
+    group[premeal] = EXERCISE_GROUP_PREMEAL_ONLY
+    group[frame["before_kind"].notna()] = EXERCISE_GROUP_ENDED_BEFORE
+    group[frame["during_kind"].notna()] = EXERCISE_GROUP_STARTED_DURING
+    group[frame["at_start_kind"].notna()] = EXERCISE_GROUP_AT_START
+    return pd.DataFrame({
+        "in_exercise_population": eligible & recording & duration & isolated,
+        "is_after_window_analyzed": no_session_after & ~override_after,
+        "exposure_group": group,
+    })
+
+
+def assert_exercise_session_predicates(frame, label="exercise sessions"):
+    """Refuse a sessions table whose derived columns disagree with their evidence, or a session
+    of the population with no exposure group."""
+    _assert_derived_columns(frame, exercise_session_predicates(frame), EXERCISE_SESSION_LABEL_COLUMNS, label)
+    in_population = as_bool(frame["in_exercise_population"])
+    ungrouped = int((in_population & ~frame["exposure_group"].isin(EXERCISE_GROUPS)).sum())
+    assert ungrouped == 0, f"{label}: {ungrouped} session(s) of the population have no exposure group of §7.5"
+    # A pre-meal override in effect in the session window (§7.9) is one in effect in the lookback or
+    # the session (§7.5), so the first flag never holds without the second.
+    in_session, near = _flags(frame, "has_premeal_in_session", "has_premeal_override")
+    stray = int((in_session & ~near).sum())
+    assert stray == 0, f"{label}: {stray} session(s) have a pre-meal override in the session window but none near it"
+    print(f"  {label}: predicates and exposure groups reproduced on {len(frame)} session(s)")
+
+
+def load_exercise_sessions(spark, diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS, predicate="in_exercise_population"):
+    """The sessions a predicate admits from exercise_sessions (in_exercise_population for the
+    analyses, None for every session, which the flow counts), every column of the table."""
+    table = f"{CATALOG}.{EXERCISE_SESSIONS_TABLE}"
+    return prepare_exercise_sessions(to_pandas(spark.table(table)), predicate, diagnosis_groups, label=table)
+
+
+def prepare_exercise_sessions(frame, predicate="in_exercise_population", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
+                              label="exercise sessions"):
+    """The pure half of load_exercise_sessions: re-derive the population and the other derived
+    columns from their evidence and refuse a disagreeing table, keep the rows `predicate` admits
+    (None keeps every session), and select the diagnosis groups asked for (None keeps every
+    group)."""
+    return _admit(frame, assert_exercise_session_predicates, predicate, diagnosis_groups, label, "session(s)")
+
+
+def prepare_exercise_endpoints(endpoints, sessions, analyzed_only=True, label="exercise session endpoints"):
+    """The pure half of load_exercise_endpoints.
+
+    `endpoints` is glycemic_endpoints_exercise_sessions as a frame: one row per session of the
+    population and window. `sessions` is the admitted rows of the sessions table
+    (prepare_exercise_sessions with the population predicate), any diagnosis groups.
+
+    Keeps the endpoint rows of those sessions and checks that the two tables close: every
+    session has exactly one row for each window of EXERCISE_WINDOWS. Attaches every column of
+    the session to each of its windows, and adds `is_analyzed_window`: the window is covered
+    (§7.6) and, for the after window, the session's after window is analyzed. With
+    `analyzed_only` (the analyses) only those windows are returned; without it every window is,
+    for the flow and the data checks. A disagreement raises and names no user.
+    """
+    assert as_bool(sessions["in_exercise_population"]).all(), (
+        f"{label}: the sessions handed over hold a session outside the population; "
+        f"pass the rows in_exercise_population admits"
+    )
+    assert not sessions.duplicated(EXERCISE_SESSION_KEY).any(), f"{label}: a session is on more than one row"
+
+    # Read: the endpoints table. Do: keep the rows of the sessions handed over and check that
+    # each has one row per window. Produce: the windows with their session's columns.
+    endpoints = _coerce_numeric(endpoints.copy(), keep=(EXERCISE_WINDOW_COLUMN,))
+    unknown = sorted(set(endpoints[EXERCISE_WINDOW_COLUMN].astype(str)) - set(EXERCISE_WINDOWS))
+    assert not unknown, f"{label}: unknown window name(s) {unknown}; known: {EXERCISE_WINDOWS}"
+    keys = sessions[EXERCISE_SESSION_KEY]
+    kept = endpoints.merge(keys, on=EXERCISE_SESSION_KEY, how="inner")
+    assert not kept.duplicated(EXERCISE_SESSION_KEY + [EXERCISE_WINDOW_COLUMN]).any(), (
+        f"{label}: a session and window is on more than one row of the endpoints table"
+    )
+    windows_per_session = kept.groupby(EXERCISE_SESSION_KEY).size()
+    sessions_without_both = len(keys) - int((windows_per_session == len(EXERCISE_WINDOWS)).sum())
+    assert sessions_without_both == 0, (
+        f"{label}: {sessions_without_both} session(s) of the population lack a row for each of the windows "
+        f"{EXERCISE_WINDOWS} in the endpoints table; re-stage the two tables from the same build before analysing"
+    )
+    session_columns = [c for c in sessions.columns if c not in kept.columns or c in EXERCISE_SESSION_KEY]
+    windows = kept.merge(sessions[session_columns], on=EXERCISE_SESSION_KEY, how="inner")
+
+    covered, after_analyzed = _flags(windows, "is_covered", "is_after_window_analyzed")
+    is_session_window = windows[EXERCISE_WINDOW_COLUMN] == EXERCISE_WINDOW_SESSION
+    windows["is_analyzed_window"] = covered & (is_session_window | after_analyzed)
+    print(f"  {label}: {len(windows)} window(s) of {len(keys)} session(s) closed against the sessions table, "
+          f"{int(windows['is_analyzed_window'].sum())} covered and analyzed")
+    if analyzed_only:
+        windows = windows[windows["is_analyzed_window"]].copy()
+    return windows.reset_index(drop=True)
+
+
+def load_exercise_endpoints(spark, sessions, analyzed_only=True):
+    """The endpoints of the windows of `sessions` (the rows load_exercise_sessions admits), one
+    row per session and window, with the session's columns: the covered and analyzed windows
+    by default, every window with `analyzed_only=False`."""
+    table = f"{CATALOG}.{EXERCISE_ENDPOINTS_TABLE}"
+    return prepare_exercise_endpoints(to_pandas(spark.table(table)), sessions, analyzed_only, label=table)
+
+
+def prepare_exercise_glucose_trace(frame, diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS, label="exercise glucose trace"):
+    """The pure half of load_exercise_glucose_trace: the trace's rows of the diagnosis groups
+    asked for. The trace holds no criterion of its own; the staging built it from the sessions
+    of the population with a covered session window."""
+    frame = _coerce_numeric(frame.copy(), keep=("exposure_group",))
+    unknown = sorted(set(frame["exposure_group"].dropna().astype(str)) - set(EXERCISE_GROUPS))
+    assert not unknown, f"{label}: unknown exposure group(s) {unknown}"
+    return _select_groups(frame, diagnosis_groups, label)
+
+
+def load_exercise_glucose_trace(spark, diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS):
+    """exercise_glucose_trace: each user's mean reading in each step of time from a session's
+    start, by exposure group (Figure 8.2c)."""
+    table = f"{CATALOG}.{EXERCISE_GLUCOSE_TRACE_TABLE}"
+    return prepare_exercise_glucose_trace(to_pandas(spark.table(table)), diagnosis_groups, label=table)
+
+
+def load_exercise_record_counts(spark):
+    """exercise_record_counts: one row per Loop user with a workout record, the record counts at
+    each step of §7.1 and §7.2 (the flow of Table 8.1a and data check 8.4a), every diagnosis group."""
+    return _coerce_numeric(to_pandas(spark.table(f"{CATALOG}.{EXERCISE_RECORD_COUNTS_TABLE}")))
+
+
+def load_exercise_override_recording(spark):
+    """exercise_override_recording: the override records of the three types by the Loop version
+    of their day, and the records of the types that are not Loop's (data check 8.4a), by
+    diagnosis group. Aggregate counts, no user column."""
+    return _coerce_numeric(to_pandas(spark.table(f"{CATALOG}.{EXERCISE_OVERRIDE_RECORDING_TABLE}")),
+                           keep=("record_type", "version_class"))

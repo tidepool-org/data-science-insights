@@ -23,6 +23,16 @@ from collections import namedtuple
 import pandas as pd
 
 from .data_loading import DIAGNOSIS_GROUPS, PRIMARY_DIAGNOSIS_GROUPS
+# The insulin class analysis: the staging's vocabulary, by way of the loaders.
+from .data_loading import (
+    DOSING_STRATEGY_AUTOBOLUS,
+    DOSING_STRATEGY_TEMP_BASAL,
+    INSULIN_BRANDS,
+    WINDOW_INSULIN_BOTH_RAPID_ACTING,
+    WINDOW_INSULIN_MULTIPLE,
+    WINDOW_INSULIN_NOT_CONFIRMED,
+    as_bool,
+)
 
 # A stage of a flow: the name a table prints, the criterion in words, and the
 # criterion as a function of the cohort frame (a boolean Series).
@@ -33,6 +43,12 @@ ALL_GROUPS_LABEL = "all"
 PRIMARY_LABEL = "primary"
 GROUP_COLUMN = "diagnosis_group"
 USER_COLUMN = "_userId"
+
+# What a day of each dosing strategy of the insulin class analysis is called in a flow.
+DOSING_STRATEGY_DAY_NAMES = {
+    DOSING_STRATEGY_AUTOBOLUS: "autobolus day",
+    DOSING_STRATEGY_TEMP_BASAL: "temp basal day",
+}
 
 
 def every_row(frame):
@@ -262,6 +278,128 @@ def ab_day_stages(primary_gate=False):
     return stages
 
 
+def dosing_day_insulin_stages(dosing_strategy, primary_gate=False):
+    """The dosing days by insulin type of one dosing strategy (the insulin
+    class analysis, Table 8.1a), counted on dosing_day_insulin_cohort's
+    user-days: a user counts at a stage with at least one such day. The last
+    stage is the population (`in_dosing_day_insulin_cohort`) for the strategy.
+
+    `dosing_strategy` is DOSING_STRATEGY_AUTOBOLUS or
+    DOSING_STRATEGY_TEMP_BASAL. `primary_gate=True` inserts the type 1 stage
+    after the first, as ab_day_stages does for a report's flow.
+    """
+    assert dosing_strategy in DOSING_STRATEGY_DAY_NAMES, (
+        f"unknown dosing strategy {dosing_strategy!r}; known: {tuple(DOSING_STRATEGY_DAY_NAMES)}"
+    )
+    day_name = DOSING_STRATEGY_DAY_NAMES[dosing_strategy]
+    stages = [
+        Stage(f"{day_name.capitalize()}s",
+              f"Every {day_name} of a Loop user in the day table",
+              lambda f: as_bool(f["is_dosing_day"]) & (f["dosing_strategy"] == dosing_strategy)),
+    ]
+    if primary_gate:
+        stages.append(Stage("Type 1 diagnosis",
+                            "Diagnosis group type 1 (a JAEB member whose profile reads LADA included)",
+                            lambda f: as_bool(f["is_primary_diagnosis"])))
+    stages += [
+        Stage("Loop version criterion",
+              "A day on a known Loop version below 3.4.0, or on an unknown version before 2024-07-13",
+              lambda f: as_bool(f["is_version_eligible"])),
+        Stage("Age criterion",
+              "Age ≥ 6 y on the day, or unknown",
+              lambda f: as_bool(f["is_age_eligible"])),
+        Stage("Pump settings criterion",
+              "The pump settings in effect on the day within the guardrails",
+              lambda f: as_bool(f["is_settings_within_guardrails"])),
+        Stage("Day coverage",
+              "A day with ≥ 201 plausible CGM readings (≥ 70% of the day)",
+              lambda f: as_bool(f["is_coverage_ok"])),
+        Stage("A branded dose",
+              "At least one dose of the day carries an insulin brand",
+              lambda f: as_bool(f["has_branded_dose"])),
+        Stage("A single brand",
+              "The day's branded doses all carry one brand",
+              lambda f: as_bool(f["is_single_brand_day"])),
+        Stage("No inhaled dose",
+              "No dose of an inhaled insulin on the day (the dosing days by insulin type)",
+              lambda f: ~as_bool(f["has_inhaled_dose"])),
+    ]
+    return stages
+
+
+def transition_insulin_stages(primary_gate=False):
+    """The transition windows by insulin type (the insulin class analysis),
+    counted on transition_insulin_cohort's windows. The first stage is the
+    transition population (`in_transition_cohort`, one window per user) and
+    the last is the population `in_transition_insulin_cohort`.
+
+    The flow is cumulative, so it does not say how the windows that leave
+    split between more than one brand and no confirmed type. The data checks
+    table takes that from `window_insulin_type`, which gives every window of
+    the transition population one value: a brand, the label of the two
+    rapid-acting brands, the multiple word, or the not-confirmed word.
+    count_window_insulin_types counts the windows and the users under each
+    value. The windows under a brand or under the label of the two
+    rapid-acting brands are the last stage of this flow, and the kinds add
+    up to its first stage.
+    """
+    stages = [
+        Stage("Transition population",
+              "The user's best-ranked window that passes every criterion of the comparison",
+              lambda f: as_bool(f["in_transition_cohort"])),
+    ]
+    if primary_gate:
+        stages.append(Stage("Type 1 diagnosis",
+                            "Diagnosis group type 1 (a JAEB member whose profile reads LADA included)",
+                            lambda f: as_bool(f["is_primary_diagnosis"])))
+    stages += [
+        Stage("A single-brand day in the temp basal period",
+              "At least one day of the temp basal period whose branded doses all carry one brand",
+              lambda f: as_bool(f["has_single_brand_day_seg1"])),
+        Stage("A single-brand day in both periods",
+              "At least one such day in the autobolus period as well",
+              lambda f: as_bool(f["has_single_brand_day_seg2"])),
+        Stage("One insulin type",
+              "The single-brand days of the window all carry the same brand, or the two rapid-acting brands "
+              "and no other (the confirmed insulin type)",
+              lambda f: as_bool(f["has_one_brand"]) | as_bool(f["has_both_rapid_acting_brands_only"])),
+    ]
+    return stages
+
+
+def count_window_insulin_types(frame):
+    """The windows of the transition population by `window_insulin_type`,
+    for the data checks table: a partition, which a cumulative flow cannot
+    count. Takes transition_insulin_cohort as a frame, every window.
+
+    Returns a long frame with columns `window_insulin_type`, `group`,
+    `n_users`, and `n_windows`, for each brand of INSULIN_BRANDS, then the
+    label of the two rapid-acting brands, the multiple word, and the
+    not-confirmed word, and for every diagnosis group
+    plus `all` and `primary`. A value with no window has zeros, never a
+    missing row. A value outside those raises.
+    """
+    values = list(INSULIN_BRANDS) + [WINDOW_INSULIN_BOTH_RAPID_ACTING, WINDOW_INSULIN_MULTIPLE, WINDOW_INSULIN_NOT_CONFIRMED]
+    windows = frame.loc[as_bool(frame["in_transition_cohort"])]
+    unknown = sorted(set(windows["window_insulin_type"].astype(str)) - set(values))
+    assert not unknown, f"unknown window insulin type(s) {unknown}; known: {values}"
+    memberships = [(ALL_GROUPS_LABEL, pd.Series(True, index=windows.index)),
+                   (PRIMARY_LABEL, windows[GROUP_COLUMN].isin(PRIMARY_DIAGNOSIS_GROUPS))]
+    memberships += [(group, windows[GROUP_COLUMN] == group) for group in DIAGNOSIS_GROUPS]
+    rows = []
+    for value in values:
+        of_value = windows["window_insulin_type"] == value
+        for label, member in memberships:
+            subset = windows.loc[of_value & member]
+            rows.append({
+                "window_insulin_type": value,
+                "group": label,
+                "n_users": int(subset[USER_COLUMN].nunique()),
+                "n_windows": int(len(subset)),
+            })
+    return pd.DataFrame(rows, columns=["window_insulin_type", "group", "n_users", "n_windows"])
+
+
 def extreme_preset_stages():
     """IR-6's population, counted on extreme_preset_cohort's user-periods."""
     return [
@@ -333,3 +471,198 @@ def durability_stages():
               "The user carries a JAEB participant identifier (the subgroup hand-off)",
               lambda f: f["is_jaeb_linked"]),
     ]
+
+
+# ---------------------------------------------------------------------------
+# The exercise sessions (the exercise presets plan, Table 8.1a): the record
+# steps of §7.1 from exercise_record_counts, the session steps of §7.2 and §7.3
+# from exercise_sessions, and the two windows of §7.6 from the endpoints
+# ---------------------------------------------------------------------------
+
+# The unit each row of the exercise flow counts, beside its users.
+EXERCISE_RECORDS_UNIT = "records"
+EXERCISE_SESSIONS_UNIT = "sessions"
+
+# §7.1: the columns of exercise_record_counts that split a user's records with a start by their
+# duration. The three add up to the records with a start (a hard check of exercise_record_rows).
+EXERCISE_RECORDS_WITH_START = "records_with_start"
+EXERCISE_RECORDS_NO_READABLE_DURATION = "records_with_no_readable_duration"
+EXERCISE_RECORDS_DURATION_NOT_POSITIVE = "records_with_duration_not_positive"
+EXERCISE_RECORDS_WITH_START_AND_DURATION = "records_with_start_and_duration"
+EXERCISE_DURATION_SPLIT = (EXERCISE_RECORDS_NO_READABLE_DURATION, EXERCISE_RECORDS_DURATION_NOT_POSITIVE,
+                           EXERCISE_RECORDS_WITH_START_AND_DURATION)
+
+# §7.1: the record steps, each with the user's records that pass it, read from the staging's
+# per-user counts (a user counts at a step with at least one record). Each step removes one rule
+# of §7.1: the start, then a readable duration, then a duration above zero, then the duplicates.
+EXERCISE_RECORD_STEPS = [
+    ("Workout records of the Loop users",
+     "Every workout record of a Loop user in the device data",
+     lambda counts: counts["records"]),
+    ("With a start that parses",
+     "The record's time parses",
+     lambda counts: counts[EXERCISE_RECORDS_WITH_START]),
+    ("With a readable duration",
+     "A duration that parses, in seconds, minutes, or hours",
+     lambda counts: counts[EXERCISE_RECORDS_WITH_START] - counts[EXERCISE_RECORDS_NO_READABLE_DURATION]),
+    ("With a duration above zero",
+     "A duration of more than zero",
+     lambda counts: counts[EXERCISE_RECORDS_WITH_START_AND_DURATION]),
+    ("After duplicate records are removed",
+     "One record per user and start: the most recently created, then the longest, then the first name",
+     lambda counts: counts["records_after_duplicates"]),
+]
+# The column of exercise_record_counts that counts each user's sessions; the sessions table must agree.
+EXERCISE_RECORD_COUNT_SESSIONS = "sessions"
+
+# The two window rows of Table 8.1a, counted on the population and not on each other.
+EXERCISE_SESSION_WINDOW_COVERED = "is_session_window_covered"
+EXERCISE_AFTER_WINDOW_COVERED = "is_after_window_covered"
+EXERCISE_FIRST_AND_LAST_DATE_STAGE = "First and last session date"
+
+
+def exercise_stages(primary_gate=False):
+    """The session steps of Table 8.1a (§7.2 and §7.3), counted on exercise_sessions' rows. The
+    last of the four criteria is the population (`in_exercise_population`). `primary_gate=True`
+    adds the type 1 step the report's table carries; the by-group flow leaves it out, as
+    transition_stages does."""
+    stages = [
+        Stage("Sessions, after overlapping records are merged",
+              "A user's records whose times overlap are one session; records that only touch stay apart",
+              every_row),
+        Stage("Within the duration criterion",
+              "The session lasts from 20 to 240 minutes, both included",
+              lambda f: as_bool(f["passes_duration"])),
+        Stage("On an eligible dosing day",
+              "The session's day (the UTC date of its start) is an eligible temp-basal or autobolus day",
+              lambda f: as_bool(f["is_eligible_dosing_day"])),
+        Stage("On a day of Loop with override recording",
+              "The session's day has a Loop version of 3.0.0 or later",
+              lambda f: as_bool(f["is_override_recording_day"])),
+        Stage("Isolated from an earlier session",
+              "No other session of the user ends in the 120 minutes before the start",
+              lambda f: as_bool(f["is_isolated"])),
+    ]
+    if primary_gate:
+        stages.append(Stage("Analysis population (type 1 diagnosis)",
+                            "Diagnosis group type 1, with or without a LADA label",
+                            lambda f: as_bool(f["is_primary_diagnosis"])))
+    return stages
+
+
+def exercise_window_stages():
+    """The two window rows of Table 8.1a (§7.6), each counted on the population alone: the
+    session window covered, and the after window covered and analyzed. Each is a stage list of
+    one, so that count_flow counts it on the population without the other."""
+    return [
+        [Stage("With a covered session window",
+               "The session window holds at least 70% of the readings its length would hold",
+               lambda f: as_bool(f[EXERCISE_SESSION_WINDOW_COVERED]))],
+        [Stage("With a covered and analyzed after window",
+               "No session and no override starts in the 120 minutes after the session, and those "
+               "minutes hold at least 70% of their readings",
+               lambda f: as_bool(f[EXERCISE_AFTER_WINDOW_COVERED]) & as_bool(f["is_after_window_analyzed"]))],
+    ]
+
+
+def _group_memberships(frame):
+    """(label, boolean Series) for `all`, `primary`, and each diagnosis group, as count_flow cuts them."""
+    memberships = [(ALL_GROUPS_LABEL, pd.Series(True, index=frame.index)),
+                   (PRIMARY_LABEL, frame[GROUP_COLUMN].isin(PRIMARY_DIAGNOSIS_GROUPS))]
+    return memberships + [(group, frame[GROUP_COLUMN] == group) for group in DIAGNOSIS_GROUPS]
+
+
+def exercise_record_rows(record_counts):
+    """The record steps of Table 8.1a from exercise_record_counts (one row per Loop user with a
+    workout record): at each step of EXERCISE_RECORD_STEPS, the sum of the users' counts and the
+    users with at least one record, for every diagnosis group plus `all` and `primary`.
+
+    Returns a long frame with columns `stage`, `description`, `group`, `n_users`, and `n_records`.
+
+    Hard check: each user's records with no readable duration, with a duration of zero or less, and
+    with a duration above zero add up to the user's records with a start.
+    """
+    assert GROUP_COLUMN in record_counts.columns, f"the record counts carry no {GROUP_COLUMN}"
+    numeric = record_counts.copy()
+    for column in ("records", EXERCISE_RECORDS_WITH_START, *EXERCISE_DURATION_SPLIT, "records_after_duplicates"):
+        numeric[column] = pd.to_numeric(numeric[column], errors="coerce").fillna(0)
+
+    # Hard check: the duration split of §7.1 accounts for every record with a start.
+    split_total = sum(numeric[column] for column in EXERCISE_DURATION_SPLIT)
+    users_off = int((split_total != numeric[EXERCISE_RECORDS_WITH_START]).sum())
+    assert users_off == 0, (
+        f"{users_off} user(s) whose records with no readable duration, with a duration of zero or less, and with "
+        f"a duration above zero do not add up to their records with a start; re-stage exercise_record_counts"
+    )
+
+    rows = []
+    for name, description, step_count in EXERCISE_RECORD_STEPS:
+        counts = step_count(numeric)
+        for label, member in _group_memberships(record_counts):
+            rows.append({"stage": name, "description": description, "group": label,
+                         "n_users": int(((counts > 0) & member).sum()),
+                         f"n_{EXERCISE_RECORDS_UNIT}": int(counts[member].sum())})
+    return pd.DataFrame(rows, columns=["stage", "description", "group", "n_users", f"n_{EXERCISE_RECORDS_UNIT}"])
+
+
+def _as_units(long, unit):
+    """A flow's long frame with its count column renamed to `n_units` and the unit named."""
+    out = long.rename(columns={f"n_{unit}": "n_units"})
+    out.insert(3, "unit", unit)
+    return out
+
+
+def exercise_flow(sessions, record_counts, primary_gate=False):
+    """Table 8.1a as a long frame, one row per step and group: the record steps, the session
+    steps (exercise_stages), the two window rows counted on the population, and the first and
+    last session date of the population.
+
+    `sessions` is every row of exercise_sessions (every diagnosis group), with the two window
+    columns EXERCISE_SESSION_WINDOW_COVERED and EXERCISE_AFTER_WINDOW_COVERED attached to the
+    sessions of the population (False elsewhere); `record_counts` is exercise_record_counts.
+
+    Columns: `stage`, `description`, `group`, `unit` (records or sessions), `n_users`,
+    `n_units`, `first_session_date`, and `last_session_date` (on the date row only).
+
+    Hard checks: the sessions the record counts give each group are the sessions table's own
+    rows, and the record and session steps never widen (assert_monotone).
+    """
+    record_rows = exercise_record_rows(record_counts)
+    stages = exercise_stages(primary_gate)
+    session_rows = count_flow(sessions, stages, unit=EXERCISE_SESSIONS_UNIT)
+
+    # Hard check: the two staged tables agree on every group's sessions.
+    staged_sessions = pd.to_numeric(record_counts[EXERCISE_RECORD_COUNT_SESSIONS], errors="coerce").fillna(0)
+    for label, member in _group_memberships(record_counts):
+        first_stage = session_rows[(session_rows["stage"] == stages[0].name) & (session_rows["group"] == label)]
+        counted = int(first_stage[f"n_{EXERCISE_SESSIONS_UNIT}"].iloc[0])
+        assert int(staged_sessions[member].sum()) == counted, (
+            f"group {label}: the record counts give {int(staged_sessions[member].sum())} session(s) and the "
+            f"sessions table holds {counted}; re-stage the two tables from the same build"
+        )
+
+    cumulative = pd.concat([_as_units(record_rows, EXERCISE_RECORDS_UNIT),
+                            _as_units(session_rows, EXERCISE_SESSIONS_UNIT)], ignore_index=True)
+    assert_monotone(cumulative, value="n_users")
+    assert_monotone(cumulative, value="n_units")
+
+    # The population: the sessions passing every session step. The window rows and the dates are its.
+    keep = pd.Series(True, index=sessions.index)
+    for stage in stages:
+        keep = keep & stage.criterion(sessions).fillna(False).astype(bool)
+    population = sessions.loc[keep]
+    window_rows = [_as_units(count_flow(population, window_stage, unit=EXERCISE_SESSIONS_UNIT),
+                             EXERCISE_SESSIONS_UNIT)
+                   for window_stage in exercise_window_stages()]
+    days = pd.to_datetime(population["session_day"])
+    date_rows = []
+    for label, member in _group_memberships(population):
+        of_group = days[member]
+        date_rows.append({"stage": EXERCISE_FIRST_AND_LAST_DATE_STAGE,
+                          "description": "The earliest and the latest day of a session of the population",
+                          "group": label, "unit": EXERCISE_SESSIONS_UNIT,
+                          "n_users": int(population.loc[member, USER_COLUMN].nunique()),
+                          "n_units": int(member.sum()),
+                          "first_session_date": of_group.min().date().isoformat() if len(of_group) else None,
+                          "last_session_date": of_group.max().date().isoformat() if len(of_group) else None})
+    return pd.concat([cumulative, *window_rows, pd.DataFrame(date_rows)], ignore_index=True)

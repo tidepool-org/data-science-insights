@@ -94,6 +94,20 @@ def test_select_nma_cohort_all_retains_unknown_dob():
     assert set(out["_userId"]) == {"a", "p", "u", "l"}
 
 
+def test_select_nma_cohort_age_unknown_holds_only_the_unknown_dob():
+    out = select_nma_cohort(_cohort_frame(), cohort="age_unknown")
+    assert out["_userId"].tolist() == ["u"]
+
+
+def test_the_three_age_groups_partition_all_and_the_order_is_the_reporting_order():
+    # MC, 2026-12-08: wherever age comes up the groups are All ages, Pediatric, Adult, Age unknown.
+    assert data_loading.NMA_AGE_COHORTS == ("all", "pediatric", "adult", "age_unknown")
+    assert list(data_loading.NMA_AGE_COHORT_LABELS.values()) == ["All ages", "Pediatric", "Adult", "Age unknown"]
+    parts = [set(select_nma_cohort(_cohort_frame(), cohort=cohort)["_userId"]) for cohort in data_loading.NMA_AGE_COHORTS[1:]]
+    assert sum(len(part) for part in parts) == len(set().union(*parts)) == 4
+    assert set().union(*parts) == set(select_nma_cohort(_cohort_frame(), cohort="all")["_userId"])
+
+
 def _diagnosis_frame():
     """All adult, so only the diagnosis-group selection decides who is kept."""
     return pd.DataFrame({

@@ -10,13 +10,9 @@ import pandas as pd
 from scipy import stats
 from typing import Callable, Dict, List, Optional, Tuple
 
-# Optional imports for post-hoc tests
-try:
-    from statsmodels.stats.multicomp import pairwise_tukeyhsd
-    _HAS_STATSMODELS = True
-except ImportError:
-    _HAS_STATSMODELS = False
-
+# Optional import for Dunn's test. Tukey's test is scipy's (tukey_hsd_table), so it needs no
+# optional package: with statsmodels it was skipped wherever statsmodels did not import, as on
+# the Databricks run of 2026-12-07.
 try:
     import scikit_posthocs as sp
     _HAS_SCIKIT_POSTHOCS = True
@@ -193,6 +189,28 @@ def compute_between_subgroup_stats(groups: List[pd.Series]) -> Dict:
     return {"p_anova": p_anova, "f_stat": f_stat, "p_kruskal": p_kruskal, "h_stat": h_stat}
 
 
+def tukey_hsd_table(values, labels, alpha=0.05):
+    """Tukey's HSD for every pair of groups, by scipy.stats.tukey_hsd, in the table form
+    statsmodels' pairwise_tukeyhsd summary printed: group1, group2, meandiff (the mean of group2
+    less the mean of group1), p-adj, lower, upper (the 1 − alpha interval of meandiff), and
+    reject, with the groups in sorted order and the numbers rounded to four decimals."""
+    groups = sorted(np.unique(labels))
+    samples = [values[labels == group] for group in groups]
+    result = stats.tukey_hsd(*samples)
+    interval = result.confidence_interval(confidence_level=1 - alpha)
+    rows = []
+    for i in range(len(groups)):
+        for j in range(i + 1, len(groups)):
+            p_value = float(result.pvalue[i, j])
+            rows.append({"group1": groups[i], "group2": groups[j],
+                         "meandiff": round(float(-result.statistic[i, j]), 4),
+                         "p-adj": round(p_value, 4),
+                         "lower": round(float(-interval.high[i, j]), 4),
+                         "upper": round(float(-interval.low[i, j]), 4),
+                         "reject": bool(p_value < alpha)})
+    return pd.DataFrame(rows, columns=["group1", "group2", "meandiff", "p-adj", "lower", "upper", "reject"])
+
+
 def compute_posthoc(
     groups_dict: Dict[str, pd.Series],
     alpha: float = 0.05,
@@ -209,15 +227,8 @@ def compute_posthoc(
     labels_arr = np.array(labels)
 
     tukey_df = None
-    if _HAS_STATSMODELS and len(values_arr) >= 4:
-        try:
-            result = pairwise_tukeyhsd(values_arr, labels_arr, alpha=alpha)
-            tukey_df = pd.DataFrame(
-                data=result.summary().data[1:],
-                columns=result.summary().data[0],
-            )
-        except Exception as e:
-            print(f"  Tukey's HSD failed: {e}")
+    if len(values_arr) >= 4:
+        tukey_df = tukey_hsd_table(values_arr, labels_arr, alpha=alpha)
 
     dunn_df = None
     if _HAS_SCIKIT_POSTHOCS and len(values_arr) >= 4:
@@ -228,6 +239,41 @@ def compute_posthoc(
             print(f"  Dunn's test failed: {e}")
 
     return tukey_df, dunn_df
+
+
+def dunn_test(groups: Dict[str, pd.Series]) -> pd.DataFrame:
+    """Dunn's test of every pair of groups, with the Bonferroni adjustment over the pairs.
+
+    The values of every group are ranked together (ties take their average rank). For groups i
+    and j with n_i and n_j values and mean ranks R_i and R_j among N values,
+        z = (R_i - R_j) / sqrt((N (N + 1) / 12 - T) (1 / n_i + 1 / n_j)),
+    where T = sum(t^3 - t) / (12 (N - 1)) over the sizes t of the tied runs; the p-value is
+    two-sided, and the adjusted p-value is that times the number of pairs, at most 1. Computed
+    here so the test does not rest on an optional package. One row per pair, in the groups' order.
+    """
+    clean = {label: _without_missing(values) for label, values in groups.items()}
+    labels = list(clean)
+    pooled = np.concatenate([clean[label].to_numpy(dtype=float) for label in labels])
+    ranks = stats.rankdata(pooled)
+    n_total = len(pooled)
+    _, tie_sizes = np.unique(pooled, return_counts=True)
+    tie_term = float(np.sum(tie_sizes ** 3 - tie_sizes)) / (12.0 * (n_total - 1)) if n_total > 1 else 0.0
+    mean_ranks, sizes, start = {}, {}, 0
+    for label in labels:
+        size = len(clean[label])
+        mean_ranks[label], sizes[label] = (float(ranks[start:start + size].mean()) if size else np.nan), size
+        start += size
+    pairs = [(a, b) for position, a in enumerate(labels) for b in labels[position + 1:]]
+    rows = []
+    for a, b in pairs:
+        scale = np.sqrt((n_total * (n_total + 1) / 12.0 - tie_term) * (1.0 / sizes[a] + 1.0 / sizes[b]))
+        z = (mean_ranks[a] - mean_ranks[b]) / scale
+        p = float(2.0 * stats.norm.sf(abs(z)))
+        rows.append({"group_a": a, "group_b": b, "n_a": sizes[a], "n_b": sizes[b],
+                     "mean_rank_a": mean_ranks[a], "mean_rank_b": mean_ranks[b], "z": float(z), "p_value": p,
+                     "p_value_bonferroni": min(1.0, p * len(pairs))})
+    return pd.DataFrame(rows, columns=["group_a", "group_b", "n_a", "n_b", "mean_rank_a", "mean_rank_b",
+                                       "z", "p_value", "p_value_bonferroni"])
 
 
 def paired_non_inferiority(reference: pd.Series, comparator: pd.Series,
@@ -285,15 +331,163 @@ def welch_difference_ci(a: pd.Series, b: pd.Series, alpha: float = 0.05) -> Dict
     if n_a < 2 or n_b < 2:
         return {"n_a": n_a, "n_b": n_b, "diff": np.nan, "se": np.nan, "df": np.nan,
                 "ci_low": np.nan, "ci_high": np.nan, "t_stat": np.nan, "p_value": np.nan}
+    diff = float(a.mean() - b.mean())
+    # Every value within each group the same: the standard error is zero and
+    # the degrees of freedom divide by zero, so only the difference is returned.
+    # Read from the values, since the variance of a repeated decimal value can
+    # come out a rounding error above zero.
+    if a.nunique() == 1 and b.nunique() == 1:
+        return {"n_a": n_a, "n_b": n_b, "diff": diff, "se": 0.0, "df": np.nan,
+                "ci_low": np.nan, "ci_high": np.nan, "t_stat": np.nan, "p_value": np.nan}
     var_a, var_b = a.var(ddof=1), b.var(ddof=1)
     se = np.sqrt(var_a / n_a + var_b / n_b)
     df = (var_a / n_a + var_b / n_b) ** 2 / ((var_a / n_a) ** 2 / (n_a - 1) + (var_b / n_b) ** 2 / (n_b - 1))
-    diff = float(a.mean() - b.mean())
     t_crit = stats.t.ppf(1 - alpha / 2, df=df)
     t_stat, p_value = stats.ttest_ind(a, b, equal_var=False)
     return {"n_a": n_a, "n_b": n_b, "diff": diff, "se": float(se), "df": float(df),
             "ci_low": float(diff - t_crit * se), "ci_high": float(diff + t_crit * se),
             "t_stat": float(t_stat), "p_value": float(p_value)}
+
+
+# ---------------------------------------------------------------------------
+# Comparisons between insulin groups (the RFAI insulin-type analysis, 2026-12-05):
+# the summary of one subgroup's per-user observations, and the comparison of two
+# independent groups. The Welch difference, its interval, and its test are
+# `welch_difference_ci` above; the comparison across four brands is
+# `compute_between_subgroup_stats` with `compute_posthoc`.
+# ---------------------------------------------------------------------------
+
+def _without_missing(values) -> pd.Series:
+    """The values as a float Series with the missing values dropped, as every function of
+    this module drops them."""
+    return pd.Series(values).dropna().astype(float)
+
+
+def mean_t_interval(values: pd.Series, alpha: float = 0.05) -> Dict:
+    """The mean of the values with its two-sided (1 - alpha) confidence interval from
+    Student's t distribution.
+
+        sd = sample standard deviation (n - 1 in the denominator)
+        interval = mean -/+ t(1 - alpha / 2, n - 1) * sd / sqrt(n)
+
+    Missing values are dropped. Guard: with fewer than two values the standard deviation and
+    the interval are NaN; the mean is the one value, or NaN when there is none.
+
+    Returns n, mean, sd, ci_low, and ci_high.
+    """
+    clean = _without_missing(values)
+    n = int(len(clean))
+    if n < 2:
+        return {"n": n, "mean": float(clean.iloc[0]) if n == 1 else np.nan, "sd": np.nan,
+                "ci_low": np.nan, "ci_high": np.nan}
+    mean = float(clean.mean())
+    sd = float(clean.std(ddof=1))
+    half_width = float(stats.t.ppf(1 - alpha / 2, df=n - 1) * sd / np.sqrt(n))
+    return {"n": n, "mean": mean, "sd": sd, "ci_low": mean - half_width, "ci_high": mean + half_width}
+
+
+def summarize_distribution(values: pd.Series) -> Dict:
+    """The median and the first and third quartiles of the values.
+
+    The quartiles are the 0.25 and 0.75 quantiles with linear interpolation between order
+    statistics (the pandas default, as in `compute_paired_statistics`). Missing values are
+    dropped. Guard: with no value the three statistics are NaN.
+
+    Returns n, median, q1, and q3.
+    """
+    clean = _without_missing(values)
+    n = int(len(clean))
+    if n == 0:
+        return {"n": 0, "median": np.nan, "q1": np.nan, "q3": np.nan}
+    return {"n": n, "median": float(clean.median()),
+            "q1": float(clean.quantile(0.25)), "q3": float(clean.quantile(0.75))}
+
+
+def hedges_g(a: pd.Series, b: pd.Series) -> Dict:
+    """Hedges' g: the standardized difference in means, a minus b, of two independent groups.
+
+        pooled_sd = sqrt(((n_a - 1) * var_a + (n_b - 1) * var_b) / (n_a + n_b - 2))
+        d = (mean_a - mean_b) / pooled_sd
+        J = 1 - 3 / (4 * (n_a + n_b) - 9)
+        g = J * d
+
+    The variances are sample variances. J is the small-sample correction factor. A positive
+    g means group a has the larger mean. Missing values are dropped.
+
+    Guard: g and the correction factor are NaN when either group has fewer than two values.
+    g is NaN when the pooled standard deviation is zero, which is when every value within
+    each group is the same. Nothing raises.
+
+    Returns n_a, n_b, pooled_sd, correction (J), and g.
+    """
+    a, b = _without_missing(a), _without_missing(b)
+    n_a, n_b = int(len(a)), int(len(b))
+    if n_a < 2 or n_b < 2:
+        return {"n_a": n_a, "n_b": n_b, "pooled_sd": np.nan, "correction": np.nan, "g": np.nan}
+    correction = 1.0 - 3.0 / (4.0 * (n_a + n_b) - 9.0)
+    # Constant groups are read from their values: the variance of a repeated decimal value
+    # can come out a rounding error above zero.
+    if a.nunique() == 1 and b.nunique() == 1:
+        return {"n_a": n_a, "n_b": n_b, "pooled_sd": 0.0, "correction": correction, "g": np.nan}
+    pooled_sd = float(np.sqrt(((n_a - 1) * a.var(ddof=1) + (n_b - 1) * b.var(ddof=1)) / (n_a + n_b - 2)))
+    g = correction * float(a.mean() - b.mean()) / pooled_sd
+    return {"n_a": n_a, "n_b": n_b, "pooled_sd": pooled_sd, "correction": correction, "g": float(g)}
+
+
+def mann_whitney_u(a: pd.Series, b: pd.Series) -> Dict:
+    """Two-sided Mann-Whitney U test of two independent groups
+    (`scipy.stats.mannwhitneyu`, alternative "two-sided").
+
+        U = the number of pairs (one value of a, one value of b) in which the value of a
+            is the larger, a tied pair counting one half
+
+    U is the statistic of group a, so U above n_a * n_b / 2 means the values of a tend to be
+    the larger. scipy chooses the p-value's method: the exact distribution when one of
+    the groups has eight or fewer values and no value is tied, otherwise the normal approximation
+    with the tie and continuity corrections. Missing values are dropped.
+
+    Guard: the statistic and the p-value are NaN when either group is empty.
+
+    Returns n_a, n_b, u_stat, and p_value.
+    """
+    a, b = _without_missing(a), _without_missing(b)
+    n_a, n_b = int(len(a)), int(len(b))
+    if n_a == 0 or n_b == 0:
+        return {"n_a": n_a, "n_b": n_b, "u_stat": np.nan, "p_value": np.nan}
+    u_stat, p_value = stats.mannwhitneyu(a, b, alternative="two-sided")
+    return {"n_a": n_a, "n_b": n_b, "u_stat": float(u_stat), "p_value": float(p_value)}
+
+
+def compare_two_groups(a: pd.Series, b: pd.Series, alpha: float = 0.05) -> Dict:
+    """One comparison of two independent groups, a minus b, from the functions above.
+
+    Returns n_a, n_b, mean_a, and mean_b; from `welch_difference_ci`, the difference in means
+    (diff), its standard error (se), the Welch-Satterthwaite degrees of freedom (df), the
+    two-sided (1 - alpha) confidence interval (ci_low, ci_high), and Welch's t-test
+    (welch_t_stat, welch_p_value); from `hedges_g`, hedges_g; and from `mann_whitney_u`,
+    mann_whitney_u_stat and mann_whitney_p_value.
+
+    Missing values are dropped. Each part keeps its own guard, so a part that cannot be
+    computed is NaN and the others are still returned: the Welch part and Hedges' g need two
+    values in each group, and the Mann-Whitney test needs one. When every value within each
+    group is the same, the Welch standard error is zero: the difference in means is returned,
+    the standard error is zero, and the degrees of freedom, the interval, and the test are
+    NaN (`welch_difference_ci`'s own guard).
+    """
+    a, b = _without_missing(a), _without_missing(b)
+    welch = welch_difference_ci(a, b, alpha=alpha)
+    standardized = hedges_g(a, b)
+    rank_test = mann_whitney_u(a, b)
+    return {
+        "n_a": welch["n_a"], "n_b": welch["n_b"],
+        "mean_a": float(a.mean()) if len(a) else np.nan,
+        "mean_b": float(b.mean()) if len(b) else np.nan,
+        "diff": welch["diff"], "se": welch["se"], "df": welch["df"],
+        "ci_low": welch["ci_low"], "ci_high": welch["ci_high"],
+        "welch_t_stat": welch["t_stat"], "welch_p_value": welch["p_value"],
+        "hedges_g": standardized["g"],
+        "mann_whitney_u_stat": rank_test["u_stat"], "mann_whitney_p_value": rank_test["p_value"],
+    }
 
 
 # ---------------------------------------------------------------------------

@@ -13,7 +13,18 @@ except NameError:
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-from cohort_constants import HYPOGLYCEMIC_EVENT_MAX_GAP_MINUTES  # noqa: E402
+from cohort_constants import (  # noqa: E402
+    AGE_GROUP_ALL,
+    AGE_GROUP_LEVEL_ALL,
+    AGE_GROUP_LEVEL_BAND,
+    AGE_GROUP_LEVEL_PEDIATRIC,
+    AGE_GROUP_PEDIATRIC,
+    HYPOGLYCEMIC_EVENT_MAX_GAP_MINUTES,
+    INSULIN_GROUP_LEVEL_BRAND,
+    INSULIN_GROUP_LEVEL_CLASS,
+    INSULIN_SUBGROUP_COLUMNS,
+    PEDIATRIC_AGE_BANDS,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -145,6 +156,63 @@ def compute_glycemic_endpoints(spark, cbg_df, group_cols=None):
 
 
 # ---------------------------------------------------------------------------
+# Subgroups of the insulin class analysis
+# ---------------------------------------------------------------------------
+
+# The subgroup levels and the key are cohort_constants.INSULIN_GROUP_LEVEL_*,
+# AGE_GROUP_LEVEL_*, and INSULIN_SUBGROUP_COLUMNS, which the loaders read too.
+
+
+def insulin_subgroup_readings(spark, cbg_df):
+    """The readings of the dosing days by insulin type, once for every
+    subgroup they belong to.
+
+    Reads one row per reading (export_cbg_from_dosing_days.py: the day, the
+    dosing strategy, the insulin class and type, and the age band of the day).
+    Each reading is written six times: under its class and under its brand,
+    and for each of those under its age band, under every age, and, for a day
+    in a pediatric band, under the pediatric group. Produces the rows the
+    endpoints are grouped on, so that a user's value in a subgroup is computed
+    once over the readings of all the user's outcome days in that subgroup and
+    the hypoglycemic events are detected over those days. No subgroup is put
+    together afterwards from finer ones: an event that runs from a day of one
+    brand, or one age band, into the next day of another belongs to the class,
+    or to the wider age group, and to neither of the finer subgroups.
+    """
+    cbg_df.createOrReplaceTempView("_dosing_day_insulin_readings")
+    pediatric_bands = ", ".join(f"'{label}'" for label in PEDIATRIC_AGE_BANDS)
+    insulin_groups = [(INSULIN_GROUP_LEVEL_CLASS, "insulin_class"), (INSULIN_GROUP_LEVEL_BRAND, "insulin_type")]
+    age_groups = [
+        (AGE_GROUP_LEVEL_BAND, "age_band", "TRUE"),
+        (AGE_GROUP_LEVEL_PEDIATRIC, f"'{AGE_GROUP_PEDIATRIC}'", f"age_band IN ({pediatric_bands})"),
+        (AGE_GROUP_LEVEL_ALL, f"'{AGE_GROUP_ALL}'", "TRUE"),
+    ]
+    selections = [
+        f"""
+        SELECT _userId, dosing_strategy,
+               '{insulin_level}' AS insulin_group_level, {insulin_column} AS insulin_group,
+               '{age_level}' AS age_group_level, {age_expression} AS age_group,
+               day, cbg_timestamp, cbg_mg_dl
+        FROM _dosing_day_insulin_readings
+        WHERE {age_condition}"""
+        for insulin_level, insulin_column in insulin_groups
+        for age_level, age_expression, age_condition in age_groups
+    ]
+    return spark.sql("\n        UNION ALL".join(selections))
+
+
+def count_days(spark, cbg_df, group_cols, day_column, count_column):
+    """The number of distinct days behind each group's readings."""
+    cbg_df.createOrReplaceTempView("_cbg_days_input")
+    group_clause = ", ".join(group_cols)
+    return spark.sql(f"""
+        SELECT {group_clause}, COUNT(DISTINCT {day_column}) AS {count_column}
+        FROM _cbg_days_input
+        GROUP BY {group_clause}
+    """)
+
+
+# ---------------------------------------------------------------------------
 # Mode configuration
 # ---------------------------------------------------------------------------
 
@@ -191,6 +259,22 @@ MODE_CONFIG = {
         # day, and a run continues from one outcome day into the next.
         "group_cols": ["_userId"],
     },
+    "dosing_days_insulin": {
+        "default_input_table": f"{CATALOG}.dosing_day_insulin_cbg",
+        "default_output_table": f"{CATALOG}.glycemic_endpoints_dosing_days_insulin",
+        # One row per user and subgroup of the insulin class analysis
+        # (PLN-RFAI-0001 section 7.5; Test Methods, "Dosing Days by Insulin
+        # Type"). The readings are first written once per subgroup they belong
+        # to (insulin_subgroup_readings), then pooled per user and subgroup
+        # like the outcome days of mode=ab_days, with the hypoglycemic events
+        # detected over the subgroup's days in time order. outcome_days is
+        # the number of days behind the row, the denominator of the events
+        # per day and the count the sensitivity analysis on users with a
+        # minimum number of days reads.
+        "group_cols": INSULIN_SUBGROUP_COLUMNS,
+        "prepare_readings": insulin_subgroup_readings,
+        "day_count": ("day", "outcome_days"),
+    },
 }
 
 
@@ -203,11 +287,18 @@ def run(spark, mode="transition", input_table=None, output_table=None):
     output_table = output_table or cfg["default_output_table"]
 
     cbg_df = spark.table(input_table)
+    if "prepare_readings" in cfg:
+        cbg_df = cfg["prepare_readings"](spark, cbg_df)
     endpoints = compute_glycemic_endpoints(
         spark,
         cbg_df,
         group_cols=cfg["group_cols"],
     )
+    if "day_count" in cfg:
+        day_column, count_column = cfg["day_count"]
+        endpoints = endpoints.join(
+            count_days(spark, cbg_df, cfg["group_cols"], day_column, count_column),
+            on=cfg["group_cols"], how="left")
     endpoints.write.mode("overwrite").option("overwriteSchema", "true").saveAsTable(output_table)
 
 

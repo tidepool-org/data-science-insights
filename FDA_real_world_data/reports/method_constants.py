@@ -25,6 +25,9 @@ What is written into <data root>:
                                            file and line. With its .inputs.json of file hashes,
                                            so a stale file fails the render (report tools).
   derived/guardrail_limits.csv             parameter, unit, minimum, maximum
+  derived/exercise_constants.csv           the exercise presets plan's labels (read as source "ex"),
+                                           in the layout of method_constants.csv, with its own
+                                           .inputs.json
 
 A section's derived.py (with the report sources, on Drive) calls `write(data_root)`.
 build_report.py puts this folder on the path of that script.
@@ -42,6 +45,7 @@ SUBPROJECT = os.path.dirname(HERE)                      # FDA_real_world_data
 CODE_FOLDER = "code"
 CONSTANTS_FILE = os.path.join("derived", "method_constants.csv")
 GUARDRAILS_FILE = os.path.join("derived", "guardrail_limits.csv")
+EXERCISE_FILE = os.path.join("derived", "exercise_constants.csv")
 SAFE_BUILTINS = {"int": int, "float": float, "round": round, "len": len, "min": min, "max": max}
 
 STAGING = "data_staging"
@@ -135,10 +139,9 @@ def version_text(version_int):
 
 # ---------------------------------------------------------------- the constants
 
-def collect():
-    """[(label, value, what it is, file, line)] for every number the methods text states."""
-    rows = []
-
+def _collector(rows):
+    """The three ways a row is added to `rows`: a value found with its line, a module-level
+    constant, and a literal inside SQL."""
     def add(label, found, what, relative_path, convert=None):
         value, line = found
         rows.append((label, convert(value) if convert else value, what, relative_path, line))
@@ -148,6 +151,14 @@ def collect():
 
     def from_literal(label, relative_path, pattern, what, convert=None):
         add(label, literal(relative_path, pattern), what, relative_path, convert)
+
+    return add, from_constant, from_literal
+
+
+def collect():
+    """[(label, value, what it is, file, line)] for every number the methods text states."""
+    rows = []
+    add, from_constant, from_literal = _collector(rows)
 
     # --- glucose readings
     from_literal("glucose_plausible_minimum", GLUCOSE, r"cbg_mg_dl BETWEEN (\d+) AND \d+ AS is_plausible", "lowest glucose value treated as plausible, mg/dL")
@@ -275,6 +286,52 @@ def collect():
     return rows
 
 
+def collect_exercise():
+    """[(label, value, what it is, file, line)] for every number the exercise presets plan
+    states (its §7 and the compiled report's exercise Test Methods), written to its own file
+    and read there as source "ex"."""
+    rows = []
+    _, from_constant, _ = _collector(rows)
+    from_constant("exercise_minimum_minutes", COHORT, "EXERCISE_MINIMUM_MINUTES", "shortest session analyzed, minutes")
+    from_constant("exercise_maximum_minutes", COHORT, "EXERCISE_MAXIMUM_MINUTES", "longest session analyzed, minutes")
+    from_constant("exercise_duration_band_short_below", COHORT, "EXERCISE_DURATION_BAND_SHORT_BELOW_MINUTES", "upper end of the short duration band, minutes")
+    from_constant("exercise_duration_band_long_from", COHORT, "EXERCISE_DURATION_BAND_LONG_FROM_MINUTES", "lower end of the long duration band, minutes")
+    from_constant("exercise_lookback_minutes", COHORT, "EXERCISE_LOOKBACK_MINUTES", "time before a session searched for an override, minutes")
+    from_constant("exercise_after_window_minutes", COHORT, "EXERCISE_AFTER_WINDOW_MINUTES", "length of the window after a session, minutes")
+    from_constant("exercise_glucose_lookback_minutes", COHORT, "EXERCISE_GLUCOSE_LOOKBACK_MINUTES", "lookback of the starting and ending glucose, minutes")
+    from_constant("exercise_carbohydrate_lookback_minutes", COHORT, "EXERCISE_CARBOHYDRATE_LOOKBACK_MINUTES", "carbohydrate counted from this long before the start, minutes")
+    from_constant("exercise_early_start_minutes", COHORT, "EXERCISE_EARLY_START_MINUTES", "clock check: override started this soon after the start, minutes")
+    from_constant("reference_needs_percent", COHORT, "EXERCISE_REFERENCE_NEEDS_PERCENT", "reference insulin needs, percent")
+    from_constant("reference_needs_margin_percent", COHORT, "EXERCISE_REFERENCE_NEEDS_MARGIN_PERCENT", "margin on the reference insulin needs, percentage points")
+    from_constant("reference_needs_low_percent", COHORT, "EXERCISE_REFERENCE_NEEDS_LOW_PERCENT", "lowest insulin needs at the reference setting, percent")
+    from_constant("reference_needs_high_percent", COHORT, "EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT", "highest insulin needs at the reference setting, percent")
+    from_constant("reference_target_low", COHORT, "EXERCISE_REFERENCE_TARGET_LOW_MGDL", "reference target lower bound, mg/dL")
+    from_constant("reference_target_high", COHORT, "EXERCISE_REFERENCE_TARGET_HIGH_MGDL", "reference target upper bound, mg/dL")
+    from_constant("reference_target_margin", COHORT, "EXERCISE_REFERENCE_TARGET_MARGIN_MGDL", "margin on each reference target bound, mg/dL")
+    from_constant("reference_target_low_minimum", COHORT, "EXERCISE_REFERENCE_TARGET_LOW_MINIMUM_MGDL", "lowest lower bound at the reference setting, mg/dL")
+    from_constant("reference_target_low_maximum", COHORT, "EXERCISE_REFERENCE_TARGET_LOW_MAXIMUM_MGDL", "highest lower bound at the reference setting, mg/dL")
+    from_constant("reference_target_high_minimum", COHORT, "EXERCISE_REFERENCE_TARGET_HIGH_MINIMUM_MGDL", "lowest upper bound at the reference setting, mg/dL")
+    from_constant("reference_target_high_maximum", COHORT, "EXERCISE_REFERENCE_TARGET_HIGH_MAXIMUM_MGDL", "highest upper bound at the reference setting, mg/dL")
+    from_constant("narrow_needs_margin_percent", COHORT, "EXERCISE_REFERENCE_NARROW_NEEDS_MARGIN_PERCENT", "narrow margin on insulin needs, percentage points")
+    from_constant("narrow_target_margin", COHORT, "EXERCISE_REFERENCE_NARROW_TARGET_MARGIN_MGDL", "narrow margin on each target bound, mg/dL")
+    from_constant("narrow_needs_low_percent", COHORT, "EXERCISE_REFERENCE_NARROW_NEEDS_LOW_PERCENT", "lowest insulin needs, narrow margins, percent")
+    from_constant("narrow_needs_high_percent", COHORT, "EXERCISE_REFERENCE_NARROW_NEEDS_HIGH_PERCENT", "highest insulin needs, narrow margins, percent")
+    from_constant("narrow_target_low_minimum", COHORT, "EXERCISE_REFERENCE_NARROW_TARGET_LOW_MINIMUM_MGDL", "lowest lower bound, narrow margins, mg/dL")
+    from_constant("narrow_target_low_maximum", COHORT, "EXERCISE_REFERENCE_NARROW_TARGET_LOW_MAXIMUM_MGDL", "highest lower bound, narrow margins, mg/dL")
+    from_constant("narrow_target_high_minimum", COHORT, "EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MINIMUM_MGDL", "lowest upper bound, narrow margins, mg/dL")
+    from_constant("narrow_target_high_maximum", COHORT, "EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MAXIMUM_MGDL", "highest upper bound, narrow margins, mg/dL")
+    from_constant("needs_band_first_upper", COHORT, "EXERCISE_NEEDS_BAND_FIRST_UPPER_PERCENT", "upper end of the first insulin needs band, percent")
+    from_constant("needs_band_second_upper", COHORT, "EXERCISE_NEEDS_BAND_SECOND_UPPER_PERCENT", "upper end of the second insulin needs band, percent")
+    from_constant("needs_band_third_upper", COHORT, "EXERCISE_NEEDS_BAND_THIRD_UPPER_PERCENT", "upper end of the third insulin needs band, percent")
+    from_constant("needs_unchanged", COHORT, "EXERCISE_NEEDS_UNCHANGED_PERCENT", "insulin needs of an unchanged setting, percent")
+    from_constant("target_band_first", COHORT, "EXERCISE_TARGET_BAND_FIRST_MGDL", "first bound of the target midpoint bands, mg/dL")
+    from_constant("target_band_second", COHORT, "EXERCISE_TARGET_BAND_SECOND_MGDL", "second bound of the target midpoint bands, mg/dL")
+    from_constant("target_band_third", COHORT, "EXERCISE_TARGET_BAND_THIRD_MGDL", "third bound of the target midpoint bands, mg/dL")
+    from_constant("pair_minimum_sessions", COHORT, "EXERCISE_PAIR_MINIMUM_SESSIONS", "covered sessions a user needs in each group to be paired")
+    from_constant("loop_3_minimum_version", COHORT, "LOOP_3_MIN_VERSION_INT", "first Loop version that records overrides", version_text)
+    return rows
+
+
 # The guardrail table of the methods text: (row label, unit, key of the minimum or None, key of the maximum).
 GUARDRAIL_ROWS = [
     ("Correction Range", "mg/dL", "bg_target_min", "bg_target_max"),
@@ -300,12 +357,14 @@ def guardrail_limits():
 # ---------------------------------------------------------------- writing
 
 def write(data_root):
-    """Copy the files read into the data root and write the two CSVs from the copies' values."""
+    """Copy the files read into the data root and write the three CSVs from the copies' values;
+    returns the rows of the house file."""
     sys.path.insert(0, os.path.join(os.path.dirname(SUBPROJECT), "tools"))
     from report.derived_values import write_derived_values
 
     rows = collect()
-    files = sorted({relative_path for _, _, _, relative_path, _ in rows} | {GUARDRAILS})
+    exercise_rows = collect_exercise()
+    files = sorted({relative_path for _, _, _, relative_path, _ in rows + exercise_rows} | {GUARDRAILS})
     copies = []
     for relative_path in files:
         destination = os.path.join(data_root, CODE_FOLDER, relative_path)
@@ -313,10 +372,14 @@ def write(data_root):
         shutil.copyfile(os.path.join(SUBPROJECT, relative_path), destination)
         copies.append(destination)
     os.makedirs(os.path.join(data_root, os.path.dirname(CONSTANTS_FILE)), exist_ok=True)
-    write_derived_values(
-        [{"label": label, "value": value, "description": f"{what} (FDA_real_world_data/{relative_path}:{line})"}
-         for label, value, what, relative_path, line in rows],
-        os.path.join(data_root, CONSTANTS_FILE), copies)
+    def as_values(collected):
+        return [{"label": label, "value": value, "description": f"{what} (FDA_real_world_data/{relative_path}:{line})"}
+                for label, value, what, relative_path, line in collected]
+
+    write_derived_values(as_values(rows), os.path.join(data_root, CONSTANTS_FILE), copies)
+    exercise_copies = [os.path.join(data_root, CODE_FOLDER, relative_path)
+                       for relative_path in sorted({relative_path for _, _, _, relative_path, _ in exercise_rows})]
+    write_derived_values(as_values(exercise_rows), os.path.join(data_root, EXERCISE_FILE), exercise_copies)
     with open(os.path.join(data_root, GUARDRAILS_FILE), "w", encoding="utf-8", newline="") as handle:
         writer = csv.writer(handle, lineterminator="\n")
         writer.writerow(["parameter", "unit", "minimum", "maximum"])
@@ -328,8 +391,9 @@ if __name__ == "__main__":
     if len(sys.argv) == 2:
         written = write(sys.argv[1])
         print(f"{len(written)} constants written to {os.path.join(sys.argv[1], CONSTANTS_FILE)}")
+        print(f"{len(collect_exercise())} exercise constants written to {os.path.join(sys.argv[1], EXERCISE_FILE)}")
     else:
-        for label, value, what, relative_path, line in collect():
+        for label, value, what, relative_path, line in collect() + collect_exercise():
             print(f"{label:45s} {value!s:12s} {relative_path}:{line}")
         for row in guardrail_limits():
             print(row)

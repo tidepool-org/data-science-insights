@@ -60,6 +60,7 @@ from utils.cohort_flow import (
     widen_flow,
 )
 from utils.local_tables import LocalTables
+from utils.spark_frames import to_pandas
 from utils.data_loading import (
     ACTIVATION_COHORT_TABLE,
     CATALOG,
@@ -88,7 +89,8 @@ ISSUED_COHORT_TABLE = "transition_cohort_issued{suffix}"
 # run (run_all_coverages.py's suffixes).
 COVERAGE_SUFFIXES = ("", "_cov070", "_cov090", "_allversions")
 
-# The three stages above the window search, counted in SQL on the day table.
+# The three stages above the window search that every build shares, counted in
+# SQL on the day table.
 UPSTREAM_STAGES = (
     ("BDDP sample", "Users in the BDDP research sample"),
     ("Loop automated dosing observed",
@@ -96,6 +98,23 @@ UPSTREAM_STAGES = (
     ("Candidate 28-day window",
      "≥1 window with both 14-day periods observed, starting on/after the user's first observed day"),
 )
+
+# Days in each period of a window, as in data_staging/export_valid_transition_segments.py.
+PERIOD_DAYS = 14
+# The days each period needs in each window build (production_runs/run_all_boxes.py):
+# 12 of 14 is the primary build (80%), 10 the 70% build, 13 the 90% build.
+MIN_PERIOD_DAYS_BY_SUFFIX = {"": 12, "_box070": 10, "_box090": 13}
+# The fourth upstream stage, which depends on the build: users with a candidate
+# window whose two periods each have the build's number of observed days, of any
+# dosing strategy. The stage after it asks for days of the right strategy, so the
+# two rows separate too few observed days from the wrong dosing strategy
+# (MC, 2026-12-08; the stage was in the issued table and missing since the rebuild).
+DAY_COVERAGE_STAGE = "Day-coverage gate"
+
+
+def day_coverage_description(min_period_days):
+    return (f"≥1 candidate window with ≥ {min_period_days} of the {PERIOD_DAYS} days of each period "
+            f"observed (any dosing strategy)")
 
 
 def _table_exists(spark, name):
@@ -105,7 +124,7 @@ def _table_exists(spark, name):
 def _group_counts(spark, users_sql):
     """Users of a SQL statement (one `_userId` column) counted per diagnosis
     group through the lookup; a user absent from the lookup is 'unknown'."""
-    counts = spark.sql(f"""
+    counts = to_pandas(spark.sql(f"""
 --begin-sql
 SELECT COALESCE(d.diagnosis_group, 'unknown') AS diagnosis_group,
        COUNT(DISTINCT u._userId) AS n_users
@@ -113,7 +132,7 @@ FROM ({users_sql}) u
 LEFT JOIN {DIAGNOSIS_TABLE} d ON u._userId = d._userId
 GROUP BY COALESCE(d.diagnosis_group, 'unknown')
 ;
-""").toPandas()
+"""))
     by_group = dict(zip(counts["diagnosis_group"], counts["n_users"].astype(int)))
     rows = {ALL_GROUPS_LABEL: sum(by_group.values()),
             PRIMARY_LABEL: sum(by_group.get(g, 0) for g in PRIMARY_DIAGNOSIS_GROUPS)}
@@ -126,18 +145,14 @@ GROUP BY COALESCE(d.diagnosis_group, 'unknown')
 UPSTREAM_STAGES_BUNDLE_TABLE = "cohort_flow_upstream_stages"
 
 
-def upstream_flow(spark):
-    """The three upstream stages as a long frame (stage, description, group,
-    n_users, n_windows blank), mirroring the sliding-window geometry of
-    data_staging/export_valid_transition_segments.py."""
-    if isinstance(spark, LocalTables):
-        stages = spark.table(UPSTREAM_STAGES_BUNDLE_TABLE).toPandas()
-        stages["n_users"] = stages["n_users"].astype(int)
-        stages["n_windows"] = pd.NA
-        return stages[["stage", "description", "group", "n_users", "n_windows"]]
-    bddp_users = f"SELECT DISTINCT _userId FROM {BDDP_TABLE}"
-    loop_users = f"SELECT DISTINCT _userId FROM {LOOP_RECOMMENDATIONS_TABLE}"
-    candidate_users = f"""
+UPSTREAM_COLUMNS = ["stage", "description", "group", "n_users", "n_windows"]
+
+
+def _candidate_users_sql(min_period_days):
+    """Users with ≥1 window inside their observed span whose two 14-day periods
+    each hold at least `min_period_days` observed days, mirroring the
+    sliding-window geometry of data_staging/export_valid_transition_segments.py."""
+    return f"""
 WITH user_bounds AS (
   SELECT _userId, MIN(day) AS first_day
   FROM {LOOP_RECOMMENDATIONS_TABLE}
@@ -159,21 +174,71 @@ sliding_window AS (
 )
 SELECT DISTINCT _userId
 FROM sliding_window
-WHERE total_days_seg1 > 0 AND total_days_seg2 > 0 AND window_within_observation"""
+WHERE total_days_seg1 >= {int(min_period_days)} AND total_days_seg2 >= {int(min_period_days)}
+  AND window_within_observation"""
+
+
+def _stage_rows(spark, stage, description, users_sql, min_period_days=pd.NA):
+    return [{"stage": stage, "description": description, "group": group, "n_users": n_users,
+             "n_windows": pd.NA, "min_period_days": min_period_days}
+            for group, n_users in _group_counts(spark, users_sql).items()]
+
+
+def upstream_flow_of_builds(spark, min_period_days_of_builds):
+    """The upstream stages counted on Databricks, long: the three stages every
+    build shares (min_period_days blank), then the day-coverage stage once per
+    value of `min_period_days_of_builds` (min_period_days set)."""
+    shared_sql = (f"SELECT DISTINCT _userId FROM {BDDP_TABLE}",
+                  f"SELECT DISTINCT _userId FROM {LOOP_RECOMMENDATIONS_TABLE}",
+                  _candidate_users_sql(1))
     rows = []
-    for (stage, description), sql in zip(UPSTREAM_STAGES, (bddp_users, loop_users, candidate_users)):
-        for group, n_users in _group_counts(spark, sql).items():
-            rows.append({"stage": stage, "description": description, "group": group,
-                         "n_users": n_users, "n_windows": pd.NA})
-    return pd.DataFrame(rows, columns=["stage", "description", "group", "n_users", "n_windows"])
+    for (stage, description), sql in zip(UPSTREAM_STAGES, shared_sql):
+        rows += _stage_rows(spark, stage, description, sql)
+    for min_period_days in min_period_days_of_builds:
+        rows += _stage_rows(spark, DAY_COVERAGE_STAGE, day_coverage_description(min_period_days),
+                            _candidate_users_sql(min_period_days), min_period_days)
+    stages = pd.DataFrame(rows, columns=UPSTREAM_COLUMNS + ["min_period_days"])
+    stages["min_period_days"] = stages["min_period_days"].astype("Int64")
+    return stages
+
+
+def upstream_flow_of_every_build(spark):
+    """The upstream stages of every window build, for the analysis bundle."""
+    return upstream_flow_of_builds(spark, sorted(set(MIN_PERIOD_DAYS_BY_SUFFIX.values())))
+
+
+def upstream_flow(spark, suffix):
+    """One build's upstream stages as a long frame (stage, description, group,
+    n_users, n_windows blank): the three shared stages, then the day-coverage
+    stage at the build's number of days. A build whose number of days this file
+    does not know (an exploratory variant) gets the three shared stages only."""
+    min_period_days = MIN_PERIOD_DAYS_BY_SUFFIX.get(suffix)
+    if min_period_days is None:
+        print(f"  No day-coverage stage: the days per period of build {suffix!r} are not in "
+              f"MIN_PERIOD_DAYS_BY_SUFFIX")
+    if isinstance(spark, LocalTables):
+        stages = to_pandas(spark.table(UPSTREAM_STAGES_BUNDLE_TABLE))
+        assert "min_period_days" in stages.columns, (
+            f"{UPSTREAM_STAGES_BUNDLE_TABLE} in this analysis bundle has no day-coverage stage; "
+            f"export the bundle again")
+        stages["n_users"] = stages["n_users"].astype(int)
+        stages["n_windows"] = pd.NA
+    else:
+        stages = upstream_flow_of_builds(spark, [] if min_period_days is None else [min_period_days])
+    of_this_build = stages["min_period_days"].isna()
+    if min_period_days is not None:
+        of_this_build |= stages["min_period_days"].eq(min_period_days).fillna(False)
+        assert stages.loc[of_this_build, "stage"].eq(DAY_COVERAGE_STAGE).any(), (
+            f"no {DAY_COVERAGE_STAGE!r} rows for {min_period_days} days per period")
+    return stages.loc[of_this_build, UPSTREAM_COLUMNS].reset_index(drop=True)
 
 
 def transition_flows(spark, suffix, issued_table):
     """The corrected build's transition flow (upstream stages included) and
     the issued vintage's (window stages only), both long, both with and
     without the type-1 stage."""
-    cohort = spark.table(f"{CATALOG}.{TRANSITION_COHORT_TABLE.format(suffix=suffix)}").toPandas()
-    upstream = upstream_flow(spark)
+    cohort = to_pandas(spark.table(f"{CATALOG}.{TRANSITION_COHORT_TABLE.format(suffix=suffix)}"))
+    upstream = upstream_flow(spark, suffix)
     current = {
         "report": pd.concat([upstream, count_flow(cohort, transition_stages(primary_gate=True), unit="windows")],
                             ignore_index=True),
@@ -183,7 +248,7 @@ def transition_flows(spark, suffix, issued_table):
     }
     issued = None
     if issued_table is not None and _table_exists(spark, issued_table):
-        issued_cohort = spark.table(issued_table).toPandas()
+        issued_cohort = to_pandas(spark.table(issued_table))
         issued = {
             "report": count_flow(issued_cohort, transition_stages(primary_gate=True), unit="windows"),
             "by_group": count_flow(issued_cohort, transition_stages(), unit="windows"),
@@ -241,7 +306,7 @@ def run_analysis(spark, output_dir=None, suffix="", issued_table=None):
     print("\n" + table_6_3a.to_string(index=False))
 
     print("\n2. Preset-activation flow...")
-    activations = spark.table(f"{CATALOG}.{ACTIVATION_COHORT_TABLE.format(suffix=suffix)}").toPandas()
+    activations = to_pandas(spark.table(f"{CATALOG}.{ACTIVATION_COHORT_TABLE.format(suffix=suffix)}"))
     for ab_segment in ("seg2", "seg3"):
         long = count_flow(activations, activation_stages(ab_segment), unit="activations")
         assert_monotone(long)
@@ -252,7 +317,7 @@ def run_analysis(spark, output_dir=None, suffix="", issued_table=None):
     results = {"table_6_3a": table_6_3a, "transition_long": long_both}
     if suffix == "":
         print("\n3. Stable-autobolus flow...")
-        stable = spark.table(f"{CATALOG}.{STABLE_COHORT_TABLE}").toPandas()
+        stable = to_pandas(spark.table(f"{CATALOG}.{STABLE_COHORT_TABLE}"))
         long = count_flow(stable, stable_stages(), unit="segments")
         assert_monotone(long)
         write_csv(widen_flow(long), output_dir, "table_flow_stable_autobolus.csv")
@@ -263,7 +328,7 @@ def run_analysis(spark, output_dir=None, suffix="", issued_table=None):
             if not _table_exists(spark, table):
                 print(f"  {table} absent, skipped")
                 continue
-            long = count_flow(spark.table(table).toPandas(), durability_stages(), unit="users")
+            long = count_flow(to_pandas(spark.table(table)), durability_stages(), unit="users")
             assert_monotone(long)
             write_csv(widen_flow(long), output_dir, f"table_flow_durability{coverage}.csv")
 

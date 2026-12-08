@@ -126,6 +126,11 @@ MIN_DAILY_CBG_COUNT = int(SAMPLES_PER_DAY * MIN_CGM_COVERAGE)
 # Loop 3.4.0 changed the algorithm under study, so a window must end on a
 # build below it. `version_int` is major*1000000 + minor*1000 + patch.
 MAX_LOOP_VERSION_INT = 3_004_000
+# The first build of Loop 3, the first to record the insulin type on a dose. The
+# insulin class analysis reports its days with no branded dose among the days of
+# a known Loop 3 version, and the days with no version record on their own line
+# (MC, 2026-12-07, on compiled report draft 9: "Is this among loop 3?").
+LOOP_3_MIN_VERSION_INT = 3_000_000
 # A window with no parsable Loop version is judged on its end date: Loop
 # 3.4.0 was released on 2024-07-13 (GitHub LoopKit/Loop v3.4.0), so a window
 # ending before that date can only have run an earlier build (MC,
@@ -497,3 +502,325 @@ def day_of_time_string_sql(time_string, day_shift_hours=0):
     if hours == 0:
         return f"TRY_CAST(LEFT({time_string}, 10) AS DATE)"
     return day_of_time_sql(f"TRY_CAST({time_string} AS TIMESTAMP)", hours)
+
+
+# --- Insulin type, insulin class, and age band (the insulin class analysis) ------------
+# PLN-RFAI-0001 §7.3 and §7.6; Test Methods, "Confirmed Insulin Class". Loop 3 stamps
+# the insulin the user selected in the app on every dose it uploads, under two
+# spellings: the plugin route writes "NovoLog", Apple Health "Novolog". A brand is
+# compared after one normalisation (first letter upper case, the rest lower case).
+#
+# The brands that can be the insulin type of a day or of a transition window.
+INSULIN_BRANDS = ("Novolog", "Humalog", "Fiasp", "Lyumjev", "Apidra")
+# Inhaled insulin a user logs in the app. It is read and counted, and it is never
+# the insulin type of a day or of a window.
+INHALED_INSULIN_BRANDS = ("Afrezza",)
+
+INSULIN_CLASS_RAPID_ACTING = "RAI"
+INSULIN_CLASS_ULTRA_RAPID_ACTING = "URAI"
+# Apidra is rapid-acting and not among the insulins of the proposed labeling: its
+# days and users are reported apart and enter no comparison.
+INSULIN_CLASS_NOT_ON_LABEL = "not on label"
+INSULIN_CLASS_OF_BRAND = {
+    "Novolog": INSULIN_CLASS_RAPID_ACTING,
+    "Humalog": INSULIN_CLASS_RAPID_ACTING,
+    "Fiasp": INSULIN_CLASS_ULTRA_RAPID_ACTING,
+    "Lyumjev": INSULIN_CLASS_ULTRA_RAPID_ACTING,
+    "Apidra": INSULIN_CLASS_NOT_ON_LABEL,
+}
+
+# What joins the brands of a day, or of a window, where more than one is listed
+# (the separator the dose table uses for a dose's routes).
+BRAND_SEPARATOR = "+"
+
+# What a transition window carries in place of a brand when it has no confirmed
+# insulin type: its single-brand days show more than one brand, or one of its two
+# periods has no single-brand day.
+WINDOW_INSULIN_MULTIPLE = "multiple"
+WINDOW_INSULIN_NOT_CONFIRMED = "not confirmed"
+# A window whose single-brand days carry both rapid-acting brands of the proposed labeling,
+# and no other brand, is confirmed in the rapid-acting class and in neither brand's group
+# (MC, 2026-12-08: "the rule that keeps a novolog to humalog in-group"). It carries this label
+# in place of a brand. Any other pair of brands is "multiple": the categories a user may not
+# change between are the rapid-acting class, Fiasp, and Lyumjev.
+RAPID_ACTING_BRANDS = tuple(sorted(brand for brand, insulin_class_of_brand in INSULIN_CLASS_OF_BRAND.items()
+                                   if insulin_class_of_brand == INSULIN_CLASS_RAPID_ACTING))
+WINDOW_INSULIN_BOTH_RAPID_ACTING = "Novolog and Humalog"
+# What `window_brands` holds for such a window: the brands in order, joined.
+WINDOW_BRANDS_BOTH_RAPID_ACTING = BRAND_SEPARATOR.join(RAPID_ACTING_BRANDS)
+# The class of every value a day's or a window's insulin type can take.
+INSULIN_CLASS_OF_TYPE = {**INSULIN_CLASS_OF_BRAND, WINDOW_INSULIN_BOTH_RAPID_ACTING: INSULIN_CLASS_RAPID_ACTING}
+
+# The two dosing strategies of a dosing day, as the tables of the insulin class
+# analysis spell them.
+DOSING_STRATEGY_AUTOBOLUS = "autobolus"
+DOSING_STRATEGY_TEMP_BASAL = "temp_basal"
+
+# Age bands of the insulin class analysis: (first year, year the band ends before,
+# label); None for a band with no upper end. The first band starts at MIN_AGE_YEARS
+# and the adult band at PEDIATRIC_AGE_CUTOFF_YEARS.
+AGE_BAND_SPLIT_YEARS = 12
+AGE_BANDS = (
+    (MIN_AGE_YEARS, AGE_BAND_SPLIT_YEARS, "6-11"),
+    (AGE_BAND_SPLIT_YEARS, PEDIATRIC_AGE_CUTOFF_YEARS, "12-17"),
+    (PEDIATRIC_AGE_CUTOFF_YEARS, None, "18+"),
+)
+AGE_BAND_UNKNOWN = "unknown"      # no usable date of birth; such a day or window passes the age criterion
+AGE_BAND_BELOW_MINIMUM = "under 6"  # fails the age criterion; labelled so that no age is left without a band
+# The age groups a subgroup of the insulin class analysis can take besides one band:
+# the pediatric bands together, and every age (an unknown age included).
+AGE_GROUP_PEDIATRIC = "6-17"
+AGE_GROUP_ALL = "all ages"
+PEDIATRIC_AGE_BANDS = tuple(label for _, band_end, label in AGE_BANDS
+                            if band_end is not None and band_end <= PEDIATRIC_AGE_CUTOFF_YEARS)
+
+# A subgroup of the dosing days by insulin type is one combination of dosing
+# strategy, insulin group, and age group (Test Methods, "Dosing Days by Insulin
+# Type"). An insulin group is a class or a brand; an age group is one band, the
+# pediatric bands together, or every age. The level columns of the endpoints
+# table say which, so a brand and a class, or a band and the pediatric group,
+# can never be read as one another. Written by compute_glycemic_endpoints.py
+# (mode dosing_days_insulin) and read by the loaders.
+INSULIN_GROUP_LEVEL_CLASS = "class"
+INSULIN_GROUP_LEVEL_BRAND = "brand"
+AGE_GROUP_LEVEL_BAND = "band"
+AGE_GROUP_LEVEL_PEDIATRIC = "pediatric"
+AGE_GROUP_LEVEL_ALL = "all"
+# The key of a row of the endpoints table: a user and a subgroup.
+INSULIN_SUBGROUP_COLUMNS = [
+    "_userId", "dosing_strategy", "insulin_group_level", "insulin_group", "age_group_level", "age_group",
+]
+
+
+def insulin_brand_sql(raw_brand):
+    """SQL for the brand a raw insulin-type string names, in the spelling of
+    INSULIN_BRANDS and INHALED_INSULIN_BRANDS; NULL for a NULL and for a string
+    that names none of them."""
+    normalised = f"INITCAP(LOWER(TRIM({raw_brand})))"
+    known = ", ".join(f"'{brand}'" for brand in INSULIN_BRANDS + INHALED_INSULIN_BRANDS)
+    return f"(CASE WHEN {normalised} IN ({known}) THEN {normalised} END)"
+
+
+def insulin_brand(raw_brand):
+    """The Python twin of insulin_brand_sql."""
+    if raw_brand is None:
+        return None
+    normalised = str(raw_brand).strip().lower().capitalize()
+    return normalised if normalised in INSULIN_BRANDS + INHALED_INSULIN_BRANDS else None
+
+
+def insulin_class_sql(brand):
+    """SQL for the insulin class of a brand of INSULIN_BRANDS, or of a window's
+    insulin type (WINDOW_INSULIN_BOTH_RAPID_ACTING is rapid-acting); NULL for
+    anything else (no brand, an inhaled insulin, 'multiple', 'not confirmed')."""
+    branches = " ".join(f"WHEN '{name}' THEN '{insulin_class}'" for name, insulin_class in INSULIN_CLASS_OF_TYPE.items())
+    return f"(CASE {brand} {branches} END)"
+
+
+def insulin_class(brand):
+    """The Python twin of insulin_class_sql."""
+    return INSULIN_CLASS_OF_TYPE.get(brand)
+
+
+def age_band_sql(age_years):
+    """SQL for the age band of an age in years as age_years_sql gives it."""
+    branches = [f"WHEN {age_years} IS NULL THEN '{AGE_BAND_UNKNOWN}'",
+                f"WHEN {age_years} < {AGE_BANDS[0][0]} THEN '{AGE_BAND_BELOW_MINIMUM}'"]
+    for _, band_end, label in AGE_BANDS:
+        branches.append(f"WHEN {age_years} < {band_end} THEN '{label}'" if band_end is not None else f"ELSE '{label}'")
+    return "(CASE " + " ".join(branches) + " END)"
+
+
+def age_band(age_years):
+    """The Python twin of age_band_sql."""
+    if age_years is None or age_years != age_years:
+        return AGE_BAND_UNKNOWN
+    if age_years < AGE_BANDS[0][0]:
+        return AGE_BAND_BELOW_MINIMUM
+    for _, band_end, label in AGE_BANDS:
+        if band_end is None or age_years < band_end:
+            return label
+
+
+# ---------------------------------------------------------------- exercise sessions
+# The analysis of preset use and glycemic outcomes during exercise (the exercise presets plan,
+# draft 1, 2026-12-07, Drive 510k/claude/exercise_presets/). The section numbers are the plan's.
+# A workout is an Apple Health workout record in the device data; a session is one or more
+# overlapping workout records of a user taken together (§7.1, §7.2).
+
+EXERCISE_RECORD_TYPE = "physicalActivity"                  # §7.1: the device-data type of a workout record
+EXERCISE_DURATION_UNIT_SECONDS = {"seconds": 1, "minutes": 60, "hours": 3600}   # §7.1: the units a duration is read in
+EXERCISE_MINIMUM_MINUTES = 20                              # §7.2: the shortest session analyzed: four glucose intervals
+EXERCISE_MAXIMUM_MINUTES = 240                             # §7.2: the longest; a longer one is taken as a workout left running
+EXERCISE_DURATION_BAND_SHORT_BELOW_MINUTES = 45            # §8.1: the three duration bands of the tables
+EXERCISE_DURATION_BAND_LONG_FROM_MINUTES = 90
+EXERCISE_DURATION_BAND_SHORT = f"below {EXERCISE_DURATION_BAND_SHORT_BELOW_MINUTES} minutes"     # the labels the tables print
+EXERCISE_DURATION_BAND_MIDDLE = f"{EXERCISE_DURATION_BAND_SHORT_BELOW_MINUTES} to below {EXERCISE_DURATION_BAND_LONG_FROM_MINUTES} minutes"
+EXERCISE_DURATION_BAND_LONG = f"{EXERCISE_DURATION_BAND_LONG_FROM_MINUTES} minutes or more"
+EXERCISE_WINDOW_SESSION = "session"                        # §7.6: the two windows, as glycemic_endpoints_exercise_sessions names them
+EXERCISE_WINDOW_AFTER = "after"
+# Data check 8.4a: the classes of the override records by the Loop version of their day.
+EXERCISE_VERSION_BEFORE_LOOP_3 = "before Loop 3"
+EXERCISE_VERSION_LOOP_3 = "Loop 3 or later"
+EXERCISE_VERSION_NONE = "day with no version record"
+EXERCISE_VERSION_NO_DAY = "not a day of the day table"
+EXERCISE_VERSION_NOT_LOOP_TYPE = "type not from Loop"   # no apostrophe: the label sits in a SQL literal
+EXERCISE_LOOKBACK_MINUTES = 120                            # §7.5: the time before a session searched for an override that ended
+EXERCISE_AFTER_WINDOW_MINUTES = 120                        # §7.6: the window after a session
+EXERCISE_GLUCOSE_LOOKBACK_MINUTES = 30                     # §7.6: the starting and the ending glucose are the latest reading this long before the time
+EXERCISE_CARBOHYDRATE_LOOKBACK_MINUTES = 60                # §7.6: carbohydrate counted from this long before a session's start to its end
+EXERCISE_EARLY_START_MINUTES = 2                           # §8.4: an override started this soon after a session's start (clock check)
+
+EXERCISE_OVERRIDE_TYPES = ("preset", "custom", "preprandial")       # §7.4: the Loop override types analyzed
+EXERCISE_OVERRIDE_TYPES_NOT_LOOP = ("physicalActivity", "sleep")    # §7.4: types with no settings and no source application; counted only
+EXERCISE_PRESET_TYPES = ("preset", "custom")                        # §7.5: the types that make a session one with a preset
+EXERCISE_PREMEAL_TYPE = "preprandial"
+# §7.4: Loop keeps a pre-meal override apart from a preset, and runs the two together, so the
+# effective end of an override is set by the next override of its own track.
+EXERCISE_TRACK_PRESET = "preset or custom"
+EXERCISE_TRACK_PREMEAL = "pre-meal"
+
+# §7.4: a preset name is exercise-like when, in lower case, it holds a word that starts with one of
+# the stems, one of the whole words, or one of the symbols. The name is used for this and is never reported.
+EXERCISE_NAME_STEMS = ("exercis", "workout", "work out", "swim", "bicycl", "cycling", "biking", "jogg", "hiking", "tennis",
+                       "soccer", "football", "hockey", "basketball", "baseball", "softball", "volleyball", "lacrosse", "rugby",
+                       "skiing", "snowboard", "yoga", "pilates", "zumba", "crossfit", "pickleball", "golf", "danc", "peloton",
+                       "cardio", "climb", "sweat", "physical", "athlet", "sport", "marathon", "training", "practice",
+                       "weightlift", "treadmill", "elliptical", "hiit", "kayak", "paddl", "surf", "skating", "gymnastic",
+                       "karate", "martial", "boxing", "wrestl")
+EXERCISE_NAME_WORDS = ("run", "runs", "running", "jog", "bike", "walk", "walking", "hike", "gym", "ski", "row", "rowing", "spin",
+                       "lift", "lifting", "weights", "game", "games", "race", "match", "pe", "pt", "active", "activity", "cycle",
+                       "train")
+EXERCISE_NAME_SYMBOLS = ("🏃", "🚴", "🚵", "🏊", "🏋", "⛹", "🤸", "🧗", "🏄", "🚣", "🤾", "🏌", "⛷", "🏂", "🎾", "⚽", "🏀", "🏈",
+                         "⚾", "🏐", "🏒", "🥊", "🧘", "🚶", "🥾", "💪", "🏓", "🏸", "⛸", "🛹")
+EXERCISE_NAME_CLASS_EXERCISE = "exercise-like name"
+EXERCISE_NAME_CLASS_OTHER = "other name"
+EXERCISE_NAME_CLASS_CUSTOM = "custom (no name)"
+EXERCISE_NAME_CLASS_PREMEAL = "pre-meal"
+
+# §7.2: the activity type of a workout, from the Apple Health workout type that opens its name
+# (the text before " - "). A type not listed here, and a record with no name, is "other".
+EXERCISE_ACTIVITY_OTHER = "other"
+EXERCISE_ACTIVITY_TYPES = {
+    "Walking": "walking", "Hiking": "walking", "Stairs": "walking",
+    "Running": "running",
+    "Cycling": "cycling",
+    "Traditional Strength Training": "strength training", "Functional Strength Training": "strength training",
+    "Core Training": "strength training",
+    "High Intensity Interval Training": "interval and cardio training", "Mixed Cardio": "interval and cardio training",
+    "Mixed Metabolic Cardio Training": "interval and cardio training", "Cross Training": "interval and cardio training",
+    "Elliptical": "interval and cardio training", "Rowing": "interval and cardio training",
+    "StairClimbing": "interval and cardio training", "Step Training": "interval and cardio training",
+    "Jump Rope": "interval and cardio training", "Kick Boxing": "interval and cardio training",
+    "Dance": "interval and cardio training",
+    "Yoga": "mind-body and flexibility", "Pilates": "mind-body and flexibility", "Flexibility": "mind-body and flexibility",
+    "Mind And Body": "mind-body and flexibility", "Tai Chi": "mind-body and flexibility", "Barre": "mind-body and flexibility",
+    "Preparation And Recovery": "mind-body and flexibility",
+    "Swimming": "swimming and water sports", "Water Fitness": "swimming and water sports",
+    "Water Sports": "swimming and water sports", "PaddleSports": "swimming and water sports",
+    "Surfing Sports": "swimming and water sports",
+}
+EXERCISE_ACTIVITY_ORDER = ("walking", "running", "cycling", "strength training", "interval and cardio training",
+                           "mind-body and flexibility", "swimming and water sports", EXERCISE_ACTIVITY_OTHER)
+
+# §7.5: the exposure groups of a session, in the order of precedence.
+EXERCISE_GROUP_AT_START = "preset at the start"
+EXERCISE_GROUP_STARTED_DURING = "preset started during"
+EXERCISE_GROUP_ENDED_BEFORE = "preset ended before the start"
+EXERCISE_GROUP_PREMEAL_ONLY = "pre-meal override only"
+EXERCISE_GROUP_NONE = "no override"
+EXERCISE_GROUPS = (EXERCISE_GROUP_AT_START, EXERCISE_GROUP_STARTED_DURING, EXERCISE_GROUP_ENDED_BEFORE,
+                   EXERCISE_GROUP_PREMEAL_ONLY, EXERCISE_GROUP_NONE)
+
+# §7.9: the reference setting (MC, 2026-12-07: "say 25% and 130-140", "with a reasonable margin for both").
+# Insulin needs are whole percents (§7.4) and target bounds are mg/dL rounded to one decimal, so the
+# bounds below are compared inclusively and without a tolerance.
+EXERCISE_REFERENCE_NEEDS_PERCENT = 25
+EXERCISE_REFERENCE_NEEDS_MARGIN_PERCENT = 10
+EXERCISE_REFERENCE_NEEDS_LOW_PERCENT = EXERCISE_REFERENCE_NEEDS_PERCENT - EXERCISE_REFERENCE_NEEDS_MARGIN_PERCENT
+EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT = EXERCISE_REFERENCE_NEEDS_PERCENT + EXERCISE_REFERENCE_NEEDS_MARGIN_PERCENT
+EXERCISE_REFERENCE_TARGET_LOW_MGDL = 130
+EXERCISE_REFERENCE_TARGET_HIGH_MGDL = 140
+EXERCISE_REFERENCE_TARGET_MARGIN_MGDL = 10
+EXERCISE_REFERENCE_TARGET_LOW_MINIMUM_MGDL = EXERCISE_REFERENCE_TARGET_LOW_MGDL - EXERCISE_REFERENCE_TARGET_MARGIN_MGDL
+EXERCISE_REFERENCE_TARGET_LOW_MAXIMUM_MGDL = EXERCISE_REFERENCE_TARGET_LOW_MGDL + EXERCISE_REFERENCE_TARGET_MARGIN_MGDL
+EXERCISE_REFERENCE_TARGET_HIGH_MINIMUM_MGDL = EXERCISE_REFERENCE_TARGET_HIGH_MGDL - EXERCISE_REFERENCE_TARGET_MARGIN_MGDL
+EXERCISE_REFERENCE_TARGET_HIGH_MAXIMUM_MGDL = EXERCISE_REFERENCE_TARGET_HIGH_MGDL + EXERCISE_REFERENCE_TARGET_MARGIN_MGDL
+# §8.3 sensitivity analysis: the same reference setting with half the margins.
+EXERCISE_REFERENCE_NARROW_NEEDS_MARGIN_PERCENT = 5
+EXERCISE_REFERENCE_NARROW_TARGET_MARGIN_MGDL = 5
+EXERCISE_REFERENCE_NARROW_NEEDS_LOW_PERCENT = EXERCISE_REFERENCE_NEEDS_PERCENT - EXERCISE_REFERENCE_NARROW_NEEDS_MARGIN_PERCENT
+EXERCISE_REFERENCE_NARROW_NEEDS_HIGH_PERCENT = EXERCISE_REFERENCE_NEEDS_PERCENT + EXERCISE_REFERENCE_NARROW_NEEDS_MARGIN_PERCENT
+EXERCISE_REFERENCE_NARROW_TARGET_LOW_MINIMUM_MGDL = EXERCISE_REFERENCE_TARGET_LOW_MGDL - EXERCISE_REFERENCE_NARROW_TARGET_MARGIN_MGDL
+EXERCISE_REFERENCE_NARROW_TARGET_LOW_MAXIMUM_MGDL = EXERCISE_REFERENCE_TARGET_LOW_MGDL + EXERCISE_REFERENCE_NARROW_TARGET_MARGIN_MGDL
+EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MINIMUM_MGDL = EXERCISE_REFERENCE_TARGET_HIGH_MGDL - EXERCISE_REFERENCE_NARROW_TARGET_MARGIN_MGDL
+EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MAXIMUM_MGDL = EXERCISE_REFERENCE_TARGET_HIGH_MGDL + EXERCISE_REFERENCE_NARROW_TARGET_MARGIN_MGDL
+
+# §8.3: the bands of insulin needs (whole percents) and of the own target's midpoint (mg/dL).
+# Needs: at or below the first, then up to the second and third, then below 100, at 100, above 100.
+EXERCISE_NEEDS_BAND_FIRST_UPPER_PERCENT = 35
+EXERCISE_NEEDS_BAND_SECOND_UPPER_PERCENT = 55
+EXERCISE_NEEDS_BAND_THIRD_UPPER_PERCENT = 75
+EXERCISE_NEEDS_UNCHANGED_PERCENT = 100
+# Target midpoint: below the first, then from each bound to below the next, then at or above the last.
+EXERCISE_TARGET_BAND_FIRST_MGDL = 110
+EXERCISE_TARGET_BAND_SECOND_MGDL = 130
+EXERCISE_TARGET_BAND_THIRD_MGDL = 150
+
+EXERCISE_PAIR_MINIMUM_SESSIONS = 1                          # §7.8: covered sessions a user needs in each of two groups to be paired
+
+
+def _exercise_name_patterns():
+    """The three regular expressions of the exercise-like name rule (§7.4), on a lower-case name."""
+    stems = "(^|[^a-z])(" + "|".join(EXERCISE_NAME_STEMS) + ")"
+    words = "(^|[^a-z])(" + "|".join(EXERCISE_NAME_WORDS) + ")($|[^a-z])"
+    symbols = "(" + "|".join(EXERCISE_NAME_SYMBOLS) + ")"
+    return stems, words, symbols
+
+
+def exercise_name_class_sql(name):
+    """SQL for the class of a preset name (§7.4): EXERCISE_NAME_CLASS_EXERCISE when the
+    lower-case name holds a word starting with a stem, a whole listed word, or a listed
+    symbol; EXERCISE_NAME_CLASS_OTHER otherwise. The caller handles a missing name."""
+    stems, words, symbols = _exercise_name_patterns()
+    return (f"(CASE WHEN LOWER({name}) RLIKE '{stems}' OR LOWER({name}) RLIKE '{words}' "
+            f"OR {name} RLIKE '{symbols}' THEN '{EXERCISE_NAME_CLASS_EXERCISE}' "
+            f"ELSE '{EXERCISE_NAME_CLASS_OTHER}' END)")
+
+
+def exercise_name_class(name):
+    """The Python twin of exercise_name_class_sql, for the tests."""
+    import re
+    stems, words, symbols = _exercise_name_patterns()
+    lower = name.lower()
+    if re.search(stems, lower) or re.search(words, lower) or re.search(symbols, name):
+        return EXERCISE_NAME_CLASS_EXERCISE
+    return EXERCISE_NAME_CLASS_OTHER
+
+
+def exercise_activity_type_sql(name):
+    """SQL for the activity type of a workout record (§7.1): the Apple Health workout type
+    that opens the name (the text before the first " - "), mapped by EXERCISE_ACTIVITY_TYPES;
+    EXERCISE_ACTIVITY_OTHER for any other type and for a record with no name."""
+    workout_type = f"TRIM(SUBSTRING_INDEX({name}, ' - ', 1))"
+    branches = " ".join(f"WHEN '{workout}' THEN '{activity}'" for workout, activity in EXERCISE_ACTIVITY_TYPES.items())
+    return f"(CASE {workout_type} {branches} ELSE '{EXERCISE_ACTIVITY_OTHER}' END)"
+
+
+def exercise_activity_type(name):
+    """The Python twin of exercise_activity_type_sql, for the tests."""
+    if name is None:
+        return EXERCISE_ACTIVITY_OTHER
+    return EXERCISE_ACTIVITY_TYPES.get(name.split(" - ", 1)[0].strip(), EXERCISE_ACTIVITY_OTHER)
+
+
+def exercise_duration_seconds_sql(duration):
+    """SQL for the duration of a workout record in seconds (§7.1): the value of the duration
+    object in its stated unit (EXERCISE_DURATION_UNIT_SECONDS), NULL for no duration, a value
+    that does not parse, or another unit. The value is read as plain JSON or in the wrapped
+    forms the extract also holds ($numberDouble, $numberInt)."""
+    value = (f"COALESCE(TRY_CAST(get_json_object({duration}, '$.value') AS DOUBLE), "
+             f"TRY_CAST(get_json_object({duration}, '$.value.$numberDouble') AS DOUBLE), "
+             f"TRY_CAST(get_json_object({duration}, '$.value.$numberInt') AS DOUBLE))")
+    branches = " ".join(f"WHEN '{unit}' THEN {value} * {seconds}" for unit, seconds in EXERCISE_DURATION_UNIT_SECONDS.items())
+    return f"(CASE LOWER(get_json_object({duration}, '$.units')) {branches} END)"
