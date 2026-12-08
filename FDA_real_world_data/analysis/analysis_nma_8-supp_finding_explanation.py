@@ -24,7 +24,7 @@ Outputs (analysis/outputs/nma/analysis_8_supp/<cohort>/):
   table_s3_decomposition.csv,            figure_s3_stacked_ranges.png, figure_s3_tbr_violin.png
   table_c_confounders.csv
 
-Usage: python analysis_nma_8-supp_finding_explanation.py [--cohort {adult,pediatric,all}]
+Usage: python analysis_nma_8-supp_finding_explanation.py [--cohort {all,pediatric,adult,age_unknown}]
 """
 
 from __future__ import annotations
@@ -60,17 +60,16 @@ from utils.data_loading import (  # noqa: E402
     NMA_ENDPOINTS,
     analysis_dir,
     nma_snapshot_csv,
+    NMA_AGE_COHORTS,
     select_nma_cohort,
     load_nma_day_level,
     prepare_nma_day_level,
     restrict_nma_comparator,
 )
 from utils.nma_plotting import (  # noqa: E402
-    SUPTITLE_FS,
     TICK_FS,
     TITLE_FS,
     TIDEPOOL,
-    endpoint_color,
     violin_box_panel,
 )
 
@@ -94,6 +93,8 @@ CARB_BIN_EDGES = [0, 30, 60, 90, np.inf]
 CARB_BIN_LABELS = ["0-30 g", "30-60 g", "60-90 g", "90+ g"]
 CE0_ANCHOR = "CE=0 (0 g)"
 S2_ORDER = [CE0_ANCHOR] + CARB_BIN_LABELS
+
+FIGURE_DPI = 300   # every figure is saved at this resolution with a tight bounding box (STYLE.md §4)
 
 
 def _load_a81():
@@ -137,7 +138,8 @@ def table_s1_intake(pdf, nma_stats, a81):
 def figure_s1_intake(pdf, a81):
     """Per-user mean TDD and bolus insulin by arm (CE=0 arms vs CE>0) — visual of the intake gap.
     Shared violin convention (utils.nma_plotting); TDD/bolus aren't glycemic ranges, so the NMA arms
-    use the Tidepool brand colour (graded by breadth) with the CE>0 comparator grey."""
+    use the Tidepool brand colour (graded by breadth) with the CE>0 comparator grey. Each panel is
+    labelled with its measure; the figure carries no title."""
     fig, axes = plt.subplots(1, 2, figsize=(13, 6.4))
     for ax, (col, lab, unit) in zip(axes, [("tdd_units", "Per-user mean TDD by arm", "TDD (U/day)"),
                                            ("bolus_units", "Per-user mean bolus insulin by arm",
@@ -145,22 +147,22 @@ def figure_s1_intake(pdf, a81):
         violin_box_panel(ax, a81.arm_violin_groups(pdf, col),
                          title=lab, title_color=TIDEPOOL, separators=(3.5,))
         ax.set_ylabel(unit)
-    fig.suptitle("S1: intake proxies by arm — CE=0 arms vs CE>0 comparator", fontsize=SUPTITLE_FS)
-    fig.tight_layout(rect=[0, 0, 1, 0.94])
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    fig.tight_layout()
     return fig
 
 
 def figure_s3_tbr(pdf, a81):
     """Per-user time below range by arm (<70 and <54), re-presented under the safety question
-    (replaces the retired §8.1c single figure; same shared violin convention + range colours)."""
+    (replaces the retired §8.1c single figure; same shared violin convention + range colours).
+    The y label names each panel's endpoint, so the panels carry no label of their own, and the
+    figure carries no title."""
     fig, axes = plt.subplots(1, 2, figsize=(13, 6.4))
     for ax, (col, lab) in zip(axes, [("tbr", "Time <70 (%)"), ("tbr_very_low", "Time <54 (%)")]):
-        base = endpoint_color(col)
-        violin_box_panel(ax, a81.arm_violin_groups(pdf, col),
-                         title=lab, title_color=base, separators=(3.5,))
+        violin_box_panel(ax, a81.arm_violin_groups(pdf, col), separators=(3.5,))
         ax.set_ylabel(f"Per-user mean {lab}")
-    fig.suptitle("S3: per-user time below range by arm (safety check)", fontsize=SUPTITLE_FS)
-    fig.tight_layout(rect=[0, 0, 1, 0.94])
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    fig.tight_layout()
     return fig
 
 
@@ -211,7 +213,8 @@ def carb_slope_lmm(pdf, outcome="tir"):
 
 
 def figure_s2_dose_response(table_s2):
-    """TIR & TAR per-user-mean vs carb bin (CE=0 anchor leftmost), ±SE error bars."""
+    """TIR & TAR per-user-mean vs carb bin (CE=0 anchor leftmost), ±SE error bars. Each panel is
+    labelled with its outcome; the figure carries no title."""
     fig, axes = plt.subplots(1, 2, figsize=(14, 6))
     for ax, outcome, ylab, color in [
         (axes[0], "tir", "Per-user mean TIR (%)", "#5AC692"),
@@ -226,9 +229,8 @@ def figure_s2_dose_response(table_s2):
         ax.set_xticklabels(S2_ORDER, rotation=20, fontsize=TICK_FS)
         ax.set_ylabel(ylab)
         ax.set_title(f"{outcome.upper()} vs announced carbohydrate load", fontsize=TITLE_FS)
-    fig.suptitle("S2: carbohydrate dose-response (CE=0 is the pinned 0 g anchor)",
-                 fontsize=SUPTITLE_FS)
-    fig.tight_layout(rect=[0, 0, 1, 0.95])
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    fig.tight_layout()
     return fig
 
 
@@ -354,13 +356,16 @@ def run(
     else:
         pdf = load_nma_day_level(spark, analysis_ready_table)
     pdf = select_nma_cohort(pdf, cohort=cohort)
+    if pdf.empty:   # an age group no user is in (age unknown, in the synthetic data) writes nothing
+        print(f"the supplementary analysis ({cohort}): no user-days in this age group, nothing written")
+        return
     pdf = restrict_nma_comparator(pdf)
 
     # S1
     table_s1_intake(pdf, nma_stats, a81).to_csv(
         os.path.join(output_dir, "table_s1_intake_characterization.csv"), index=False)
     fig = figure_s1_intake(pdf, a81)
-    fig.savefig(os.path.join(output_dir, "figure_s1_intake_violin.png"), dpi=150)
+    fig.savefig(os.path.join(output_dir, "figure_s1_intake_violin.png"), dpi=FIGURE_DPI, bbox_inches="tight")
     plt.close(fig)
 
     # S2 (+ continuous slope LMM appended as extra rows)
@@ -376,17 +381,17 @@ def run(
         s2 = pd.concat([s2, slope_df], ignore_index=True)
     s2.to_csv(os.path.join(output_dir, "table_s2_carb_dose_response.csv"), index=False)
     fig = figure_s2_dose_response(s2[s2["carb_bin"] != "LMM slope / 10 g"])
-    fig.savefig(os.path.join(output_dir, "figure_s2_carb_dose_response.png"), dpi=150)
+    fig.savefig(os.path.join(output_dir, "figure_s2_carb_dose_response.png"), dpi=FIGURE_DPI, bbox_inches="tight")
     plt.close(fig)
 
     # S3 (reuse §8.1 stacked-range + TBR-violin figures, re-presented under the safety question)
     table_s3_decomposition(pdf, nma_stats, a81).to_csv(
         os.path.join(output_dir, "table_s3_decomposition.csv"), index=False)
     fig = a81.make_stacked_bar(pdf)
-    fig.savefig(os.path.join(output_dir, "figure_s3_stacked_ranges.png"), dpi=150)
+    fig.savefig(os.path.join(output_dir, "figure_s3_stacked_ranges.png"), dpi=FIGURE_DPI, bbox_inches="tight")
     plt.close(fig)
     fig = figure_s3_tbr(pdf, a81)
-    fig.savefig(os.path.join(output_dir, "figure_s3_tbr_violin.png"), dpi=150)
+    fig.savefig(os.path.join(output_dir, "figure_s3_tbr_violin.png"), dpi=FIGURE_DPI, bbox_inches="tight")
     plt.close(fig)
 
     # C1–C4
@@ -401,7 +406,7 @@ def main(
     analysis_ready_table="dev.fda_510k_rwd.nma_user_day_analysis_ready",
     csv_path=None,
 ):
-    for cohort in ("adult", "pediatric", "all"):
+    for cohort in NMA_AGE_COHORTS:
         run(spark, analysis_ready_table, output_dir=None, cohort=cohort,
             csv_path=csv_path)
 
@@ -411,7 +416,7 @@ if __name__ == "__main__":
     _parser.add_argument("--analysis_ready_table", default="dev.fda_510k_rwd.nma_user_day_analysis_ready")
     _parser.add_argument("--csv_path", default=None)
     _parser.add_argument("--output_dir", default=None)
-    _parser.add_argument("--cohort", default=None, choices=["adult", "pediatric", "all"])
+    _parser.add_argument("--cohort", default=None, choices=list(NMA_AGE_COHORTS))
     _args, _ = _parser.parse_known_args()
 
     try:

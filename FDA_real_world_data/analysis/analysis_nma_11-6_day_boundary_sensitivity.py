@@ -10,7 +10,7 @@ cohort tables staged with the day beginning 3 and 6 hours after midnight UTC
 run_production_staging.py, step nma_day_boundary) and sets the results beside
 the primary ones.
 
-Stages, for each age cohort (adult, pediatric, all) and each build (the
+Stages, for each age cohort (data_loading.NMA_AGE_COHORTS) and each build (the
 primary, then each shift):
   1. Read the build's cohort table (the snapshot under outputs/nma/, or the
      table when a Spark session is given), keep the analysis cohort and the
@@ -67,12 +67,12 @@ from utils.data_loading import (  # noqa: E402
     nma_snapshot_csv,
     prepare_nma_day_level,
     restrict_nma_comparator,
+    NMA_AGE_COHORTS,
     select_nma_cohort,
 )
 
 # The primary build (no shift) first, then each shift.
 BUILDS = (0,) + tuple(DAY_BOUNDARY_SHIFT_HOURS)
-COHORTS = ("adult", "pediatric", "all")
 PAIRED_ANALYSIS_FILE = "analysis_nma_8-1_glycemic_outcomes_vs_carb_entry.py"
 # The columns of the paired table set side by side in the comparison table.
 COMPARED_COLUMNS = ("n_pairs", "diff_mean", "diff_ci_low", "diff_ci_hi")
@@ -156,9 +156,12 @@ def run(spark=None, output_root=None):
         output_root = os.path.join(analysis_dir(), "outputs", "nma", "analysis_11_6")
     contrasts_table = load_paired_analysis().contrasts_table
     day_level = {day_shift_hours: read_build(day_shift_hours, spark) for day_shift_hours in BUILDS}
-    for cohort in COHORTS:
+    for cohort in NMA_AGE_COHORTS:
         output_dir = os.path.join(output_root, cohort)
         shutil.rmtree(output_dir, ignore_errors=True)
+        if select_nma_cohort(day_level[BUILDS[0]], cohort=cohort).empty:   # age unknown, in the synthetic data
+            print(f"[day boundary sensitivity] {cohort}: no user-days in this age group, nothing written")
+            continue
         os.makedirs(output_dir)
         paired, counts = [], []
         for day_shift_hours in BUILDS:

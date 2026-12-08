@@ -50,7 +50,7 @@ Outputs (analysis/outputs/nma/analysis_8_1/<cohort>/):
 
 main() also writes the combined Sample Information across cohorts (run via the no-`--cohort`
 entry point):
-    analysis/outputs/nma/analysis_8_1/table_8_1_sample_information.csv  (adult/pediatric/all columns)
+    analysis/outputs/nma/analysis_8_1/table_8_1_sample_information.csv  (one column per age group)
 """
 
 # dbutils.library.restartPython()
@@ -60,7 +60,6 @@ import os
 import shutil
 import sys
 import warnings
-from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -90,10 +89,10 @@ from utils.data_loading import (  # noqa: E402
     HIGH_MA_FLAG,
     HIGH_MA_LABEL,
     SUPPLEMENT_ARMS,
-    NMA_WINDOW_DAYS,
     NMA_WINDOW_HALF,
     analysis_dir,
     nma_snapshot_csv,
+    NMA_AGE_COHORTS,
     select_nma_cohort,
     load_nma_day_level,
     prepare_nma_day_level,
@@ -106,7 +105,6 @@ from utils.nma_plotting import (  # noqa: E402
     GRAY,
     GRIDS,
     HIGH_MA_COLOR,
-    SUPTITLE_FS,
     day_type_colors,
     endpoint_color,
     overlay_hist_panel,
@@ -117,8 +115,9 @@ from utils.nma_plotting import (  # noqa: E402
 # Per-user violin grids show the 5 arms (3 nested NMA + CE>0 + CE>=3/BE>=3). Each arm's colour is the
 # panel endpoint's glycemic-range band colour (3 nested CE=0 arms dark→light ramp, CE>0 grey, HMA bronze)
 # via day_type_colors(<endpoint_col>) — so the arm hue tracks the metric shown and matches the
-# range-coloured bars / Δ-histograms / panel titles. Shared across §8.1–§8.3 via utils.nma_plotting.
+# range-coloured bars / Δ-histograms / panel labels. Shared across §8.1–§8.3 via utils.nma_plotting.
 VIOLIN_ALPHA = 0.72   # uniform fill alpha (the distinct day-type colours, not alpha, separate arms)
+FIGURE_DPI = 300      # every figure is saved at this resolution with a tight bounding box (STYLE.md §4)
 
 # Behavioral metrics for Table 8.1c (CE>0 days). PLN-1008 §7.5 lists meal boluses,
 # manual/correction boluses, announced carbs, and TDD. There is no dedicated meal-bolus
@@ -320,7 +319,7 @@ def create_sample_information(pdf):
     cohort's eligible days (all arms — demographics describe the cohort, not an arm).
     Collapses to one row per user at their first eligible day for age (age_years can drift
     across a long window; the earliest day is the cohort-entry age) and the per-user-constant
-    sex. Returns a 2-column ['metric', 'value'] frame; main() concatenates the three cohorts
+    sex. Returns a 2-column ['metric', 'value'] frame; main() concatenates the age groups
     into table_8_1_sample_information.csv.
 
     Sex degrades gracefully: until `gender` is in the analysis-ready snapshot (see
@@ -370,19 +369,24 @@ def create_sample_information(pdf):
 
 
 def _combine_sample_information(here=None):
-    """Concatenate the three per-cohort sample_information.csv files into one Table-1 with
-    adult/pediatric/all columns at outputs/nma/analysis_8_1/table_8_1_sample_information.csv.
-    Reads three tiny CSVs (not the snapshot); all three share the same metric rows in the
-    same order, so concat on the metric index preserves layout."""
+    """Concatenate the per-cohort sample_information.csv files into one Table-1 with one column
+    per age group, in the order of NMA_AGE_COHORTS, at
+    outputs/nma/analysis_8_1/table_8_1_sample_information.csv. Reads the tiny CSVs (not the
+    snapshot); they share the same metric rows in the same order, so concat on the metric index
+    preserves layout. An age group no user is in wrote no file and gets no column; the table is
+    not written without the `all` column."""
     if here is None:
         here = analysis_dir()
     root = os.path.join(here, "outputs", "nma", "analysis_8_1")
     cols = []
-    for cohort in ("adult", "pediatric", "all"):
+    for cohort in NMA_AGE_COHORTS:
         path = os.path.join(root, cohort, "sample_information.csv")
         if not os.path.exists(path):
-            print(f"  sample_information.csv missing for '{cohort}'; skipping combined Table-1")
-            return
+            if cohort == "all":
+                print("  sample_information.csv missing for 'all'; skipping combined Table-1")
+                return
+            print(f"  no sample_information.csv for '{cohort}' (no user in this age group); its column is left out")
+            continue
         cols.append(pd.read_csv(path).set_index("metric")["value"].rename(cohort))
     combined = pd.concat(cols, axis=1).reset_index()
     out = os.path.join(root, "table_8_1_sample_information.csv")
@@ -443,22 +447,21 @@ def create_nma_day_frequency(pdf):
     """Secondary objective (PLN-1008 §4, bullet 3): frequency and per-user distribution of
     each NMA-like day type in the cohort. Per nested classification: users contributing >=1
     such day (n, % of the cohort's eligible users), total user-days, and the per-user
-    day-count distribution among contributors (mean ± SD, median [IQR], max). Descriptive;
-    uses only the three NMA classification flags, which the CE>0 comparator restriction does
-    not touch, so it is order-independent within run()."""
+    day-count distribution among contributors (mean ± SD, median [IQR], max), and the same two
+    summaries of each contributor's percent of days: the user's days of the classification as a
+    percent of all the user's eligible days. Descriptive; uses only the three NMA classification
+    flags, which the CE>0 comparator restriction does not touch, so it is order-independent
+    within run()."""
     n_cohort = int(pdf["_userId"].nunique())
+    eligible_days_per_user = pdf.groupby("_userId").size()
     rows = []
     for flag, label in CLASSIFICATIONS:
         per_user = pdf[pdf[flag] == True].groupby("_userId").size()  # noqa: E712  days/user, contributors
+        percent_of_days = 100.0 * per_user / eligible_days_per_user.loc[per_user.index]
         n_contrib = int(len(per_user))
         pct = f"{100.0 * n_contrib / n_cohort:.1f}%" if n_cohort else "n/a"
-        if n_contrib > 1:
-            mean_sd = f"{per_user.mean():.1f} ± {per_user.std(ddof=1):.1f}"
-            med_iqr = f"{per_user.median():.1f} [{per_user.quantile(0.25):.1f}, {per_user.quantile(0.75):.1f}]"
-        elif n_contrib == 1:
-            mean_sd, med_iqr = f"{per_user.mean():.1f}", f"{per_user.median():.1f}"
-        else:
-            mean_sd = med_iqr = "N/A"
+        mean_sd, med_iqr = summarize_per_user(per_user)
+        percent_mean_sd, percent_med_iqr = summarize_per_user(percent_of_days)
         rows.append({
             "classification": label,
             "Users contributing, n (%)": f"{n_contrib} ({pct})",
@@ -466,15 +469,29 @@ def create_nma_day_frequency(pdf):
             "Days/user (contributors), mean ± SD": mean_sd,
             "Days/user, median [IQR]": med_iqr,
             "Days/user, max": int(per_user.max()) if n_contrib else 0,
+            "Percent of days/user (contributors), mean ± SD": percent_mean_sd,
+            "Percent of days/user, median [IQR]": percent_med_iqr,
         })
     return pd.DataFrame(rows)
+
+
+def summarize_per_user(values):
+    """Mean ± SD and median [IQR] of one value per user, to one decimal; one user gives the
+    value alone, no user gives N/A."""
+    if len(values) > 1:
+        return (f"{values.mean():.1f} ± {values.std(ddof=1):.1f}",
+                f"{values.median():.1f} [{values.quantile(0.25):.1f}, {values.quantile(0.75):.1f}]")
+    if len(values) == 1:
+        return f"{values.mean():.1f}", f"{values.median():.1f}"
+    return "N/A", "N/A"
 
 
 def make_stacked_bar(pdf):
     """Figure 8.1a: stacked bar of mean % time in each glycemic range (<54, 54-70, 70-180,
     180-250, >250) across the four arms. Per-user mean within arm, then averaged across
     users (equal weighting, consistent with Method A); per-bar user/day counts annotated.
-    Drawn through the shared stacked-bar drawer (utils.figures), the house conventions."""
+    Drawn through the shared stacked-bar drawer (utils.figures), the house conventions. No title
+    in the image."""
     width = 0.8
     arm_labels, user_ns, day_ns = [], [], []
     fig, ax = plt.subplots(figsize=(10.5, 7))
@@ -494,7 +511,7 @@ def make_stacked_bar(pdf):
     for xi, (u, dd) in enumerate(zip(user_ns, day_ns)):
         ax.text(xi, 101, f"users={u}\ndays={dd}", ha="center", va="bottom", fontsize=11)
 
-    ax.set_title("Mean time in glycemic ranges by arm", fontsize=SUPTITLE_FS)
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     fig.tight_layout()
     return fig
 
@@ -523,13 +540,12 @@ def make_violin_grids(pdf):
     """Figure 8.1b: per-user mean endpoints across the 5 arms (3 nested NMA + CE>0 + CE>=3/BE>=3), as
     a single 4×2 metric grid (all 8 endpoints). Returns {filename: figure}. Each arm's colour is the
     endpoint's glycemic-range band colour (3 nested CE=0 arms dark→light ramp, CE>0 grey, HMA bronze)
-    via day_type_colors; the panel title carries the same range colour; separators divide NMA | CE>0 | HMA."""
+    via day_type_colors; the panel label carries the same range colour; separators divide NMA | CE>0 | HMA."""
     def panel(ax, col, label):
         violin_box_panel(ax, arm_violin_groups(pdf, col, include_high_ma=True),
                          title=label, title_color=endpoint_color(col), separators=(3.5, 4.5))
 
-    return render_4x2_grid(panel, fig_stem="figure_8_1b_violin",
-                           subtitle="per-user means by arm (+ CE>=3/BE>=3)", figsize=(14, 17))
+    return render_4x2_grid(panel, fig_stem="figure_8_1b_violin", figsize=(14, 17))
 
 
 def make_paired_delta_grids(pdf):
@@ -552,9 +568,7 @@ def make_paired_delta_grids(pdf):
                                 (hi_delta, "NMA − CE>=3/BE>=3", HIGH_MA_COLOR)],
                            xlabel="per-user Δ (NMA − comparator)", title=label, title_color=base)
 
-    return render_4x2_grid(panel, fig_stem="figure_8_1c_paired_delta",
-                           subtitle="within-user differences (NMA − CE>0, NMA − CE>=3/BE>=3) — "
-                                    "headline NMA arm: CE=0 / BE≤1")
+    return render_4x2_grid(panel, fig_stem="figure_8_1c_paired_delta")
 
 
 # §12.1 windowed match-feasibility (Table 12.1d) — the window-population cutoff that splits an unmatched
@@ -686,9 +700,7 @@ def make_windowed_delta_grids(pdf):
                                 (hi_delta, "NMA − CE>=3/BE>=3 (win)", HIGH_MA_COLOR)],
                            xlabel="per-user Δ (windowed)", title=label, title_color=base)
 
-    return render_4x2_grid(panel, fig_stem="figure_12_1c_windowed_delta",
-                           subtitle=f"within-user windowed Δ (NMA − CE>0, NMA − CE>=3/BE>=3; "
-                                    f"±{NMA_WINDOW_DAYS // 2}d) — headline NMA arm: CE=0 / BE≤1")
+    return render_4x2_grid(panel, fig_stem="figure_12_1c_windowed_delta")
 
 
 def make_windowed_violin_grids(pdf):
@@ -712,9 +724,7 @@ def make_windowed_violin_grids(pdf):
                        arm_cols[HIGH_MA_LABEL], VIOLIN_ALPHA))
         violin_box_panel(ax, groups, title=label, title_color=endpoint_color(col), separators=(3.5, 4.5))
 
-    return render_4x2_grid(panel, fig_stem="figure_12_1b_windowed_violin",
-                           subtitle=f"per-user windowed means by arm (NMA, CE>0, CE>=3/BE>=3; "
-                                    f"±{NMA_WINDOW_DAYS // 2}d match)", figsize=(14, 17))
+    return render_4x2_grid(panel, fig_stem="figure_12_1b_windowed_violin", figsize=(14, 17))
 
 
 def make_windowed_stacked_bar(pdf):
@@ -753,8 +763,8 @@ def make_windowed_stacked_bar(pdf):
     ax.legend(title="Glucose (mg/dL)", bbox_to_anchor=(1.01, 1), loc="upper left")
     for xi, u in enumerate(user_ns):
         ax.text(xi, 101, f"users={u}", ha="center", va="bottom", fontsize=11)
-    ax.set_title(f"Windowed mean time in glycemic ranges by arm (±{NMA_WINDOW_DAYS // 2}d match)",
-                 fontsize=SUPTITLE_FS)
+    # no title in the image: the caption carries it, with the width of the matching window
+    # (MC, 2026-12-08)
     fig.tight_layout()
     return fig
 
@@ -763,7 +773,7 @@ def run(
     spark=None,
     analysis_ready_table="dev.fda_510k_rwd.nma_user_day_analysis_ready",
     output_dir=None,
-    cohort: Literal["adult", "pediatric", "all"] = "all",
+    cohort: str = "all",
     csv_path=None,
     figures_only=False,
     figs_filter=None,
@@ -809,6 +819,9 @@ def run(
     else:
         pdf = load_nma_day_level(spark, analysis_ready_table)
     pdf = select_nma_cohort(pdf, cohort=cohort)
+    if pdf.empty:   # an age group no user is in (age unknown, in the synthetic data) writes nothing
+        print(f"analysis 8.1 ({cohort}): no user-days in this age group, nothing written")
+        return
     pdf = restrict_nma_comparator(pdf)
 
     # ---- Tables (SLOW: LMM + cluster-bootstrap contrasts). Skipped under figures_only so a figure
@@ -866,7 +879,7 @@ def run(
         if figs_filter and figs_filter not in key:
             continue
         for fname, fig in build().items():
-            fig.savefig(os.path.join(output_dir, fname), dpi=150)
+            fig.savefig(os.path.join(output_dir, fname), dpi=FIGURE_DPI, bbox_inches="tight")
             plt.close(fig)
             n += 1
 
@@ -887,14 +900,14 @@ def main(
     figures_only=False,
     figs_filter=None,
 ):
-    """Orchestrate the §7.6 cohort split: adult and pediatric reported separately, plus a
-    pooled `all` sanity run. Each lands in its own outputs/nma/analysis_8_1/<cohort>/ dir. Pass `csv_path` to run locally
+    """Orchestrate the §7.6 cohort split: every age group of NMA_AGE_COHORTS (all ages,
+    pediatric, adult, and age unknown) is run and reported. Each lands in its own outputs/nma/analysis_8_1/<cohort>/ dir. Pass `csv_path` to run locally
     off the analysis-ready CSV snapshot (no Spark). figures_only / figs_filter forward the
     fast figure-only path to each cohort run."""
-    for cohort in ("adult", "pediatric", "all"):
+    for cohort in NMA_AGE_COHORTS:
         run(spark, analysis_ready_table, output_dir=None, cohort=cohort,
             csv_path=csv_path, figures_only=figures_only, figs_filter=figs_filter)
-    # Combined Sample Information (Table 1) across the three cohorts (a table — skip in figures-only).
+    # Combined Sample Information (Table 1) across the age groups (a table — skip in figures-only).
     if not (figures_only or figs_filter):
         _combine_sample_information()
 
@@ -906,7 +919,7 @@ if __name__ == "__main__":
                          help="analysis-ready CSV snapshot (run without Spark); defaults to "
                               "outputs/nma/<table-name>.csv when no Spark session is present")
     _parser.add_argument("--output_dir", default=None)
-    _parser.add_argument("--cohort", default=None, choices=["adult", "pediatric", "all"])
+    _parser.add_argument("--cohort", default=None, choices=list(NMA_AGE_COHORTS))
     _parser.add_argument("--figures-only", dest="figures_only", action="store_true",
                          help="re-render figures only, skipping the slow LMM/bootstrap table writes "
                               "(do a full run first so the tables exist)")

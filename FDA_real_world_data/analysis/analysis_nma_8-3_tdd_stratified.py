@@ -86,7 +86,7 @@ Residual high-TDD outliers (300+ U/day) were evaluated and not winsorized: they 
 / 5 users in the snapshot (none CE=0 days), the rank terciles are robust to them by construction, and
 the mean/median/rolling references inherit the staged values — so a cap was immaterial.
 
-Usage: python analysis_nma_8-3_tdd_stratified.py [--cohort {adult,pediatric,all}]
+Usage: python analysis_nma_8-3_tdd_stratified.py [--cohort {all,pediatric,adult,age_unknown}]
 Fast figure iteration (skips the slow LMM/bootstrap tables): add --figures-only, or --figs <tag>
 to render only matching figures (e.g. `--figs 8_3g --cohort all` ≈ 9 s vs a multi-minute full run).
 Tags: 8_3a/b/c/d/e/f/g/i/j, 12_3a/c/g/h/i. Do a full run first so the table CSVs exist.
@@ -108,6 +108,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import matplotlib.ticker as mticker  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
 
 try:
     _ANALYSIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -127,11 +128,11 @@ from utils.data_loading import (  # noqa: E402
     NMA_ENDPOINTS,
     HIGH_MA_FLAG,
     HIGH_MA_LABEL,
-    DELIVERY_STRATEGIES,
     DELIVERY_STRATEGY_COLUMN,
     SUPPLEMENT_ARMS,
     analysis_dir,
     nma_snapshot_csv,
+    NMA_AGE_COHORTS,
     select_nma_cohort,
     load_nma_day_level,
     prepare_nma_day_level,
@@ -144,7 +145,7 @@ from utils.nma_plotting import (  # noqa: E402
     GRIDS,
     HIGH_MA_COLOR,
     LEGEND_FS,
-    SUPTITLE_FS,
+    MEAN_WITH_INTERVAL_YLABEL,
     TITLE_FS,
     day_type_colors,
     day_type_legend,
@@ -175,6 +176,7 @@ from utils.strata import (  # noqa: E402
 ROLL_WINDOW_DAYS = 30    # rolling TDD reference window (§7.5)
 ROLL_MIN_DAYS = 7        # min eligible days in the window for a usable rolling reference
 BOOTSTRAP_SEED = 20260520
+FIGURE_DPI = 300         # every figure is saved at this resolution with a tight bounding box (STYLE.md §4)
 # fig 8.3e family: y-axis TIR reference gridlines (P1), the absolute-TDD x-axis variant figure_8_3i
 # (P2), and the density-panel / CI-ribbon overlays (P3). Hoisted per the "cutoffs at the top" rule.
 TIR_GRID_STEP = 5        # horizontal TIR gridline spacing (%) — read line values off the chart (P1)
@@ -211,8 +213,7 @@ def figure_8_3b_paired_delta(strata_by_cls, cmp_strata, hma_strata):
              (_stratum_delta(hma_strata, col), HIGH_MA_LABEL, HIGH_MA_COLOR)],
             xlabel="per-user Low−High Δ", title=label, title_color=base)
 
-    return render_4x2_grid(panel, fig_stem="figure_8_3b",
-                           subtitle="within-user Low − High differences — headline arm: CE=0 / BE≤1")
+    return render_4x2_grid(panel, fig_stem="figure_8_3b")
 
 
 def figure_8_3c_stacked(strata_8_3a):
@@ -221,7 +222,7 @@ def figure_8_3c_stacked(strata_8_3a):
     reference (R = tdd/mean) binary strata, matching Table 8.3a / figure 8.3a (which `strata_8_3a`
     carries, in SUPPLEMENT_ARMS order). A light separator divides each day type's Low|High pair.
     Drawn through the shared stacked-bar drawer (utils.figures), with its dashed connectors across
-    each pair showing how every band shifts Low to High."""
+    each pair showing how every band shifts Low to High. No title in the image."""
     groups = [(f"{label}\n{st}", df[df["tdd_stratum"] == st])
               for label, df in strata_8_3a.items() for st in ("Low", "High")]
     fig, ax = plt.subplots(figsize=(15, 7))
@@ -242,14 +243,15 @@ def figure_8_3c_stacked(strata_8_3a):
     handles, labels = ax.get_legend_handles_labels()
     fig.legend(handles, labels, title="Glucose (mg/dL)", loc="lower center", ncol=len(labels),
                fontsize=LEGEND_FS, bbox_to_anchor=(0.5, 0.0))
-    ax.set_title("Glycemic ranges by TDD stratum — 5 day types × Low/High (mean-ref)",
-                 fontsize=TITLE_FS)
+    # no title in the image: the caption carries it, with the reference the strata are cut on
+    # (MC, 2026-12-08)
     fig.tight_layout(rect=[0, 0.1, 1, 1])  # reserve bottom for the horizontal legend
     return fig
 
 
 def figure_8_3d_r_dist(ce0_strata):
-    """Within-user R = tdd/mean_tdd distribution on the headline CE=0/BE≤1 days, with the R=1.0 cut."""
+    """Within-user R = tdd/mean_tdd distribution on the headline CE=0/BE≤1 days, with the R=1.0 cut.
+    No title in the image: the axis labels name the ratio and the days counted."""
     fig, ax = plt.subplots(figsize=(9, 5))
     r = ce0_strata["tdd_ratio"].clip(0, 3).dropna()
     ax.hist(r, bins=60, color="#627cff", edgecolor="white", alpha=0.85)
@@ -257,7 +259,7 @@ def figure_8_3d_r_dist(ce0_strata):
     ax.set_xlabel("R = day TDD / user mean TDD (clipped at 3)")
     ax.set_ylabel("CE=0/BE≤1 user-days")
     ax.legend()
-    ax.set_title("Within-user TDD ratio on CE=0/BE≤1 days", fontsize=TITLE_FS)
+    # no title in the image: the caption carries it (MC, 2026-12-08)
     fig.tight_layout()
     return fig
 
@@ -283,7 +285,7 @@ def figure_8_3e_tir_vs_tdd_pct(pdf, *, tercile_bands=False, day_types=None, deli
                        analysis: it shows where on the real dose scale TIR moves, but POSITION CONFLATES
                        between-user insulin need (body size) with within-user variation — it is NOT the
                        within-user contrast (that is the percentile axis + Table 8.3d). Read per-cohort;
-                       a factual caveat is stamped on the figure.
+                       the caveat and the clipping rule are in the report caption, not on the figure.
 
     All day types in scope get a decile-mean TIR LINE over that category's (cumulative, flag-defined)
     days, matching figure 8.3g; thin bins (< ABS_TDD_MIN_BIN_N days) drop their dot (a no-op on the
@@ -295,7 +297,7 @@ def figure_8_3e_tir_vs_tdd_pct(pdf, *, tercile_bands=False, day_types=None, deli
     Horizontal TIR reference gridlines every TIR_GRID_STEP % are drawn behind the data on every variant
     (P1) so line values read off the y-axis. `tercile_bands` shades the overall-reference tercile
     regions (percentile axis only — the rank terciles have no fixed U/day cut) — the Appendix §12.3h
-    variant; the unshaded primary is Figure 8.3e.
+    variant; the unshaded primary is Figure 8.3e. The legend names the dotted tercile boundaries.
 
     `show_density_panel` (default False) adds a thin shared-x companion panel of per-bin user-day counts
     stacked by day type — the population-density / n signal: on the percentile axis it is ~flat (shows
@@ -305,7 +307,7 @@ def figure_8_3e_tir_vs_tdd_pct(pdf, *, tercile_bands=False, day_types=None, deli
 
     `day_types` (default None = all 5) restricts the dots + per-day-type decile lines to a subset of
     DAY_TYPE_ORDER labels — e.g. ("CE=0/BE=0", "CE>=3/BE>=3") for the clean no-announcement vs
-    high-announcement contrast. The dashed "overall" line and the title n are NOT restricted: they
+    high-announcement contrast. The dashed "overall" line and its legend n are NOT restricted: they
     always cover every eligible day in scope (all 5 day types, after the delivery_strategy filter), so
     the drawn arms read against the same all-days reference as figure 8.3e and the 5-day-type AB
     variant; with a subset the legend entry says "overall, all day types". `delivery_strategy`
@@ -317,7 +319,11 @@ def figure_8_3e_tir_vs_tdd_pct(pdf, *, tercile_bands=False, day_types=None, deli
     `show_age_breakdown` (default False) appends, per arm, the adult vs pediatric split of the
     contributing users + user-days to each legend entry (e.g. "879 adults / 24,264 days · 190 peds /
     3,779 days"), widening the figure and moving the legend outside the axes so it fits. Only
-    meaningful for cohort=all (where both age groups are present); off leaves the figure unchanged."""
+    meaningful for cohort=all (where both age groups are present); off leaves the figure unchanged.
+
+    The figure carries no title. The variant (the dosing strategy shown, the tercile reference, the
+    clipping of the absolute axis and its minimum days per dot) belongs to the report caption; the
+    number of days in scope is the n of the "overall" legend entry."""
     assert x_axis in ("percentile", "absolute_tdd"), x_axis
     df = pdf[pdf["n_eligible_days_for_tdd"] >= MIN_REF_DAYS].dropna(subset=["tdd_units", "tir"]).copy()
     # x position: within-user TDD percentile (default) OR absolute TDD. The rank is computed BEFORE the
@@ -340,7 +346,7 @@ def figure_8_3e_tir_vs_tdd_pct(pdf, *, tercile_bands=False, day_types=None, deli
     df = df[df["dotcat"] != ""]
     order = list(DAY_TYPE_ORDER) if day_types is None else list(day_types)
     # `df_all` keeps EVERY eligible day in scope (all 5 day types, after the delivery_strategy filter):
-    # the dashed "overall" line and the title n are computed on it, so a day_types subset changes only
+    # the dashed "overall" line and its legend n are computed on it, so a day_types subset changes only
     # which arms are drawn, not the reference they are read against.
     df_all = df
     if day_types is not None:
@@ -386,6 +392,10 @@ def figure_8_3e_tir_vs_tdd_pct(pdf, *, tercile_bands=False, day_types=None, deli
         ax.axvspan(b_hi, 100, color="#000000", alpha=0.08, zorder=0)
         for b in (b_lo, b_hi):
             ax.axvline(b, color="#555555", ls=":", lw=1.5, zorder=1)
+        # the key to the dotted lines and the shading, which the removed title used to give
+        tercile_handle = Line2D([0], [0], color="#555555", ls=":", lw=1.5, label="Tercile boundaries")
+    else:
+        tercile_handle = None
 
     # Scatter for day-level spread — ALL days plotted, same colours as the lines (TIR band ramp).
     # The day types are very unequal in size (HMA + CE>0 are ~5-30× the CE=0 greens), so the two big
@@ -426,6 +436,8 @@ def figure_8_3e_tir_vs_tdd_pct(pdf, *, tercile_bands=False, day_types=None, deli
     h_all, = ax.plot(marks, overall.to_numpy(dtype=float), "--o", color="#111111", lw=2.5, ms=5,
                      zorder=6, label=f"{overall_label} (n={len(df_all):,}){_age_note(df_all)}")
     handles.append(h_all)
+    if tercile_handle is not None:
+        handles.append(tercile_handle)
 
     # Density companion panel: per-bin user-day counts stacked by day type (the dotcat partition →
     # heights sum to total days/bin). Percentile axis ~flat (shows the mix + the uniform rank axis);
@@ -464,21 +476,7 @@ def figure_8_3e_tir_vs_tdd_pct(pdf, *, tercile_bands=False, day_types=None, deli
         ax.legend(handles=handles, fontsize=LEGEND_FS, loc="center left", bbox_to_anchor=(1.01, 0.5))
     else:
         ax.legend(handles=handles, fontsize=LEGEND_FS)
-    x_name = "within-user TDD percentile" if x_axis == "percentile" else "absolute TDD (U/day)"
-    head = (f"TIR vs {x_name} by day type" if day_types is None
-            else f"TIR vs {x_name}: " + " vs ".join(order))
-    notes = []
-    if delivery_strategy is not None:
-        notes.append(f"{dict(DELIVERY_STRATEGIES).get(delivery_strategy, delivery_strategy)} days only")
-    if tercile_bands and x_axis == "percentile":
-        notes.append("overall-ref tercile bands")
-    if x_axis == "absolute_tdd":
-        notes.append(f"x clipped at {ABS_TDD_XMAX} U/day; dots where bin n ≥ {ABS_TDD_MIN_BIN_N}")
-    # 2-line title: metric/contrast on line 1, qualifiers + n on line 2 — keeps the longer variants from
-    # overflowing the axes width. With no qualifiers (the plain fig 8.3e) it stays 1 line.
-    n_note = f"(n={len(df_all):,})"  # the figure's scope = the overall line's n (all day types)
-    title = f"{head}\n{'; '.join(notes)} — {n_note}" if notes else f"{head} {n_note}"
-    ax.set_title(title, fontsize=TITLE_FS)
+    # no title in the image: the caption carries it, with the variant shown (MC, 2026-12-08)
 
     # Body-size conflation caveat for the absolute axis lives in the report caption + decisions.md
     # (per MJC: not stamped on the figure) — absolute TDD conflates between-user insulin need with
@@ -486,7 +484,7 @@ def figure_8_3e_tir_vs_tdd_pct(pdf, *, tercile_bands=False, day_types=None, deli
     if show_density_panel or show_age_breakdown:
         fig.subplots_adjust(left=0.06 if show_age_breakdown else 0.09,
                             right=0.68 if show_age_breakdown else 0.97,
-                            top=0.90, bottom=0.10, hspace=0.07)
+                            top=0.97, bottom=0.10, hspace=0.07)
     else:
         fig.tight_layout()
     return fig
@@ -539,47 +537,45 @@ def _violin_panel(ax, endpoint, label, ce0_strata, cmp_strata, hma_strata, *, st
 
 
 def figure_8_3a_violin(ce0_strata, cmp_strata, hma_strata, *,
-                       fname_stem="figure_8_3a", ref_note="", strata=("Low", "High"), ce0_label="CE=0"):
+                       fname_stem="figure_8_3a", strata=("Low", "High"), ce0_label="CE=0"):
     """Per-user means by TDD stratum (two semantic 2×2 grids), one grid per metric group. Returns
     {filename: figure}. Endpoint colour = glycemic range (Tidepool for the non-range metrics); CE=0
-    coloured, CE>0 grey, CE>=3/BE>=3 bronze; stratum lighter→darker. `fname_stem` / `ref_note`
-    parametrize the filename + title so the §12.3 median-/rolling-reference variants reuse this
-    (§12.3a = median ref; §12.3c = rolling ref); `strata` switches between the binary Low/High figures
-    and the rank-tercile Low/Mid/High figures (8.3f / 12.3g). `ce0_label` names the CE=0 arm explicitly
-    (8.3f passes the BE≤1 arm as "CE=0/BE<=1")."""
-    ref = f" ({ref_note})" if ref_note else ""
+    coloured, CE>0 grey, CE>=3/BE>=3 bronze; stratum lighter→darker. `fname_stem` sets the file name
+    so the variants reuse this; `strata` switches between the binary Low/High figures and the
+    rank-tercile Low/Mid/High figures (8.3f / 12.3g). `ce0_label` names the CE=0 arm explicitly
+    (8.3f passes the BE≤1 arm as "CE=0/BE<=1"). The figure carries no title: the reference the strata
+    are cut on is named in the report caption."""
     # 9-group tercile panels are wide → stack the 4 endpoints 4×1 (each panel full-width); the
     # 6-group binary panels stay in the 2×2 grid.
     tercile = len(strata) >= 3
-    nrows, ncols, figsize, top = (4, 1, (15, 20), 0.96) if tercile else (2, 2, (13, 8.6), 0.94)
+    nrows, ncols, figsize = (4, 1, (15, 20)) if tercile else (2, 2, (13, 8.6))
     out = {}
-    for key, gtitle, eps in GRIDS:
+    for key, eps in GRIDS:
         fig, axes = plt.subplots(nrows, ncols, figsize=figsize)
         for ax, (col, label) in zip(axes.ravel(), eps):
             _violin_panel(ax, col, label, ce0_strata, cmp_strata, hma_strata, strata=strata,
                           ce0_label=ce0_label)
-        fig.suptitle(f"{gtitle}\nper-user means by TDD stratum ({ce0_label}, CE>0, CE>=3/BE>=3){ref}",
-                     fontsize=SUPTITLE_FS)
-        fig.tight_layout(rect=[0, 0, 1, top])
+        # no title in the image: the caption carries it (MC, 2026-12-08)
+        fig.tight_layout()
         out[f"{fname_stem}_{key}.png"] = fig
     return out
 
 
-def figure_8_3a_5way_violin(strata, cmp_strata, hma_strata, *, fname_stem="figure_8_3a", ref_note=""):
+def figure_8_3a_5way_violin(strata, cmp_strata, hma_strata, *, fname_stem="figure_8_3a"):
     """Figure 8.3a (two 4×1 grids → all 8 endpoints): per-user mean endpoints by TDD stratum for ALL
     **5 day types** (the 3 nested CE=0 arms + CE>0 + CE>=3/BE>=3 HMA), each split Low/High → 10
     violins per panel. The 10-cell panels are wide, so the 4 endpoints of each grid stack 4×1
     (full-width, à la §8.2a). Colour = day type per panel (day_type_colors(col) — the 3 nested CE=0 arms
     a dark→light ramp of that endpoint's glycemic-range band colour, CE>0 grey, HMA bronze), alpha =
-    stratum (Low lighter / High darker); the panel title carries the endpoint colour. Mean-reference
-    (R = tdd/mean) binary strata. A separator divides each day type's Low|High pair. Returns
-    {filename: figure}."""
+    stratum (Low lighter / High darker); the panel label carries the endpoint colour. Binary strata
+    on the reference of the frames passed in (the mean for 8.3a, the median for 12.3a, the rolling
+    30-day mean for 12.3c); the figure carries no title, so the report caption names the reference.
+    A separator divides each day type's Low|High pair. Returns {filename: figure}."""
     sections = ([(lab, strata[lab]) for _flag, lab in CLASSIFICATIONS]
                 + [(COMPARATOR_LABEL, cmp_strata), (HIGH_MA_LABEL, hma_strata)])
     order = ("Low", "High")
-    ref = f" ({ref_note})" if ref_note else ""
     out = {}
-    for key, gtitle, eps in GRIDS:
+    for key, eps in GRIDS:
         fig, axes = plt.subplots(4, 1, figsize=(16, 20))
         for ax, (col, label) in zip(axes.ravel(), eps):
             groups = [
@@ -590,9 +586,8 @@ def figure_8_3a_5way_violin(strata, cmp_strata, hma_strata, *, fname_stem="figur
             ]
             seps = tuple(len(order) * k + 0.5 for k in range(1, len(sections)))
             violin_box_panel(ax, groups, title=label, title_color=endpoint_color(col), separators=seps)
-        fig.suptitle(f"{gtitle}\nper-user means by TDD stratum — 5 day types × Low/High{ref}",
-                     fontsize=SUPTITLE_FS)
-        fig.tight_layout(rect=[0, 0, 1, 0.96])
+        # no title in the image: the caption carries it (MC, 2026-12-08)
+        fig.tight_layout()
         out[f"{fname_stem}_{key}.png"] = fig
     return out
 
@@ -602,7 +597,8 @@ def _tercile_bars_panel(ax, endpoint, label, sections, order):
     vertical 95% CI bars (marker = across-user mean of the per-user tercile mean, whisker = ±1.96
     SEM), each day type's Low→Mid→High markers joined by a thin connecting line to show its
     trajectory. y auto-scales to the estimates so the (narrow) CIs stay visible. Colour = day type for
-    this endpoint's band ramp (day_type_colors(endpoint)); a per-panel arm legend matches the ramp."""
+    this endpoint's band ramp (day_type_colors(endpoint)); a per-panel arm legend matches the ramp.
+    The y label says what the marker and the whisker are (the removed title used to)."""
     x = np.arange(len(order))
     labels = DAY_TYPE_ORDER
     colors = day_type_colors(endpoint)
@@ -615,32 +611,28 @@ def _tercile_bars_panel(ax, endpoint, label, sections, order):
                     elinewidth=2.2, capsize=3, zorder=3)
     ax.set_xticks(x); ax.set_xticklabels(order)
     ax.set_xlabel("within-user TDD tercile")
+    ax.set_ylabel(MEAN_WITH_INTERVAL_YLABEL)
     ax.set_title(label, color=endpoint_color(endpoint), fontsize=TITLE_FS)
     ax.margins(x=0.12)
     day_type_legend(ax, endpoint, DAY_TYPE_ORDER)  # per-panel: hue varies by endpoint
 
 
-def figure_8_3g_rank_tercile_bars(pdf, *, reference="overall",
-                                  fname_stem="figure_8_3g", ref_note="overall TDD-rank ref"):
+def figure_8_3g_rank_tercile_bars(pdf, *, reference="overall", fname_stem="figure_8_3g"):
     """Figure 8.3g (single 4×2 grid → all 8 endpoints): the **5 day types** (3 nested CE=0
     classifications + CE>0 + CE>=3/BE>=3 HMA) across within-user TDD rank terciles (Low/Mid/High),
     same-user-set gated. Each day type at each tercile is a staggered vertical 95% CI bar (marker =
     across-user mean of the per-user tercile mean, whisker = ±1.96 SEM). `reference` switches the
     ranking universe — `overall` (rank over the user's all eligible days, à la 8.3e) is the primary
-    Figure 8.3g; `ce0` (rank within the arm's own days) is the Appendix §12.3 companion. Returns
-    {filename: figure}."""
+    Figure 8.3g; `ce0` (rank within the arm's own days) is the Appendix §12.3 companion. The figure
+    carries no title, so the report caption names the ranking reference. Returns {filename: figure}."""
     order = ("Low", "Mid", "High")
     sections = _rank_sections(pdf, reference=reference, split="tercile")  # 5 SUPPLEMENT_ARMS, gated
-    ref = f" ({ref_note})" if ref_note else ""
 
     def panel(ax, col, label):
         # Per-panel arm legend (the day-type ramp varies by endpoint) is added inside _tercile_bars_panel.
         _tercile_bars_panel(ax, col, label, sections, order)
 
-    return render_4x2_grid(panel, fig_stem=fname_stem,
-                           subtitle=f"day types by within-user TDD rank tercile{ref}; "
-                                    f"whiskers = 95% CI, same-user-set gated",
-                           figsize=(13, 16))
+    return render_4x2_grid(panel, fig_stem=fname_stem, figsize=(13, 16))
 
 
 def run(
@@ -683,6 +675,9 @@ def run(
     else:
         pdf = load_nma_day_level(spark, analysis_ready_table)
     pdf = select_nma_cohort(pdf, cohort=cohort)
+    if pdf.empty:   # an age group no user is in (age unknown, in the synthetic data) writes nothing
+        print(f"analysis 8.3 ({cohort}): no user-days in this age group, nothing written")
+        return
     pdf = restrict_nma_comparator(pdf)
 
     # ---- Strata frames (FAST: groupby/where; no LMM or bootstrap). Computed up front because BOTH
@@ -762,13 +757,12 @@ def run(
         return a(ce0_flag), a(COMPARATOR_FLAG), a(HIGH_MA_FLAG)
 
     fig_builders = {
-        "8_3a": lambda: figure_8_3a_5way_violin(strata, cmp_strata, hma_strata,        # 5-day-type violins (4×1)
-                                                ref_note="mean-ref"),
+        "8_3a": lambda: figure_8_3a_5way_violin(strata, cmp_strata, hma_strata),       # 5-day-type violins (4×1), mean ref
         "12_3a": lambda: figure_8_3a_5way_violin(med, med_8_3a[COMPARATOR_LABEL],       # 5-day-type, median ref
-                                                 med_8_3a[HIGH_MA_LABEL], ref_note="median TDD ref",
+                                                 med_8_3a[HIGH_MA_LABEL],
                                                  fname_stem="figure_12_3a_median"),
         "12_3c": lambda: figure_8_3a_5way_violin(roll, roll_8_3a[COMPARATOR_LABEL],     # 5-day-type, rolling ref
-                                                 roll_8_3a[HIGH_MA_LABEL], ref_note="rolling-30-day TDD ref",
+                                                 roll_8_3a[HIGH_MA_LABEL],
                                                  fname_stem="figure_12_3c_rolling"),
         "8_3b": lambda: figure_8_3b_paired_delta(strata, cmp_strata, hma_strata),
         "8_3c": lambda: {"figure_8_3c_stacked_ranges.png": figure_8_3c_stacked(strata_8_3a)},
@@ -790,15 +784,14 @@ def run(
                                        pdf, day_types=("CE=0/BE=0", "CE>=3/BE>=3"),
                                        delivery_strategy="autobolus_on")},
         "8_3f": lambda: figure_8_3a_violin(*_tercile_arms("overall", ce0_flag=CLASSIFICATIONS[1][0]),  # overall-ref tercile violins (CE=0/BE<=1)
-                                           ref_note="overall TDD-rank terciles", fname_stem="figure_8_3f",
+                                           fname_stem="figure_8_3f",
                                            strata=("Low", "Mid", "High"), ce0_label="CE=0/BE<=1"),
         "8_3g": lambda: figure_8_3g_rank_tercile_bars(pdf, reference="overall"),           # 5-day-type CI bars
         "12_3g": lambda: figure_8_3a_violin(*_tercile_arms("ce0", ce0_flag=CLASSIFICATIONS[1][0]),   # CE=0-ref tercile violins (CE=0/BE<=1)
-                                            ref_note="CE=0 TDD-rank terciles", fname_stem="figure_12_3g_ce0",
+                                            fname_stem="figure_12_3g_ce0",
                                             strata=("Low", "Mid", "High"), ce0_label="CE=0/BE<=1"),
-        "12_3i": lambda: figure_8_3g_rank_tercile_bars(pdf, reference="ce0",
-                                                       fname_stem="figure_12_3i_ce0_bars",
-                                                       ref_note="CE=0 TDD-rank ref"),
+        "12_3i": lambda: figure_8_3g_rank_tercile_bars(pdf, reference="ce0",              # ranked within the arm's own days
+                                                       fname_stem="figure_12_3i_ce0_bars"),
         "12_3h": lambda: {"figure_12_3h_overall_tercile_scatter.png":
                           figure_8_3e_tir_vs_tdd_pct(pdf, tercile_bands=True)},
     }
@@ -807,7 +800,7 @@ def run(
         if figs_filter and figs_filter not in key:
             continue
         for fname, fig in build().items():
-            fig.savefig(os.path.join(output_dir, fname), dpi=150)
+            fig.savefig(os.path.join(output_dir, fname), dpi=FIGURE_DPI, bbox_inches="tight")
             plt.close(fig)
             n += 1
 
@@ -827,7 +820,7 @@ def main(
     figures_only=False,
     figs_filter=None,
 ):
-    for cohort in ("adult", "pediatric", "all"):
+    for cohort in NMA_AGE_COHORTS:
         run(spark, analysis_ready_table, output_dir=None, cohort=cohort,
             csv_path=csv_path, figures_only=figures_only, figs_filter=figs_filter)
 
@@ -837,7 +830,7 @@ if __name__ == "__main__":
     _parser.add_argument("--analysis_ready_table", default="dev.fda_510k_rwd.nma_user_day_analysis_ready")
     _parser.add_argument("--csv_path", default=None)
     _parser.add_argument("--output_dir", default=None)
-    _parser.add_argument("--cohort", default=None, choices=["adult", "pediatric", "all"])
+    _parser.add_argument("--cohort", default=None, choices=list(NMA_AGE_COHORTS))
     _parser.add_argument("--figures-only", dest="figures_only", action="store_true",
                          help="re-render figures only, skipping the slow LMM/bootstrap table writes "
                               "(do a full run first so the tables exist)")

@@ -53,7 +53,6 @@ import os
 import shutil
 import sys
 import warnings
-from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -85,6 +84,7 @@ from utils.data_loading import (  # noqa: E402
     DELIVERY_STRATEGY_COLUMN,
     analysis_dir,
     nma_snapshot_csv,
+    NMA_AGE_COHORTS,
     select_nma_cohort,
     load_nma_day_level,
     prepare_nma_day_level,
@@ -95,7 +95,6 @@ from utils.nma_plotting import (  # noqa: E402
     DAY_TYPE_ORDER,
     GRIDS,
     LEGEND_FS,
-    SUPTITLE_FS,
     TICK_FS,
     TITLE_FS,
     day_type_colors,
@@ -122,6 +121,7 @@ VIOLIN_ALPHA = 0.72   # day-type fill alpha (the distinct day-type colours separ
 # In 8.2a the AB/TB pair of a day type sits adjacent (same day-type colour), so the strategy is cued
 # by alpha — autobolus_on darker, temp_basal_only lighter.
 STRATEGY_ALPHA = {"autobolus_on": 0.78, "temp_basal_only": 0.40}
+FIGURE_DPI = 300      # every figure is saved at this resolution with a tight bounding box (STYLE.md §4)
 
 
 def build_day_type_frame(pdf, treatment_flag, treatment_label=NMA_LABEL):
@@ -370,11 +370,12 @@ def make_violin_grids(display_frame):
     Returns {filename: figure}. Cells colour each day type by the panel endpoint's band
     (day_type_colors(col); AB darker / TB lighter); a light separator divides each day-type TB|AB pair
     from the next, and a dark line + diamonds connects the two across-user means within each pair (the
-    TB→AB strategy shift for that day type)."""
+    TB→AB strategy shift for that day type). No title in the image: each panel is labelled with its
+    endpoint and each violin with its strategy and day type."""
     n_strat = len(DELIVERY_STRATEGIES)  # separators between day-type groups (after each TB/AB pair)
     seps = tuple(n_strat * k + 0.5 for k in range(1, len(DISPLAY_CELLS_5WAY)))
     out = {}
-    for key, gtitle, eps in GRIDS:
+    for key, eps in GRIDS:
         fig, axes = plt.subplots(4, 1, figsize=(16, 20))
         for ax, (col, label) in zip(axes.ravel(), eps):
             groups = _cell_violin_groups(display_frame, col)
@@ -384,9 +385,8 @@ def make_violin_grids(display_frame):
             for i in range(0, len(groups), n_strat):
                 ax.plot([i + 1, i + 2], means[i:i + 2], color="#222222", lw=1.4, marker="D",
                         ms=5, mec="white", mew=0.6, zorder=6)
-        fig.suptitle(f"{gtitle}\nper-user means by strategy × day type "
-                     f"(3 nested NMA, CE>0, CE>=3/BE>=3)", fontsize=SUPTITLE_FS)
-        fig.tight_layout(rect=[0, 0, 1, 0.96])
+        # no title in the image: the caption carries it (MC, 2026-12-08)
+        fig.tight_layout()
         out[f"figure_8_2a_violin_{key}.png"] = fig
     return out
 
@@ -397,7 +397,7 @@ def make_interaction_grids(records, hma_records):
     CE>=3/BE>=3 arm — across the two shared 2×2 metric grids (all 8 endpoints). Each NMA line comes
     from that classification's own NMA-vs-CE>0 fit; the single CE>0 line from the broadest fit
     (CE=0/BE≤∞); the HMA line from the §12.2 HMA-vs-CE>0 fit. Lines colour each day type by the panel
-    endpoint's band (day_type_colors(col): 3 nested ramp, CE>0 grey, HMA bronze); panel title = endpoint
+    endpoint's band (day_type_colors(col): 3 nested ramp, CE>0 grey, HMA bronze); panel label = endpoint
     colour. Because the hue varies per endpoint, each panel carries its own arm legend
     (day_type_legend) rather than one figure-level legend. Returns {filename: figure} (a single 4×2
     grid over all 8 endpoints); a panel with no fitted line shows a degenerate note."""
@@ -443,8 +443,7 @@ def make_interaction_grids(records, hma_records):
         ax.set_xticklabels(strat_short)
         ax.set_title(label, fontsize=TITLE_FS, color=endpoint_color(col))
 
-    return render_4x2_grid(panel, fig_stem="figure_8_2c_interaction",
-                           subtitle="day-type × strategy interaction (marginal means)")
+    return render_4x2_grid(panel, fig_stem="figure_8_2c_interaction")
 
 
 def make_figure_8_2d(display_frames):
@@ -478,9 +477,8 @@ def make_figure_8_2d(display_frames):
     axes[0][0].set_ylabel("Mean time in range (%)")
     axes[0][-1].legend(title="Glucose (mg/dL)", bbox_to_anchor=(1.01, 1), loc="upper left",
                        fontsize=LEGEND_FS)
-    fig.suptitle("Mean time in glycemic ranges by classification × cell",
-                 fontsize=SUPTITLE_FS)
-    fig.tight_layout(rect=[0, 0, 1, 0.95])
+    # no title in the image: the caption carries it (MC, 2026-12-08)
+    fig.tight_layout()
     return fig
 
 
@@ -488,7 +486,7 @@ def run(
     spark=None,
     analysis_ready_table="dev.fda_510k_rwd.nma_user_day_analysis_ready",
     output_dir=None,
-    cohort: Literal["adult", "pediatric", "all"] = "all",
+    cohort: str = "all",
     csv_path=None,
     figures_only=False,
     figs_filter=None,
@@ -530,6 +528,9 @@ def run(
     else:
         pdf = load_nma_day_level(spark, analysis_ready_table)
     pdf = select_nma_cohort(pdf, cohort=cohort)
+    if pdf.empty:   # an age group no user is in (age unknown, in the synthetic data) writes nothing
+        print(f"analysis 8.2 ({cohort}): no user-days in this age group, nothing written")
+        return
     pdf = restrict_nma_comparator(pdf)
     # Drop ambiguous delivery strategy (§7.3); keep only the two known values.
     strat_names = [s for s, _ in DELIVERY_STRATEGIES]
@@ -581,7 +582,7 @@ def run(
         if figs_filter and figs_filter not in key:
             continue
         for fname, fig in build().items():
-            fig.savefig(os.path.join(output_dir, fname), dpi=150)
+            fig.savefig(os.path.join(output_dir, fname), dpi=FIGURE_DPI, bbox_inches="tight")
             plt.close(fig)
             n += 1
 
@@ -605,7 +606,7 @@ def main(
     """Orchestrate the §7.6 cohort split: adult and pediatric reported separately, plus a
     pooled `all` sanity run. Each lands in its own outputs/nma/analysis_8_2/<cohort>/ dir.
     figures_only / figs_filter forward the fast figure-only path to each cohort run."""
-    for cohort in ("adult", "pediatric", "all"):
+    for cohort in NMA_AGE_COHORTS:
         run(spark, analysis_ready_table, output_dir=None, cohort=cohort,
             csv_path=csv_path, figures_only=figures_only, figs_filter=figs_filter)
 
@@ -617,7 +618,7 @@ if __name__ == "__main__":
                          help="analysis-ready CSV snapshot (run without Spark); defaults to "
                               "outputs/nma/<table-name>.csv when no Spark session is present")
     _parser.add_argument("--output_dir", default=None)
-    _parser.add_argument("--cohort", default=None, choices=["adult", "pediatric", "all"])
+    _parser.add_argument("--cohort", default=None, choices=list(NMA_AGE_COHORTS))
     _parser.add_argument("--figures-only", dest="figures_only", action="store_true",
                          help="re-render figures only, skipping the slow LMM/table writes "
                               "(do a full run first so the tables exist)")

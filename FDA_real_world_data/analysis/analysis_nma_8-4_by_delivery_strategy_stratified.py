@@ -71,7 +71,7 @@ Outputs (analysis/outputs/nma/analysis_8_4/<cohort>/) — main §8.4:
                                              Table 8.4a; too busy for the main section)
     figure_12_4c_ce0_grid{1,2}_*.png         CE=0-reference companion (headline pair)
 
-Usage: python analysis_nma_8-4_by_delivery_strategy_stratified.py [--cohort {adult,pediatric,all}]
+Usage: python analysis_nma_8-4_by_delivery_strategy_stratified.py [--cohort {all,pediatric,adult,age_unknown}]
 Fast figure iteration: add --figures-only, or --figs <tag> (e.g. `--figs 8_4a`). Tags: 8_4a/b,
 12_4a/b/c. Do a full run first so the table CSVs exist.
 """
@@ -85,13 +85,13 @@ import os
 import shutil
 import sys
 import warnings
-from typing import Literal
 
 import numpy as np
 import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.patches import Patch  # noqa: E402
 
 try:
     _ANALYSIS_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -114,6 +114,7 @@ from utils.data_loading import (  # noqa: E402
     SUPPLEMENT_ARMS,
     analysis_dir,
     nma_snapshot_csv,
+    NMA_AGE_COHORTS,
     select_nma_cohort,
     load_nma_day_level,
     prepare_nma_day_level,
@@ -128,8 +129,8 @@ from utils.nma_plotting import (  # noqa: E402
     DAY_TYPE_ORDER,
     GRIDS,
     LEGEND_FS,
+    MEAN_WITH_INTERVAL_YLABEL,
     STRATEGY_ALPHA,
-    SUPTITLE_FS,
     TIDEPOOL,
     TITLE_FS,
     day_type_colors,
@@ -148,6 +149,16 @@ PRIMARY_ENDPOINT = "tir"
 PRIMARY_REFERENCE = "overall"     # promoted §8.3 reference (D12); CE=0-ref companion → Appendix §12.4
 CARB_COUNT_COL = "carb_entry_count"
 STRAT_NAMES = [s for s, _ in DELIVERY_STRATEGIES]   # ["temp_basal_only", "autobolus_on"] (TB-first)
+# Legend entries that key the dosing-strategy shade of the strategy figures (8.4a, 12.4a-c), in the
+# order drawn in the legend. The colour of a line is its day type; its shade is the strategy
+# (STRATEGY_ALPHA). The figure title used to be the only key (removed, MC, 2026-12-08). The shade
+# means the same in every panel, so the key is one legend under the grid, and the per-panel legends
+# keep the day types (their colour changes with the endpoint).
+STRATEGY_LEGEND_LABELS = [("autobolus_on", "Autobolus (darker shade)"),
+                          ("temp_basal_only", "Temporary basal (lighter shade)")]
+STRATEGY_LEGEND_COLOR = "#000000"   # neutral swatch: the shade, not the hue, is what the entry keys
+STRATEGY_LEGEND_BOTTOM = 0.025      # fraction of the figure height kept under the grid for that legend
+FIGURE_DPI = 300                    # every figure is saved at this resolution with a tight bounding box (STYLE.md §4)
 
 
 def _order(split):
@@ -369,7 +380,8 @@ def _strategy_trend_panel(ax, endpoint, label, cells, order, arms):
     arms dark→light, CE>0 grey, HMA bronze), alpha = strategy (STRATEGY_ALPHA, AB darker / TB lighter).
     Marker = across-user mean of the per-user cell mean; whisker = ±1.96 SEM (95% CI). Each cell's
     Low→High markers are joined so the AB-vs-TB gap and how it shifts across strata read directly. Hue
-    varies by endpoint, so the arm legend is per-panel (day_type_legend). No p-values (D13)."""
+    varies by endpoint, so the arm legend is per-panel (day_type_legend); the y label says what the
+    marker and the whisker are. No p-values (D13)."""
     x = np.arange(len(order))
     arm_cols = day_type_colors(endpoint)
     combos = list(cells.keys())            # (arm_label, s_name)
@@ -382,13 +394,24 @@ def _strategy_trend_panel(ax, endpoint, label, cells, order, arms):
     ax.set_xticks(x)
     ax.set_xticklabels(order)
     ax.set_xlabel("within-user TDD stratum")
+    ax.set_ylabel(MEAN_WITH_INTERVAL_YLABEL)
     ax.set_title(label, color=endpoint_color(endpoint), fontsize=TITLE_FS)
     ax.margins(x=0.16)
     day_type_legend(ax, endpoint, arms, fontsize=LEGEND_FS)
 
 
+def _strategy_shade_legend(fig):
+    """One legend under the grid that keys the strategy shade in plain words: autobolus the darker
+    shade, temporary basal the lighter (STRATEGY_ALPHA), on a neutral swatch."""
+    handles = [Patch(facecolor=STRATEGY_LEGEND_COLOR, alpha=STRATEGY_ALPHA[strategy_name],
+                     edgecolor="none", label=strategy_label)
+               for strategy_name, strategy_label in STRATEGY_LEGEND_LABELS]
+    fig.legend(handles=handles, loc="lower center", ncol=len(handles), fontsize=LEGEND_FS,
+               frameon=False)
+
+
 def figure_8_4a_strategy_bars(pdf, arms, *, reference="overall", split="binary",
-                              fname_stem="figure_8_4a", ref_note="overall TDD-rank ref"):
+                              fname_stem="figure_8_4a"):
     """THE §8.4 summary figure family (single 4×2 grid → all 8 endpoints): AB vs TB across within-user
     TDD strata, one staggered 95% CI bar per (day type, strategy) cell, same-user-set gated. Colour =
     day type (this endpoint's band ramp via day_type_colors: 3 nested CE=0 arms dark→light, CE>0 grey,
@@ -396,7 +419,8 @@ def figure_8_4a_strategy_bars(pdf, arms, *, reference="overall", split="binary",
     headline; APPENDIX_ARMS for the all-5 breakout), `reference` (overall|ce0) and `split`
     (binary|tercile) so the main figure and the Appendix §12.4 companions come from one builder. The
     arm hue varies by endpoint, so the arm legend is per-panel (day_type_legend), not figure-level.
-    Returns {filename: figure}."""
+    The figure carries no title: a legend under the grid keys the strategy shade, and the report
+    caption names the ranking reference and the split. Returns {filename: figure}."""
     order = _order(split)
     cells = {}
     for arm_flag, arm_label in arms:
@@ -404,21 +428,19 @@ def figure_8_4a_strategy_bars(pdf, arms, *, reference="overall", split="binary",
         for s_name, s_short in DELIVERY_STRATEGIES:
             cells[(arm_label, s_name)] = gated[gated[DELIVERY_STRATEGY_COLUMN] == s_name]
     arm_labels = [a for a in DAY_TYPE_ORDER if any(a == al for _, al in arms)]
-    ref = f" ({ref_note})" if ref_note else ""
 
     def panel(ax, col, label):
         _strategy_trend_panel(ax, col, label, cells, order, arm_labels)
 
-    return render_4x2_grid(panel, fig_stem=fname_stem,
-                           subtitle=f"AB vs TB across within-user TDD strata{ref}; "
-                                    f"whiskers = 95% CI, same-user-set gated")
+    return render_4x2_grid(panel, fig_stem=fname_stem, bottom=STRATEGY_LEGEND_BOTTOM,
+                           decorate=_strategy_shade_legend)
 
 
 def figure_8_4b_carb(per_frac, per_rate):
     """Part 2 figure: per-user within-user TB−AB carb-logging deltas, two panels (fraction of days
     with ≥1 carb entry; carb entries/day). Solid line = mean Δ, dashed = 0. Positive ⇒ more carb
-    logging on TB days. ⚠️ same-day entanglement caveat applies (carb logging is the behaviour that
-    sets the strategy)."""
+    logging on TB days. The same-day entanglement caveat applies (carb logging is the behaviour that
+    sets the strategy); it is stated in the report caption, not drawn on the figure."""
     fig, axes = plt.subplots(1, 2, figsize=(13, 5.2))
     specs = [("Fraction of days with ≥1 carb entry", per_frac, "frac days CE>0"),
              ("Carb entries per day", per_rate, "carb entries/day")]
@@ -426,10 +448,9 @@ def figure_8_4b_carb(per_frac, per_rate):
         delta = (tab["temp_basal_only"] - tab["autobolus_on"]).dropna().to_numpy()
         overlay_hist_panel(ax, [(delta, "TB − AB", TIDEPOOL)],
                            xlabel=f"per-user Δ {xlab} (TB − AB)", title=title)
-    fig.suptitle("Within-user carb-logging by delivery strategy (TB − AB)\n"
-                 "positive ⇒ more carb logging on TB days; ⚠️ same-day entanglement (descriptive only)",
-                 fontsize=SUPTITLE_FS)
-    fig.tight_layout(rect=[0, 0, 1, 0.92])
+    # no title in the image: the caption carries it, with the same-day entanglement caveat
+    # (MC, 2026-12-08)
+    fig.tight_layout()
     return fig
 
 
@@ -437,7 +458,7 @@ def run(
     spark=None,
     analysis_ready_table="dev.fda_510k_rwd.nma_user_day_analysis_ready",
     output_dir=None,
-    cohort: Literal["adult", "pediatric", "all"] = "all",
+    cohort: str = "all",
     csv_path=None,
     figures_only=False,
     figs_filter=None,
@@ -469,6 +490,9 @@ def run(
     else:
         pdf = load_nma_day_level(spark, analysis_ready_table)
     pdf = select_nma_cohort(pdf, cohort=cohort)
+    if pdf.empty:   # an age group no user is in (age unknown, in the synthetic data) writes nothing
+        print(f"analysis 8.4 ({cohort}): no user-days in this age group, nothing written")
+        return
     pdf = restrict_nma_comparator(pdf)
     # NB: ambiguous delivery strategy is NOT dropped globally here — the overall-reference TDD rank
     # (_rank_strata) must be computed over the user's ALL eligible days; the strategy filter is applied
@@ -514,20 +538,20 @@ def run(
                          figure_8_4b_carb(per_frac, per_rate)},
         "12_4a": lambda: figure_8_4a_strategy_bars(
             pdf, MAIN_ARMS, reference=PRIMARY_REFERENCE, split="tercile",
-            fname_stem="figure_12_4a_tercile", ref_note="overall TDD-rank terciles"),
+            fname_stem="figure_12_4a_tercile"),
         "12_4b": lambda: figure_8_4a_strategy_bars(
             pdf, APPENDIX_ARMS, reference=PRIMARY_REFERENCE, split="binary",
-            fname_stem="figure_12_4b_all5", ref_note="all 5 day types, overall ref"),
+            fname_stem="figure_12_4b_all5"),
         "12_4c": lambda: figure_8_4a_strategy_bars(
             pdf, MAIN_ARMS, reference="ce0", split="binary",
-            fname_stem="figure_12_4c_ce0", ref_note="CE=0 TDD-rank ref"),
+            fname_stem="figure_12_4c_ce0"),
     }
     n = 0
     for key, build in fig_builders.items():
         if figs_filter and figs_filter not in key:
             continue
         for fname, fig in build().items():
-            fig.savefig(os.path.join(output_dir, fname), dpi=150)
+            fig.savefig(os.path.join(output_dir, fname), dpi=FIGURE_DPI, bbox_inches="tight")
             plt.close(fig)
             n += 1
 
@@ -547,7 +571,7 @@ def main(
     figures_only=False,
     figs_filter=None,
 ):
-    for cohort in ("adult", "pediatric", "all"):
+    for cohort in NMA_AGE_COHORTS:
         run(spark, analysis_ready_table, output_dir=None, cohort=cohort,
             csv_path=csv_path, figures_only=figures_only, figs_filter=figs_filter)
 
@@ -557,7 +581,7 @@ if __name__ == "__main__":
     _parser.add_argument("--analysis_ready_table", default="dev.fda_510k_rwd.nma_user_day_analysis_ready")
     _parser.add_argument("--csv_path", default=None)
     _parser.add_argument("--output_dir", default=None)
-    _parser.add_argument("--cohort", default=None, choices=["adult", "pediatric", "all"])
+    _parser.add_argument("--cohort", default=None, choices=list(NMA_AGE_COHORTS))
     _parser.add_argument("--figures-only", dest="figures_only", action="store_true",
                          help="re-render figures only, skipping the slow LMM/bootstrap table writes "
                               "(do a full run first so the tables exist)")

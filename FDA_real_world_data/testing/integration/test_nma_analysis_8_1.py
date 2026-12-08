@@ -170,14 +170,17 @@ def main(spark=None):
     # The diagnosis join must resolve on the RAW _userId before hashing: a join misplaced onto the
     # hashed key would match nothing, every row would carry 'unknown' (the COALESCE default) with
     # is_primary_diagnosis false, and the loader's primary-group selection would drop the whole
-    # cohort. The fixture's lookup marks every synthetic user type1, so both columns must say so.
+    # cohort. The fixture's lookup marks every synthetic user type1 except int_user_50, the
+    # insulin class archetype of group type 2 (2026-12-05), so both columns must say so.
     assert "diagnosis_group" in raw_pdf.columns, "analysis_ready missing diagnosis_group — join not wired"
-    assert (raw_pdf["diagnosis_group"] == "type1").all(), (
-        "diagnosis_group is not 'type1' for all fixture rows — check the pre-hash join placement "
-        f"(value counts: {raw_pdf['diagnosis_group'].value_counts(dropna=False).to_dict()})"
+    is_type2_user = raw_pdf["_userId"] == _run_pipeline.pseudonymize_uid("int_user_50")
+    expected_group = is_type2_user.map({True: "type2", False: "type1"})
+    assert (raw_pdf["diagnosis_group"] == expected_group).all(), (
+        "diagnosis_group is not 'type1' for every fixture row but int_user_50's ('type2') — check the pre-hash "
+        f"join placement (value counts: {raw_pdf['diagnosis_group'].value_counts(dropna=False).to_dict()})"
     )
-    assert raw_pdf["is_primary_diagnosis"].astype(bool).all(), (
-        "is_primary_diagnosis must be true for every fixture row")
+    assert (raw_pdf["is_primary_diagnosis"].astype(bool) == ~is_type2_user).all(), (
+        "is_primary_diagnosis must be true for every fixture row but int_user_50's")
     tmp_dir = tempfile.mkdtemp(prefix="nma_a81_")
     print(f"[test_nma_analysis_8_1] running §8.1 checks (outputs → {tmp_dir})...")
     _assert_recovers_paired_diff_design(spark, tables, raw_pdf, tmp_dir)
