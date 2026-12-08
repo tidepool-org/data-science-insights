@@ -12,8 +12,9 @@ What is read, from each folder of RESULTS_FOLDERS:
   analysis_*/ and cohort_*/        the PLN-1001 and interactive-review results,
                                    every window build and durability build
   nma/analysis_*/                  the no-meal-announcement results
+  exercise/analysis_*/             the exercise presets results (2026-12-08)
   nma/csv_to_figure_map.csv        when present
-and the run manifests and outputs/run_times/run_times.csv. Where a result folder
+and the run manifests, outputs/run_times/run_times.csv, and the run log (outputs/run_log/). Where a result folder
 is in more than one place, the copy with the latest change is taken, and the
 index says where each folder came from and when it last changed.
 
@@ -61,6 +62,10 @@ except NameError:
     # Databricks notebook-view of a .py file doesn't define __file__.
     _HERE = "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/production_runs"
 _FDA_ROOT = os.path.dirname(_HERE)
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+import run_log  # noqa: E402
 
 # Where results are written, by path from FDA_real_world_data (see the docstring).
 RESULTS_FOLDERS = [os.path.join("production_runs", "outputs"), os.path.join("analysis", "outputs")]
@@ -68,6 +73,9 @@ PACKAGE_FOLDER = os.path.join(_FDA_ROOT, "outputs", "run_package")
 BUNDLE_FOLDER = os.path.join(_FDA_ROOT, "outputs", "analysis_bundle")
 SNAPSHOT_FOLDER = os.path.join(_FDA_ROOT, "outputs", "nma")
 NMA_FOLDER = "nma"
+EXERCISE_FOLDER = "exercise"
+# Folders whose result folders sit one level down: nma/analysis_*/ and exercise/analysis_*/.
+NESTED_RESULT_FOLDERS = (NMA_FOLDER, EXERCISE_FOLDER)
 # A folder of results: an analysis or a cohort flow, with any build suffix.
 RESULT_FOLDER_NAME = re.compile(r"^(analysis|cohort)_")
 RESULT_EXTENSIONS = (".csv", ".png", ".json", ".md", ".txt")
@@ -80,7 +88,8 @@ RUN_RECORD_FILES = [
     os.path.join("analysis", "outputs", "run_manifest_local_bundle.json"),
     os.path.join("analysis", "outputs", "run_manifest_local_nma.json"),
     os.path.join("outputs", "run_times", "run_times.csv"),
-]
+    # the console text and the warnings of the run in progress (run_log.py)
+] + run_log.LOG_FILES
 # A column that names a person: a user id, a partner's participant id, or an alias of either.
 IDENTIFIER_COLUMN = re.compile(r"(^|_)(user_?id|userid|pt_?id|ptid|participant_?id|alias)($|_)", re.IGNORECASE)
 SNAPSHOT_PATTERN = "*.csv.gz"
@@ -132,7 +141,7 @@ def result_folders(results_folder):
             continue
         if RESULT_FOLDER_NAME.match(name):
             taken.append(name)
-        elif name == NMA_FOLDER:
+        elif name in NESTED_RESULT_FOLDERS:
             for inner in sorted(os.listdir(os.path.join(results_folder, name))):
                 if os.path.isdir(os.path.join(results_folder, name, inner)):
                     (taken if RESULT_FOLDER_NAME.match(inner) else others).append(os.path.join(name, inner))
@@ -141,22 +150,27 @@ def result_folders(results_folder):
     return taken, others
 
 
-def merge_results(fda_root, scratch_folder, results_folders=None):
+def merge_results(fda_root, scratch_folder, results_folders=None, only=None):
     """Stage 0: copy each result folder from the place where it changed last into `scratch_folder`,
-    keeping the files' times. Returns {result folder: the place it was taken from}."""
+    keeping the files' times. `only` keeps the result folders under those top folders (for
+    example (EXERCISE_FOLDER,)) and the single result files under them. Returns {result folder:
+    the place it was taken from}."""
+    # the log of the run in progress is saved first, so that the package holds it up to this step
+    run_log.save_active()
     results_folders = RESULTS_FOLDERS if results_folders is None else results_folders
+    kept = (lambda path: True) if only is None else (lambda path: path.split(os.sep)[0] in only)
     newest = {}
     for place in results_folders:
         root = os.path.join(fda_root, place)
         if not os.path.isdir(root):
             continue
         folders, _ = result_folders(root)
-        for folder in folders:
+        for folder in filter(kept, folders):
             times = [os.path.getmtime(os.path.join(walked, name))
                      for walked, _, names in os.walk(os.path.join(root, folder)) for name in names]
             if times and (folder not in newest or max(times) > newest[folder][0]):
                 newest[folder] = (max(times), place)
-        for single in SINGLE_RESULT_FILES:
+        for single in filter(kept, SINGLE_RESULT_FILES):
             if os.path.isfile(os.path.join(root, single)):
                 changed = os.path.getmtime(os.path.join(root, single))
                 if single not in newest or changed > newest[single][0]:
@@ -243,7 +257,7 @@ def build_index(results_folder, taken, left_out, others, sensitivity, records, s
     by_folder = {}
     for path in taken:
         parts = path.split(os.sep)
-        folder = os.sep.join(parts[:2]) if parts[0] == NMA_FOLDER and len(parts) > 2 else parts[0]
+        folder = os.sep.join(parts[:2]) if parts[0] in NESTED_RESULT_FOLDERS and len(parts) > 2 else parts[0]
         by_folder.setdefault(folder, []).append(path)
     for folder in sorted(by_folder):
         lines.append(f"| `{folder}` | {len(by_folder[folder])} | {latest_change(results_folder, by_folder[folder])} "

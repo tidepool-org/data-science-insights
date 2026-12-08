@@ -9,12 +9,15 @@ Steps:
                            of step 1. The checks of step 5 are left out.
   3. production_staging    production_runs/run_production_staging.py: every step, every window build.
   4. production_analyses   production_runs/run_production_analyses.py: every analysis, the PLN-1008
-                           ones included, on every window build.
+                           ones included (the driver's RUN_BUTTON_ANALYSES), on every window build.
   5. output_checks         testing/run_all_tests.py on OUTPUT_CHECK_FOLDERS only: the cross-checks, which
                            recompute published values from the staged data, and the traceability panel.
   6. package_outputs       production_runs/package_run_outputs.py: the results of the run gathered into
                            outputs/run_package/. analysis_results_<time>.zip is the one file to download:
                            it holds every result the reports read.
+
+From 2026-12-07 to the fix of NMA decision D58 the same day, the PLN-1008 analyses ran on the
+laptop instead (D57, superseded by D59).
 
 A failing test stops the run before the production steps (STOP_WHEN_TESTS_FAIL):
 the production tables are not rewritten by code the tests do not pass. Set it to
@@ -43,6 +46,10 @@ of their own runs: the longest recorded run of each (the full selection is the
 longest), so a step that has never run here has no estimate and the run says so.
 Within a step, the step's own progress lines give its elapsed time and time left.
 
+Run log (run_log.py): everything the run prints and every warning it shows is kept in
+outputs/run_log/ and packaged with the run records, so the zip of step 6 holds the console
+text up to that step.
+
 Run on Databricks (the Run button).
 """
 
@@ -60,6 +67,7 @@ _FDA_ROOT = os.path.dirname(_HERE)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import run_log  # noqa: E402
 import run_progress  # noqa: E402
 
 # The steps in run order: (name, file under FDA_real_world_data).
@@ -124,21 +132,36 @@ def load_step_module(relative_path):
     return module
 
 
-def run_test_catalog(spark):
-    """Step 1: the forced rebuild of the test catalog. The module is loaded by its own name,
-    as the tests import it, so its tables and the tests' agree."""
+# Rebuild the test catalog on every click, whatever its build stamp says.
+FORCE_TEST_CATALOG_REBUILD = False
+
+
+def run_test_catalog(spark, force=None):
+    """Step 1: the test catalog, rebuilt when what it is generated from changed since its
+    build (a staging script, the harness, a fixture builder, or the Spark version;
+    run_pipeline.rebuild_reason) and left as it is otherwise. FORCE_TEST_CATALOG_REBUILD
+    rebuilds it regardless. The module is loaded by its own name, as the tests import it, so
+    its tables and the tests' agree."""
     folder = os.path.join(_FDA_ROOT, "testing", "integration")
     if folder not in sys.path:
         sys.path.insert(0, folder)
     import run_pipeline
-    run_pipeline.main(spark, force=True)
+    if FORCE_TEST_CATALOG_REBUILD if force is None else force:
+        run_pipeline.main(spark, force=True)
+    else:
+        run_pipeline.build_when_changed(spark)
     return True
 
 
 def run_test_suite(only=(), exclude=()):
     """The test runner as its own file runs it, on a selection passed the way the runner reads
     one without a command line (the ONLY and EXCLUDE variables, put back afterwards). True when
-    every selected test passed: the runner ends with a non-zero exit when one failed."""
+    every selected test passed: the runner ends with a non-zero exit when one failed.
+
+    Afterwards the modules the tests imported are forgotten, so the production steps after this
+    one import the code afresh. A test may leave a setting of its own on a module it imports: each
+    driver test points run_progress.HISTORY_PATH at a temp file for the whole of its file, and the
+    staging and analysis drivers of the 2026-12-08 exercise run read and wrote their times there."""
     selection = {"ONLY": ",".join(only), "EXCLUDE": ",".join(exclude)}
     before = {variable: os.environ.get(variable) for variable in selection}
     os.environ.update(selection)
@@ -152,6 +175,7 @@ def run_test_suite(only=(), exclude=()):
                 os.environ.pop(variable, None)
             else:
                 os.environ[variable] = value
+        forget_project_modules()
     return True
 
 
@@ -173,10 +197,11 @@ def run_production_staging(spark):
 
 
 def run_production_analyses(spark):
-    """Step 4: every analysis, the PLN-1008 ones included, on every window build, so that
-    the package of step 6 holds every result of the reports from this one run."""
+    """Step 4: every analysis, the PLN-1008 ones included, on every window build (the driver's
+    Run button selection), so that the package of step 6 holds every result of the reports from
+    this one run."""
     driver = load_step_module(os.path.join("production_runs", "run_production_analyses.py"))
-    driver.run(spark, boxes=driver.RUN_BUTTON_BOXES)
+    driver.run(spark, boxes=driver.RUN_BUTTON_BOXES, analyses=driver.RUN_BUTTON_ANALYSES)
     return True
 
 
@@ -266,4 +291,5 @@ def run(spark, steps=None, stop_when_tests_fail=STOP_WHEN_TESTS_FAIL, runners=No
 
 if __name__ == "__main__":
     spark = spark  # type: ignore[name-defined]  # noqa: F841
-    run(spark, steps=STEPS)
+    with run_log.recording(_FDA_ROOT, "run_everything"):
+        run(spark, steps=STEPS)

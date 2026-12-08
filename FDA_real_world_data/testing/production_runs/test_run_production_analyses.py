@@ -2,8 +2,9 @@
 
 A stub loader records which analysis file is loaded and how it is called;
 the test checks the run order, the build suffixes handed to each analysis,
-the subset and build selection, the refusal of an unknown name, and the
-manifest written with the code tree's hash.
+the subset and build selection, the refusal of an unknown name, the analyses
+left out while their tables are not staged, and the manifest written with the
+code tree's hash.
 """
 
 import json
@@ -19,14 +20,25 @@ except NameError:
 sys.path.insert(0, os.path.join(_here, "..", "..", "production_runs"))
 
 import run_production_analyses as driver  # noqa: E402
+import run_reuse  # noqa: E402
+
+# The driver is run here with stand-in steps and no Spark. The record of earlier builds is
+# tested in test_run_reuse.py and is off in this file.
+run_reuse.REUSE_UNCHANGED = False
 
 # The stub runs take no time; send their durations to a throwaway file, away from the record of
 # real runs (outputs/run_times/run_times.csv) that the estimates and the summary read.
 driver.run_progress.HISTORY_PATH = os.path.join(tempfile.mkdtemp(), "run_times.csv")
 
 
+class _EveryTable:
+    def tableExists(self, name):  # noqa: N802  (the Spark name the driver calls)
+        return True
+
+
 class StubSpark:
     version = "stub"
+    catalog = _EveryTable()
 
 
 def make_loader(calls):
@@ -58,6 +70,59 @@ def test_a_durability_build_that_is_not_staged_is_left_out_and_recorded():
     print("PASS: test_a_durability_build_that_is_not_staged_is_left_out_and_recorded")
 
 
+def test_the_insulin_analysis_is_left_out_and_recorded_until_its_tables_are_staged():
+    asked = []
+
+    def staged(spark):
+        asked.append(True)
+        return False
+
+    calls = []
+    with tempfile.TemporaryDirectory() as scratch:
+        manifest = driver.run(StubSpark(), load=make_loader(calls), manifest_path=os.path.join(scratch, "outputs", "m.json"),
+                              analyses=["ir-2", "rfai-insulin"], insulin_is_staged=staged)
+        # a run that does not select it never asks
+        driver.run(StubSpark(), load=make_loader([]), manifest_path=os.path.join(scratch, "outputs", "n.json"),
+                   analyses=["ir-2"], insulin_is_staged=staged)
+    assert [f[:13] for f, _ in calls] == ["analysis_ir-2"], "the analyses before it still run"
+    assert manifest["analyses_not_staged"] == ["rfai-insulin"], manifest["analyses_not_staged"]
+    assert len(asked) == 1, "the tables are looked up only when the analysis is selected"
+    missing_one = type("Catalog", (), {"tableExists": lambda self, name: not name.endswith("transition_insulin_cohort")})()
+    assert not driver.insulin_tables_are_staged(type("Spark", (), {"catalog": missing_one})())
+    assert driver.insulin_tables_are_staged(StubSpark())
+    print("PASS: the insulin analysis is left out and recorded until its tables are staged")
+
+
+def test_the_exercise_analyses_are_left_out_and_recorded_until_their_tables_are_staged():
+    asked = []
+
+    def staged(spark):
+        asked.append(True)
+        return False
+
+    calls = []
+    with tempfile.TemporaryDirectory() as scratch:
+        manifest = driver.run(StubSpark(), load=make_loader(calls), manifest_path=os.path.join(scratch, "outputs", "m.json"),
+                              analyses=["ir-2", "rfai-insulin", "exercise-8-1", "exercise-8-3"], exercise_is_staged=staged)
+        # a run that does not select them never asks
+        driver.run(StubSpark(), load=make_loader([]), manifest_path=os.path.join(scratch, "outputs", "n.json"),
+                   analyses=["rfai-insulin"], exercise_is_staged=staged)
+    assert [f[:16] for f, _ in calls] == ["analysis_ir-2_gu", "analysis_rfai_in"], "the analyses before them still run"
+    assert manifest["analyses_not_staged"] == ["exercise-8-1", "exercise-8-3"], manifest["analyses_not_staged"]
+    assert len(asked) == 1, "the tables are looked up only when an exercise analysis is selected"
+    for table in driver.EXERCISE_STAGED_TABLES:
+        missing_one = type("Catalog", (), {"tableExists": lambda self, name, table=table: name != table})()
+        assert not driver.exercise_tables_are_staged(type("Spark", (), {"catalog": missing_one})()), table
+    assert driver.exercise_tables_are_staged(StubSpark())
+    # the insulin and exercise analyses left out together are both recorded
+    with tempfile.TemporaryDirectory() as scratch:
+        both = driver.run(StubSpark(), load=make_loader([]), manifest_path=os.path.join(scratch, "b.json"),
+                          analyses=["rfai-insulin", "exercise-8-2"], insulin_is_staged=lambda spark: False,
+                          exercise_is_staged=lambda spark: False)
+    assert both["analyses_not_staged"] == ["rfai-insulin", "exercise-8-2"], both["analyses_not_staged"]
+    print("PASS: the exercise analyses are left out and recorded until their tables are staged")
+
+
 def test_default_run_order_and_manifest():
     calls = []
     with tempfile.TemporaryDirectory() as scratch:
@@ -67,9 +132,11 @@ def test_default_run_order_and_manifest():
         transition = [f for _, f in driver.TRANSITION_ANALYSES]
         interactive = [f for _, f in driver.INTERACTIVE_REVIEW_ANALYSES]
         nma = [f for _, f in driver.NMA_ANALYSES]
+        rfai = [f for _, f in driver.RFAI_ANALYSES]
+        exercise = [f for _, f in driver.EXERCISE_ANALYSES]
         sensitivity = [f for _, f, _ in driver.TRANSITION_SENSITIVITY_ANALYSES]
         assert files == (transition + sensitivity + [driver.DURABILITY_ANALYSIS[1]] * 4 + [driver.STABLE_ANALYSIS[1]]
-                         + interactive + nma), files
+                         + interactive + nma + rfai + exercise), files
         # the comparison of the dosing strategies a second time, with every day of the window at the day floor
         assert calls[len(transition)] == (transition[1], {"suffix": "", "coverage_rule": "daily"}), calls[len(transition)]
         assert manifest["runs"][len(transition)]["analysis"] == "11-7" and manifest["runs"][len(transition)]["build"] == ""
@@ -82,8 +149,15 @@ def test_default_run_order_and_manifest():
         interactive_calls = calls[before_stable + 1:before_stable + 1 + len(interactive)]
         assert all(k == {} for f, k in interactive_calls), "the interactive-review analyses take no build"
         assert [f[:15] for f in interactive] == ["analysis_ir-2_g", "analysis_ir-3_p", "analysis_ir-6_e", "analysis_ir-6b_"]
-        assert all(f.startswith("analysis_nma_") and k == {"entry": "main"} for f, k in calls[-len(nma):]), (
-            "the PLN-1008 analyses run last, each through main(spark)")
+        after_nma = len(rfai) + len(exercise)
+        nma_calls = calls[-len(nma) - after_nma:-after_nma]
+        assert all(f.startswith("analysis_nma_") and k == {"entry": "main"} for f, k in nma_calls), (
+            "the PLN-1008 analyses run after the interactive-review ones, each through main(spark)")
+        assert calls[-after_nma:-len(exercise)] == [(f, {}) for f in rfai], (
+            "the insulin class analysis runs after the PLN-1008 ones and takes no build")
+        assert calls[-len(exercise):] == [(f, {}) for f in exercise], "the exercise analyses run last and take no build"
+        assert [n for n, _ in driver.EXERCISE_ANALYSES] == ["exercise-8-1", "exercise-8-2", "exercise-8-3"]
+        assert manifest["analyses_not_staged"] == []
         assert [n for n, _ in driver.NMA_ANALYSES][0] == "nma-7-1", "the PLN-1008 flow comes first in its group"
         with open(manifest_path) as handle:
             on_disk = json.load(handle)
@@ -91,6 +165,28 @@ def test_default_run_order_and_manifest():
         assert on_disk["code_files"] > 0 and on_disk["spark_version"] == "stub"
         assert len(on_disk["runs"]) == len(calls)
     print("PASS: default run order and manifest")
+
+
+def test_a_held_back_analysis_runs_last_when_named():
+    assert driver.HELD_BACK_ANALYSES == [], driver.HELD_BACK_ANALYSES
+    assert "rfai-insulin" in driver.RUN_BUTTON_ANALYSES, "the Run button runs the insulin class analysis"
+    held = driver.HELD_BACK_ANALYSES
+    calls, named = [], []
+    try:
+        driver.HELD_BACK_ANALYSES = ["rfai-insulin"]
+        with tempfile.TemporaryDirectory() as scratch:
+            driver.run(StubSpark(), is_staged=lambda spark, suffix: True, load=make_loader(calls),
+                       manifest_path=os.path.join(scratch, "d.json"))
+            manifest = driver.run(StubSpark(), load=make_loader(named), manifest_path=os.path.join(scratch, "m.json"),
+                                  analyses=["rfai-insulin", "ir-2"])
+    finally:
+        driver.HELD_BACK_ANALYSES = held
+    rfai = [f for _, f in driver.RFAI_ANALYSES]
+    assert calls and not any(f in rfai for f, _ in calls), "a held-back analysis is left out of the default run"
+    assert [f[:13] for f, _ in named[:-1]] == ["analysis_ir-2"], named
+    assert named[-1:] == [(f, {}) for f in rfai], "named, the insulin class analysis runs last and takes no build"
+    assert manifest["analyses_not_staged"] == []
+    print("PASS: a held-back analysis runs last when named")
 
 
 def test_build_and_analysis_selection():
@@ -129,6 +225,9 @@ def test_cli_spelling():
 if __name__ == "__main__":
     test_default_run_order_and_manifest()
     test_a_durability_build_that_is_not_staged_is_left_out_and_recorded()
+    test_the_insulin_analysis_is_left_out_and_recorded_until_its_tables_are_staged()
+    test_the_exercise_analyses_are_left_out_and_recorded_until_their_tables_are_staged()
+    test_a_held_back_analysis_runs_last_when_named()
     test_build_and_analysis_selection()
     test_cli_spelling()
     print("test_run_production_analyses: all checks passed")

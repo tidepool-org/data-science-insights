@@ -59,8 +59,25 @@ builds, in the same order:
               vintages. The primary's issued vintage is the `_box080` subtree
               behind RPT-1001 Rev 02; the sensitivity builds' are their own
               2026-08-05 copies.
+  insulin     the insulin class analysis (PLN-RFAI-0001): insulin_type_by_day,
+              dosing_day_insulin_cohort, dosing_day_insulin_cbg,
+              glycemic_endpoints_dosing_days_insulin, transition_insulin_cohort
+  exercise    the exercise presets analysis (the exercise presets plan, 2026-12-07):
+              exercise_overrides (every Loop override with its effective end,
+              on the day table), exercise_sessions with exercise_record_counts and
+              exercise_override_recording (the workout sessions on top of
+              dosing_day_insulin_cohort, so after the insulin step), then
+              glycemic_endpoints_exercise_sessions and exercise_glucose_trace
 
 No analysis runs here: production_runs/run_production_analyses.py runs them.
+
+A table is built again only when something it depends on changed (production_runs/
+run_reuse.py): each call of a staging file's run() is one build, kept when its code, the
+constants it reads, and the tables it reads are as they were at the build on record, and
+when the tables it wrote are still as that build left them. Each line says which, and the
+run closes with the builds that ran and why. run_reuse.FORCE_REBUILD builds every table
+whatever the record says (the run of record); run_reuse.REUSE_UNCHANGED False runs
+without the record. The loop_user_records step decides for itself, as before.
 
 Every run records which device-data source it read (run_progress.py) and
 closes with each table's build time beside the latest earlier build of the
@@ -76,8 +93,10 @@ Run (Databricks Run button = every step, the primary builds only):
 """
 
 import argparse
+import datetime as dt
 import os
 import sys
+import types
 
 try:
     _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -99,6 +118,7 @@ import cohort_constants  # noqa: E402
 import compute_glycemic_endpoints  # noqa: E402
 import export_ab_day_cohort  # noqa: E402
 import export_cbg_from_ab_days  # noqa: E402
+import export_cbg_from_dosing_days  # noqa: E402
 import export_cbg_from_loop  # noqa: E402
 import export_cbg_from_stable  # noqa: E402
 import export_correction_range_history  # noqa: E402
@@ -117,15 +137,22 @@ import export_override_guardrail_flags  # noqa: E402
 import export_pump_settings_in_effect  # noqa: E402
 import export_overrides_all  # noqa: E402
 import export_dose_response_episodes  # noqa: E402
+import export_dosing_day_insulin_cohort  # noqa: E402
+import export_exercise_endpoints  # noqa: E402
+import export_exercise_overrides  # noqa: E402
+import export_exercise_sessions  # noqa: E402
+import export_insulin_type_by_day  # noqa: E402
 import export_extreme_preset_cohort  # noqa: E402
 import export_segments_within_guardrails  # noqa: E402
 import export_stable_autobolus_segments  # noqa: E402
 import export_stable_cohort  # noqa: E402
 import export_transition_activation_cohort  # noqa: E402
 import export_transition_cohort  # noqa: E402
+import export_transition_insulin_cohort  # noqa: E402
 import export_user_diagnosis_type  # noqa: E402
 import run_all_boxes  # noqa: E402
 import run_progress  # noqa: E402
+import run_reuse  # noqa: E402
 import run_all_coverages  # noqa: E402
 from cohort_constants import DAY_BOUNDARY_SHIFT_HOURS, day_shift_suffix  # noqa: E402
 
@@ -168,12 +195,43 @@ _PROGRESS = None
 RUN_LABEL_PREFIX = "production_staging:"
 
 
+# The run's use of the record of earlier builds (run_reuse.py): set by run() for the length of a run.
+_REUSE = None
+
+
+def _end_table_step():
+    """Close the open table's timing. When every build decided since it opened was kept, its
+    few seconds are recorded as kept and not as the table's build time."""
+    if _PROGRESS is None:
+        return
+    if _REUSE is not None and _REUSE.all_kept_since_mark():
+        _PROGRESS.mark_open_step_kept()
+    _PROGRESS.end_step()
+
+
 def _say(step, what):
     line = f"[production staging | {step}] {what}"
     if _PROGRESS is None:
         print(line)
-    else:
-        _PROGRESS.step(f"{step} | {what}", line=line)
+        return
+    _end_table_step()
+    if _REUSE is not None:
+        _REUSE.mark()
+    _PROGRESS.step(f"{step} | {what}", line=line)
+
+
+def staging_builds():
+    """The run() of every staging file loaded: each call of one is a build for the record of
+    earlier builds (run_reuse.py), whether this driver or a variant driver makes the call.
+    export_loop_user_records.py is left out: it decides for itself whether its tables are rebuilt."""
+    staging_folder = os.path.join(_FDA_ROOT, "data_staging")
+    builds = []
+    for module in list(sys.modules.values()):
+        file = getattr(module, "__file__", None)
+        if (file and os.path.dirname(os.path.abspath(file)) == staging_folder and module is not export_loop_user_records
+                and isinstance(getattr(module, "run", None), types.FunctionType)):
+            builds.append(module.run)
+    return builds
 
 
 # The step that builds the copy of the Loop users' records, and what its tables are announced
@@ -272,6 +330,39 @@ def build_cohorts(spark, boxes=None):
     export_extreme_preset_cohort.run(spark)
     _say("cohorts", "dose_response_candidates and dose_response_episodes")
     export_dose_response_episodes.run(spark)
+
+
+def build_insulin(spark):
+    """The tables of the insulin class analysis (PLN-RFAI-0001): the insulin
+    type of each day from the dose table, the dosing days by insulin type on
+    top of the autobolus-day cohort table, their glucose readings and
+    endpoints by subgroup, and the transition windows by insulin type on top
+    of the primary build's transition cohort table. Runs after the ab_days
+    and cohorts steps, whose tables it reads."""
+    _say("insulin", "insulin_type_by_day")
+    export_insulin_type_by_day.run(spark)
+    _say("insulin", "dosing_day_insulin_cohort")
+    export_dosing_day_insulin_cohort.run(spark)
+    _say("insulin", "dosing_day_insulin_cbg")
+    export_cbg_from_dosing_days.run(spark)
+    _say("insulin", "glycemic_endpoints_dosing_days_insulin")
+    compute_glycemic_endpoints.run(spark, mode="dosing_days_insulin")
+    _say("insulin", "transition_insulin_cohort")
+    export_transition_insulin_cohort.run(spark)
+
+
+def build_exercise(spark):
+    """The tables of the exercise presets analysis: every Loop override with
+    its effective end, the workout sessions with the override in effect around
+    each and the counts of the records behind them, then each session's
+    endpoints and the glucose trace around its start. The sessions read
+    dosing_day_insulin_cohort, so this step runs after the insulin step."""
+    _say("exercise", "exercise_overrides")
+    export_exercise_overrides.run(spark)
+    _say("exercise", "exercise_sessions, exercise_record_counts, and exercise_override_recording")
+    export_exercise_sessions.run(spark)
+    _say("exercise", "glycemic_endpoints_exercise_sessions and exercise_glucose_trace")
+    export_exercise_endpoints.run(spark)
 
 
 def nma_table_names(day_shift_hours=0):
@@ -389,6 +480,10 @@ STEPS = [
     ("nma_day_boundary", build_nma_day_boundary),
     ("cohorts", build_cohorts),
     ("issued", build_issued_cohorts),
+    # last, so that a failure in the newest steps leaves every other table built; the
+    # exercise sessions read the insulin step's day table
+    ("insulin", build_insulin),
+    ("exercise", build_exercise),
 ]
 
 
@@ -401,9 +496,9 @@ DEFAULT_BOXES = [""]
 # with the run; the CLI's --steps overrides it. 2026-11-18: execution plan Step 4, every
 # step, so every population is staged on the rules settled on 2026-11-17.
 RUN_BUTTON_STEPS = None
-# Steps a run leaves out unless they are named in `steps` (MC, 2026-12-05: the insulin class
-# analysis is ignored until it is done). Empty the list to stage them with the rest.
-HELD_BACK_STEPS = ["insulin"]
+# Steps a run leaves out unless they are named in `steps`. MC held back the insulin class
+# analysis on 2026-12-05 and included it again on 2026-12-07; none is held back now.
+HELD_BACK_STEPS = []
 # CLI spelling for every build of a family.
 ALL_TOKEN = "all"
 # The window builds the Run button makes, standing in for --boxes (None means DEFAULT_BOXES,
@@ -412,8 +507,11 @@ ALL_TOKEN = "all"
 RUN_BUTTON_BOXES = ALL_TOKEN
 
 
-def run(spark, steps=None, boxes=None, coverages=None):
+def run(spark, steps=None, boxes=None, coverages=None, reuse=None):
     """Run every step, or the `steps` subset, in dependency order.
+
+    `reuse` is the run's use of the record of earlier builds; None makes one on the
+    production record table, following run_reuse's two switches (the tests pass their own).
 
     `boxes` selects the window builds (DEFAULT_BOXES, the primary, when
     None; a list of suffixes, "" the primary; ALL_TOKEN for every one) and
@@ -437,8 +535,12 @@ def run(spark, steps=None, boxes=None, coverages=None):
     held_back = [name for name, _ in STEPS if steps is None and name in HELD_BACK_STEPS]
     if held_back:
         print(f"[production staging] held back, not run: {', '.join(held_back)} (HELD_BACK_STEPS)")
-    global _PROGRESS, _EXTRACT_BUILT
+    global _PROGRESS, _EXTRACT_BUILT, _REUSE
     _EXTRACT_BUILT = False
+    if reuse is None:
+        started_utc = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
+        reuse = run_reuse.for_run(spark, _FDA_ROOT, CATALOG, f"production staging {started_utc}")
+    _REUSE = reuse
     # A selection never run before has no earlier run to estimate the time left from, so the
     # estimate is then drawn from each table's latest build in any earlier staging run. A table
     # is announced as "<step> | <table>", so the selected steps' tables are those so prefixed.
@@ -453,23 +555,26 @@ def run(spark, steps=None, boxes=None, coverages=None):
     else:
         print("[production staging] no earlier staging run is recorded, so the lines below give the time "
               "elapsed and no estimate of the time left")
-    for i, (name, build) in enumerate(selected, 1):
-        _PROGRESS.end_step()      # the last step of the group before prints its time under its own heading
-        print("=" * 72)
-        print(f"[production staging {i}/{len(selected)}] {name}")
-        print("=" * 72)
-        if name in ("transition", "cohorts", "issued"):
-            build(spark, boxes=boxes)
-        elif name == "durability":
-            build(spark, coverages=coverages)
-        else:
-            build(spark)
-    _PROGRESS.end_step()
+    with reuse.calling_through(staging_builds()):
+        for i, (name, build) in enumerate(selected, 1):
+            _end_table_step()         # the last step of the group before prints its time under its own heading
+            print("=" * 72)
+            print(f"[production staging {i}/{len(selected)}] {name}")
+            print("=" * 72)
+            if name in ("transition", "cohorts", "issued"):
+                build(spark, boxes=boxes)
+            elif name == "durability":
+                build(spark, coverages=coverages)
+            else:
+                build(spark)
+        _end_table_step()
     print("=" * 72)
     print(f"[production staging] complete: {', '.join(name for name, _ in selected)}")
     print("=" * 72)
+    reuse.print_summary()
     timing = _PROGRESS.finish()
     _PROGRESS = None
+    _REUSE = None
     # The saving from the copy, measured against the recorded runs that read the raw table.
     print("=" * 72)
     run_progress.print_source_comparison(run_progress.compare_with_raw_source_builds(

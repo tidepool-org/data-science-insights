@@ -29,7 +29,7 @@ the day flags of the autobolus-day cohort). The four time columns of the dose-re
 tables are written as the strings Spark's CAST gives, the form the analysis joins on.
 
 The three upstream stages of Table 6.3a are counted from the raw extract, which stays on
-Databricks: the export runs that analysis's own upstream_flow here and writes its counts
+Databricks: the export runs that analysis's own upstream_flow_of_every_build here and writes its counts
 (by diagnosis group, no user row) as one more table. Not in the bundle yet: the
 insulin-type tables of the RFAI analysis.
 
@@ -97,6 +97,16 @@ DAY_FLAG_COLUMNS = [
     "is_eligible_ab_day", "is_outcome_day", "first_eligible_ab_day",
 ]
 DOSE_RESPONSE_STRING_COLUMNS = ["t0", "window_start", "window_end", "override_day"]
+# The columns of dosing_day_insulin_cohort the insulin class analysis reads
+# (analysis/utils/data_loading.py, DOSING_DAY_INSULIN_COLUMNS; the bundle test holds the two equal).
+DOSING_DAY_INSULIN_COLUMNS = [
+    "_userId", "day", "diagnosis_group", "is_primary_diagnosis",
+    "is_ab_day", "is_temp_basal_day", "dosing_strategy", "is_dosing_day",
+    "is_version_eligible", "is_age_eligible", "is_settings_within_guardrails", "is_eligible_dosing_day",
+    "is_coverage_ok", "has_branded_dose", "brand_count", "insulin_type", "insulin_class", "is_single_brand_day",
+    "inhaled_doses", "has_inhaled_dose", "loop_version_int", "is_loop_3_day",
+    "age_years", "age_band", "in_dosing_day_insulin_cohort",
+]
 
 # One entry per table an analysis reads. `family` says which builds it has ("box" a window
 # build, "coverage" a durability coverage build, None a single table); `columns` and `where`
@@ -128,6 +138,10 @@ TABLES = [
     {"name": "extreme_preset_activations", "family": None},
     {"name": "dose_response_candidates", "family": None, "as_strings": DOSE_RESPONSE_STRING_COLUMNS},
     {"name": "dose_response_episodes", "family": None, "as_strings": DOSE_RESPONSE_STRING_COLUMNS},
+    # The insulin class analysis (2026-12-05), optional until the staging's insulin step has run.
+    {"name": "dosing_day_insulin_cohort", "family": None, "columns": DOSING_DAY_INSULIN_COLUMNS, "optional": True},
+    {"name": "glycemic_endpoints_dosing_days_insulin", "family": None, "optional": True},
+    {"name": "transition_insulin_cohort", "family": None, "optional": True},
 ]
 
 
@@ -291,7 +305,8 @@ def run(spark, boxes=None, coverages=None, folder=BUNDLE_FOLDER, catalog=CATALOG
     # Table 6.3a's upstream stages, counted here by the analysis's own function.
     progress.step(f"[analysis bundle] {UPSTREAM_STAGES_TABLE} (counted from the extract)")
     try:
-        stages = load_cohort_flow_analysis().upstream_flow(spark)[["stage", "description", "group", "n_users"]]
+        stages = load_cohort_flow_analysis().upstream_flow_of_every_build(spark)[
+            ["stage", "description", "group", "n_users", "min_period_days"]]
         path = os.path.join(folder, f"{UPSTREAM_STAGES_TABLE}.parquet")
         stages.attrs = {}
         stages.to_parquet(path, index=False)

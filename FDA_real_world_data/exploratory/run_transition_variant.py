@@ -160,9 +160,11 @@ def build_tables(spark, suffix, min_period_days, loop_recommendations_table=None
     cohort = _t("transition_cohort", suffix)
     activation_cohort = _t("transition_activation_cohort", suffix)
     print(f"[variant{suffix}] cohort          -> {cohort}")
-    export_transition_cohort.run(spark, output_table=cohort, segments_table=segments,
-                                 endpoints_table=endpoints, guardrails_table=guardrails,
-                                 carbs_table=carbs)
+    # Called by the suffix, which names the same tables (segments, endpoints, guardrails, carbs,
+    # and the cohort table), so that this call and the staging driver's cohorts step are one
+    # build for the record of earlier builds (production_runs/run_reuse.py), not two builds that
+    # each overwrite the other's table.
+    export_transition_cohort.run(spark, suffix=suffix)
     print(f"[variant{suffix}] overrides       -> {overrides}")
     export_overrides_from_transitions.run(spark, output_table=overrides,
                                           transition_segments_table=segments,
@@ -176,8 +178,7 @@ def build_tables(spark, suffix, min_period_days, loop_recommendations_table=None
                                    input_table=override_cbg, output_table=override_endpoints)
 
     print(f"[variant{suffix}] activations     -> {activation_cohort}")
-    export_transition_activation_cohort.run(spark, output_table=activation_cohort,
-                                            overrides_table=overrides, cohort_table=cohort)
+    export_transition_activation_cohort.run(spark, suffix=suffix)     # by the suffix, as the cohort table above
 
     print(f"[variant{suffix}] staging subtree built.")
 

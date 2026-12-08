@@ -39,6 +39,15 @@ def test_every_table_once_per_build_of_its_family():
     print("PASS: every table once per build of its family")
 
 
+def test_the_insulin_tables_are_optional_and_cut_to_what_the_analysis_reads():
+    from utils import data_loading
+    entries = {entry["name"]: entry for entry in bundle.TABLES}
+    for name in ("dosing_day_insulin_cohort", "glycemic_endpoints_dosing_days_insulin", "transition_insulin_cohort"):
+        assert entries[name].get("optional") and entries[name]["family"] is None, name
+    assert entries["dosing_day_insulin_cohort"]["columns"] == list(data_loading.DOSING_DAY_INSULIN_COLUMNS)
+    print("PASS: the insulin tables are optional and cut to what the analysis reads")
+
+
 def test_identifiers_leave_as_aliases_and_names_through_the_screen():
     entry = {"table": "stable_cohort"}
     expressions, refused = bundle.projection(["_userId", "jaeb_pt_id", "overridePreset", "tir"], entry)
@@ -182,6 +191,7 @@ def test_the_loaders_never_ask_a_spark_frame_for_true_or_false():
 if __name__ == "__main__":
     test_the_loaders_never_ask_a_spark_frame_for_true_or_false()
     test_every_table_once_per_build_of_its_family()
+    test_the_insulin_tables_are_optional_and_cut_to_what_the_analysis_reads()
     test_identifiers_leave_as_aliases_and_names_through_the_screen()
     test_an_unruled_identifier_stops_the_table()
     test_cuts_and_string_casts()

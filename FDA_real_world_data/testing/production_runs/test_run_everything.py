@@ -74,6 +74,34 @@ def test_the_tests_step_leaves_out_what_the_output_checks_run():
     assert seen == [([], folders), (folders, [])], seen
     for folder in folders:
         assert os.path.isdir(os.path.join(run_everything._FDA_ROOT, "testing", folder)), folder
+    check_files = [name for folder in folders
+                   for name in os.listdir(os.path.join(run_everything._FDA_ROOT, "testing", folder))
+                   if name.startswith("test_")]
+    for pattern in ("crosscheck_nma", "nma_traceability"):
+        assert any(pattern in name for name in check_files), f"the PLN-1008 output check {pattern} is missing"
+
+
+def test_the_analyses_step_runs_the_run_button_selection_with_the_pln_1008_analyses():
+    seen = {}
+    original = run_everything.load_step_module
+
+    class Driver:
+        RUN_BUTTON_BOXES = ["", "_box070"]
+        RUN_BUTTON_ANALYSES = ["6-3a", "8-1"]
+
+        @staticmethod
+        def run(spark, **arguments):
+            seen.update(arguments)
+
+    run_everything.load_step_module = lambda path: Driver
+    try:
+        run_everything.run_production_analyses(None)
+    finally:
+        run_everything.load_step_module = original
+    assert seen == {"boxes": ["", "_box070"], "analyses": ["6-3a", "8-1"]}, seen
+    driver = original(os.path.join("production_runs", "run_production_analyses.py"))
+    nma = {name for name, _ in driver.NMA_ANALYSES}
+    assert nma and nma <= set(driver.RUN_BUTTON_ANALYSES), driver.RUN_BUTTON_ANALYSES
 
 
 def test_the_stop_can_be_turned_off():
@@ -145,11 +173,37 @@ def test_forgetting_the_project_modules_keeps_the_file_being_run():
             sys.modules["__main__"] = held
 
 
+def test_the_modules_the_tests_imported_are_forgotten_after_the_tests():
+    """A test's setting left on a module (a temp run-time history) must not reach the production
+    steps: those import the code afresh after the tests."""
+    import types
+    left_by_a_test = types.ModuleType("invented_module_a_test_imported")
+    left_by_a_test.__file__ = os.path.join(run_everything._FDA_ROOT, "production_runs", "invented_module.py")
+    seen = {}
+
+    def fake_run_path(path, run_name):
+        seen["path"] = path
+        sys.modules["invented_module_a_test_imported"] = left_by_a_test
+        raise SystemExit(0)
+
+    original = run_everything.runpy
+    run_everything.runpy = types.SimpleNamespace(run_path=fake_run_path)
+    try:
+        assert run_everything.run_test_suite(only=["invented"]) is True
+        assert "invented_module_a_test_imported" not in sys.modules
+    finally:
+        run_everything.runpy = original
+        sys.modules.pop("invented_module_a_test_imported", None)
+    assert seen["path"].endswith(os.path.join("testing", "run_all_tests.py")), seen
+
+
 if __name__ == "__main__":
     run_tests([
         test_forgetting_the_project_modules_keeps_the_file_being_run,
+        test_the_modules_the_tests_imported_are_forgotten_after_the_tests,
         test_a_failing_output_check_is_recorded_and_stops_nothing,
         test_the_tests_step_leaves_out_what_the_output_checks_run,
+        test_the_analyses_step_runs_the_run_button_selection_with_the_pln_1008_analyses,
         test_first_estimates_take_the_longest_recorded_run_of_each_step,
         test_a_run_is_recorded_and_estimates_the_next,
         test_the_steps_run_in_their_order,

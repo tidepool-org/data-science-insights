@@ -47,6 +47,10 @@ SOURCE_RAW = "raw"
 SOURCE_LOOP_USER_RECORDS = "loop_user_records"
 # Set to a path to send the record somewhere else (the stub-driven tests do).
 HISTORY_PATH = None
+# What a step's name ends with when nothing in it ran because the record of earlier builds
+# showed it unchanged (run_reuse.py). Its few seconds are recorded under this name, so they
+# are never read as the time the step takes to build.
+KEPT_SUFFIX = " (kept)"
 
 
 def default_history_path():
@@ -116,6 +120,8 @@ def latest_step_seconds(rows, label_prefix):
         if label.startswith(label_prefix):
             for run in runs:
                 for step, seconds in run["steps"].items():
+                    if step.endswith(KEPT_SUFFIX):
+                        continue
                     if step not in latest or run["started"] >= latest[step][0]:
                         latest[step] = (run["started"], seconds)
     return {step: seconds for step, (_, seconds) in latest.items()}
@@ -300,6 +306,12 @@ class RunProgress:
         if announce:
             self._emit(f"{line if line is not None else name}  ({self.status()})")
 
+    def mark_open_step_kept(self):
+        """Record the open step as kept: nothing in it ran (run_reuse.py). Its name takes KEPT_SUFFIX."""
+        if self._open is not None and not self._open[0].endswith(KEPT_SUFFIX):
+            key, started, announced = self._open
+            self._open = (key + KEPT_SUFFIX, started, announced)
+
     def end_step(self, ok=True):
         """Close the open step and return its seconds (None when no step is open)."""
         if self._open is None:
@@ -314,7 +326,8 @@ class RunProgress:
 
     def _remaining_seconds(self):
         """The estimate of the time left, or None when there is nothing to base it on."""
-        done = {name for name, _, _ in self._steps}
+        # a kept step is done under the name it is built under
+        done = {name[:-len(KEPT_SUFFIX)] if name.endswith(KEPT_SUFFIX) else name for name, _, _ in self._steps}
         open_elapsed = 0.0 if self._open is None else self._clock() - self._open[1]
         if self._previous:
             left = sum(seconds for name, seconds in self._previous.items() if name not in done)

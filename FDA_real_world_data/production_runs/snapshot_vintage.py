@@ -73,11 +73,12 @@ INPUT_TABLES = (
 # exploratory SQL files' scratch tables (tad_, tfs_, tsu_, tbr_, ddr_, dmc_,
 # dre_, cwt_), the RFAI probes' scratch (rfai_tmp_), IR-6B's intermediates
 # (ir6b_tmp_), the settings probe (lsd_), the LoopEval probes (lpp_, lpb_,
-# lpe_), and the integration-test catalog (test_). The offline test checks
+# lpe_), the physical-activity preset probe (pva_), and the integration-test catalog (test_). The offline test checks
 # that every CREATE TABLE in exploratory/ is covered.
 EXCLUDED_PREFIXES = (
     "test_", "tad_", "tfs_", "tsu_", "tbr_", "ddr_", "dmc_", "dre_", "cwt_", "gbc_", "gate_b_",
     "rfai_tmp_", "ir6b_tmp_", "lsd_", "lpp_", "lpb_", "lpe_", "tzo_", "twc_",
+    "pva_",
 )
 
 BASE_TABLE_TYPES = ("MANAGED", "EXTERNAL", "BASE TABLE")

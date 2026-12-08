@@ -25,6 +25,11 @@ except NameError:
 sys.path.insert(0, os.path.join(_here, "..", "..", "production_runs"))
 
 import run_production_staging as driver  # noqa: E402
+import run_reuse  # noqa: E402
+
+# The driver is run here with stand-in steps and no Spark. The record of earlier builds is
+# tested in test_run_reuse.py and is off in this file.
+run_reuse.REUSE_UNCHANGED = False
 
 # The stub runs take no time; send their durations to a throwaway file, away from the record of
 # real runs (outputs/run_times/run_times.csv) that the estimates and the summary read.
@@ -43,6 +48,9 @@ STAGING_RUNS = [
     "export_nma_user_day_classification", "export_nma_user_day_analysis_ready",
     "export_stable_cohort", "export_transition_cohort", "export_transition_activation_cohort",
     "export_extreme_preset_cohort", "export_dose_response_episodes",
+    "export_insulin_type_by_day", "export_dosing_day_insulin_cohort", "export_cbg_from_dosing_days",
+    "export_transition_insulin_cohort",
+    "export_exercise_overrides", "export_exercise_sessions", "export_exercise_endpoints",
 ]
 # The PLN-1008 chain, in the job file's Phase 6 order.
 NMA_CHAIN = [
@@ -137,6 +145,13 @@ def test_every_step_in_dependency_order():
             "export_extreme_preset_cohort", "export_dose_response_episodes",
             # the issued vintage's cohort table beside the primary build's
             "export_transition_cohort",
+            # the insulin class analysis, last: the insulin type of each day, the dosing days by insulin
+            # type with their readings and endpoints, then the transition windows by insulin type
+            "export_insulin_type_by_day", "export_dosing_day_insulin_cohort", "export_cbg_from_dosing_days",
+            "compute_glycemic_endpoints", "export_transition_insulin_cohort",
+            # the exercise presets analysis, after the insulin step whose day table its sessions read:
+            # the overrides with their effective ends, the sessions, then their endpoints and trace
+            "export_exercise_overrides", "export_exercise_sessions", "export_exercise_endpoints",
         ], names
         by_name = {}
         for name, kwargs in calls:
@@ -147,7 +162,7 @@ def test_every_step_in_dependency_order():
         # the default window build is the primary only (MC, 2026-11-05); the coverage builds stay all three
         assert by_name["run_all_boxes"] == [{"run_analysis": False, "only": [""]}]
         assert by_name["run_all_coverages"] == [{"run_analysis": False, "only": None}]
-        assert [k["mode"] for k in by_name["compute_glycemic_endpoints"]] == ["stable", "ab_days"]
+        assert [k["mode"] for k in by_name["compute_glycemic_endpoints"]] == ["stable", "ab_days", "dosing_days_insulin"]
         assert by_name["export_segments_within_guardrails"] == [{"mode": "stable"}]
         # the cohort pair of the primary build, then the issued build from the
         # _box080 vintage copies under the issued vintage's version gate

@@ -24,6 +24,14 @@
 #                             one reading its cohort table through the loaders.
 #   Phase 4  IR-1002          Dataset-wide guardrail pipeline + IR-2 / IR-3.
 #                             Box-independent; needs only Phase 1.
+#            Insulin class    PLN-RFAI-0001 (2026-12-05): five staging tasks on
+#                             the dose table, the autobolus-day table, and the
+#                             transition cohort table, then the analysis, which
+#                             also waits for Analysis_8-1.
+#            Exercise presets (2026-12-08): three staging tasks on the day
+#                             table, the insulin class's dosing-day cohort
+#                             table, and the CGM table, then the three
+#                             exercise analyses.
 #   Phase 5  Sensitivity      _box070 and _box090 builds (10 and 13 of 14 days
 #                             of the right kind per period; the primary is 12).
 #                             Each task rebuilds its
@@ -305,6 +313,105 @@ resources:
             parameters:
               - --mode
               - ab_days
+          environment_key: Default
+        # The insulin class analysis (PLN-RFAI-0001, 2026-12-05): each day's
+        # insulin type from the dose table, the dosing-day cohort table on the
+        # autobolus-day table, its readings and endpoints by subgroup, and the
+        # transition windows' insulin type. The analysis reads analysis 8-1's
+        # tables of the same run, so it waits for Analysis_8-1.
+        - task_key: Export_Insulin_Type_By_Day
+          depends_on:
+            - task_key: Export_Loop_Dose_Classification
+          spark_python_task:
+            python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/data_staging/export_insulin_type_by_day.py
+          environment_key: Default
+        - task_key: Export_Dosing_Day_Insulin_Cohort
+          depends_on:
+            - task_key: Export_AB_Day_Cohort
+            - task_key: Export_Loop_Recommendations
+            - task_key: Export_Insulin_Type_By_Day
+          spark_python_task:
+            python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/data_staging/export_dosing_day_insulin_cohort.py
+          environment_key: Default
+        - task_key: Export_CBG_From_Dosing_Days
+          depends_on:
+            - task_key: Export_Dosing_Day_Insulin_Cohort
+            - task_key: Export_CBG_From_Loop
+          spark_python_task:
+            python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/data_staging/export_cbg_from_dosing_days.py
+          environment_key: Default
+        - task_key: Compute_Glycemic_Endpoints_Dosing_Days_Insulin
+          depends_on:
+            - task_key: Export_CBG_From_Dosing_Days
+          spark_python_task:
+            python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/data_staging/compute_glycemic_endpoints.py
+            parameters:
+              - --mode
+              - dosing_days_insulin
+          environment_key: Default
+        - task_key: Export_Transition_Insulin_Cohort
+          depends_on:
+            - task_key: Export_Transition_Cohort
+            - task_key: Export_Insulin_Type_By_Day
+          spark_python_task:
+            python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/data_staging/export_transition_insulin_cohort.py
+          environment_key: Default
+        - task_key: Analysis_RFAI_Insulin_Class
+          depends_on:
+            - task_key: Compute_Glycemic_Endpoints_Dosing_Days_Insulin
+            - task_key: Export_Transition_Insulin_Cohort
+            - task_key: Compute_Glycemic_Endpoints_AB_Days
+            - task_key: Analysis_8-1
+          spark_python_task:
+            python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/analysis/analysis_rfai_insulin_class_outcomes.py
+          environment_key: Default
+        # The exercise presets analysis (2026-12-08): every Loop override with
+        # its effective end on the day table, the workout sessions on the
+        # dosing-day cohort table with the override in effect around each, then
+        # each session's endpoints and the glucose trace around its start. The
+        # three analyses read only these tables, each its own output folder.
+        - task_key: Export_Exercise_Overrides
+          depends_on:
+            - task_key: Export_Loop_Recommendations
+          spark_python_task:
+            python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/data_staging/export_exercise_overrides.py
+          environment_key: Default
+        - task_key: Export_Exercise_Sessions
+          depends_on:
+            - task_key: Export_Exercise_Overrides
+            - task_key: Export_Dosing_Day_Insulin_Cohort
+            - task_key: Export_Loop_Recommendations
+            - task_key: Export_CBG_From_Loop
+          spark_python_task:
+            python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/data_staging/export_exercise_sessions.py
+          environment_key: Default
+        - task_key: Export_Exercise_Endpoints
+          depends_on:
+            - task_key: Export_Exercise_Sessions
+            - task_key: Export_CBG_From_Loop
+          spark_python_task:
+            python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/data_staging/export_exercise_endpoints.py
+          environment_key: Default
+        - task_key: Analysis_Exercise_8-1
+          depends_on:
+            - task_key: Export_Exercise_Sessions
+            - task_key: Export_Exercise_Endpoints
+          spark_python_task:
+            python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/analysis/analysis_exercise_8-1_preset_use.py
+          environment_key: Default
+        - task_key: Analysis_Exercise_8-2
+          depends_on:
+            - task_key: Export_Exercise_Sessions
+            - task_key: Export_Exercise_Endpoints
+          spark_python_task:
+            python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/analysis/analysis_exercise_8-2_outcomes_with_and_without_presets.py
+          environment_key: Default
+        - task_key: Analysis_Exercise_8-3
+          depends_on:
+            - task_key: Export_Exercise_Sessions
+            - task_key: Export_Exercise_Endpoints
+          spark_python_task:
+            python_file: /Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/analysis/analysis_exercise_8-3_reference_setting.py
           environment_key: Default
         # Interactive-review analyses, all on the unsuffixed primary build. As
         # of the 2026-08-05 namespace flip IR-1 defaults to that build like every

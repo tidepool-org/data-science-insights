@@ -62,7 +62,8 @@ def keep_previous_tables(outputs_folder=OUTPUTS_FOLDER, previous_folder=PREVIOUS
 
 def run(analyses=None, boxes=None, coverages=None, bundle_folder=BUNDLE_FOLDER):
     """Run the selected analyses locally; returns the two manifests (either may be None)."""
-    selected = list(driver.ANALYSIS_NAMES) if analyses is None else list(analyses)
+    selected = ([name for name in driver.ANALYSIS_NAMES if name not in driver.HELD_BACK_ANALYSES]
+                if analyses is None else list(analyses))
     skipped = [name for name in selected if name in DATABRICKS_ONLY_ANALYSES]
     from_bundle = [name for name in selected if name not in NMA_NAMES and name not in DATABRICKS_ONLY_ANALYSES]
     from_snapshot = [name for name in selected if name in NMA_NAMES]

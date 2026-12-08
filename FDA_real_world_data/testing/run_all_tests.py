@@ -62,6 +62,10 @@ import tempfile
 import time
 
 test_dir = "/Workspace/Users/mark.connolly@tidepool.org/data-science-insights/FDA_real_world_data/testing"
+# On the laptop the Workspace path does not exist: run the tests beside this file, so the tests
+# that need no Spark session run there too. The Run button on Databricks sets no __file__.
+if not os.path.isdir(test_dir) and "__file__" in globals():
+    test_dir = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, test_dir)
 
 # Compact bars by default; see module docstring for how to turn on verbose.
@@ -84,11 +88,13 @@ def _parse_filter(flag, variable):
 
 ONLY = _parse_filter("--only", "ONLY")
 EXCLUDE = _parse_filter("--exclude", "EXCLUDE")
-# Tests left out of every run unless --only names them (MC, 2026-12-05: the insulin class
-# analysis is ignored until it is done; the staging driver holds back its step the same way).
-# Matched as substrings of the test's path, as --exclude matches. Empty the list to run them.
-HELD_BACK_TESTS = ["dosing_days_insulin", "cbg_from_dosing_days", "dosing_day_insulin_cohort",
-                   "insulin_type_by_day", "transition_insulin_cohort", "insulin_constants"]
+# Tests left out of every run unless --only names them, as the staging driver's HELD_BACK_STEPS.
+# MC held back the insulin class analysis on 2026-12-05 and included it again on 2026-12-07;
+# none is held back now. Matched as substrings of the test's path, as --exclude matches.
+# An --only entry names them when it contains one of these entries or matches nothing but
+# held-back tests (--only insulin); a broader one (--only integration) leaves them held back.
+# testing/production_runs/test_held_back_work.py keeps this list in step with the other holds.
+HELD_BACK_TESTS = []
 
 # Rerun only the tests that failed last time. Every run writes its failures' relative paths to a
 # record (an empty file when the run was green); --failed selects exactly those files. The record
@@ -182,8 +188,26 @@ if EXCLUDE:
     ]
     emit(f"{DIM}--exclude {','.join(EXCLUDE)}  →  {len(test_files)} test(s) left{RESET}")
 
-_held_back = [] if ONLY else [f for f in test_files
-                              if any(s in os.path.relpath(f, test_dir) for s in HELD_BACK_TESTS)]
+def held_back_files(selected, every_test, only, held_back_entries):
+    """The selected test paths a run leaves out: those a held-back entry matches, unless an
+    --only entry names held-back work (it contains a held-back entry, or every test it matches
+    is held back). Paths are relative to testing/."""
+    def held(path):
+        return any(entry in path for entry in held_back_entries)
+
+    def names_held_back_work(choice):
+        matched = [path for path in every_test if choice in path]
+        return any(entry in choice for entry in held_back_entries) or (matched and all(map(held, matched)))
+
+    asked_for = [choice for choice in only if names_held_back_work(choice)]
+    return [path for path in selected if held(path) and not any(choice in path for choice in asked_for)]
+
+
+_every_test = [os.path.relpath(f, test_dir)
+               for f in glob.glob(os.path.join(test_dir, "**", "test_*.py"), recursive=True)]
+_held_back_paths = set(held_back_files([os.path.relpath(f, test_dir) for f in test_files],
+                                       _every_test, ONLY, HELD_BACK_TESTS))
+_held_back = [f for f in test_files if os.path.relpath(f, test_dir) in _held_back_paths]
 if _held_back:
     test_files = [f for f in test_files if f not in _held_back]
     emit(f"{DIM}held back, not run (HELD_BACK_TESTS): "

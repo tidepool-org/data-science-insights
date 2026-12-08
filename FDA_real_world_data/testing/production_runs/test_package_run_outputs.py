@@ -41,6 +41,7 @@ INVENTED_FILES = {
     "nma/analysis_8_1/all/table_12_1a_windowed_sensitivity.csv": "classification,n\na,1\n",
     "nma/count_plausibility/profile.csv": "bucket,n\na,1\n",
     "nma/csv_to_figure_map.csv": "csv,figure\na,b\n",
+    "exercise/analysis_8_1/table_8_1b_sessions_by_exposure_group.csv": "group,n_sessions\na,1\n",
     "previous_run/analysis_8_1/table_8_1a_parametric.csv": "Endpoint,N\nTime in range,1\n",
     "nma_staged_2026-11-17/analysis_8_1/table.csv": "a,b\n1,2\n",
 }
@@ -86,6 +87,7 @@ def test_only_result_folders_are_taken():
         assert "analysis_8_1/table_8_1a_parametric.csv" in taken
         assert "nma/analysis_11_6/all/table_11_6_day_boundary_days.csv" in taken
         assert "nma/csv_to_figure_map.csv" in taken
+        assert "exercise/analysis_8_1/table_8_1b_sessions_by_exposure_group.csv" in taken, taken
         assert not any(path.startswith(("previous_run", "nma_staged", "nma/count_plausibility")) for path in taken), taken
 
 
