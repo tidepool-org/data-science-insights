@@ -46,12 +46,15 @@ def _rank_strata(pdf, arm_flag, *, reference, split):
     split:
       "tercile" — cut the within-user percentile at RANK_TERCILES → Low/Mid/High.
       "binary"  — cut at RANK_BINARY → Low/High.
-    Ranks use method="first" (deterministic tie-break → balanced counts, no RNG). Eligibility is the
+    Ranks use method="first", so tied days get consecutive ranks and the strata stay balanced. A tie
+    goes to the earlier day: the days are put in date order before ranking (2026-12-07, MC). Before
+    that, a tie went by row order, which differs between the Spark table and its CSV snapshot, so a
+    user-day could change stratum between a Databricks run and a local one. Eligibility is the
     same MIN_REF_DAYS reference-day floor as the mean-reference strata. Gate the across-user table
     with _same_user_set_gate; the within-user contrast (table_8_3b_within_user) is self-gating.
     """
     elig = pdf[(pdf["n_eligible_days_for_tdd"] >= MIN_REF_DAYS)
-               & pdf["tdd_units"].notna()].copy()
+               & pdf["tdd_units"].notna()].sort_values(["_userId", "local_day"], kind="stable").copy()
     if reference == "overall":
         elig["tdd_pct"] = elig.groupby("_userId")["tdd_units"].rank(pct=True, method="first")
         df = elig[elig[arm_flag] == True].copy()  # noqa: E712

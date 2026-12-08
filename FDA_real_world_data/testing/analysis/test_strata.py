@@ -65,6 +65,7 @@ def _ranked_frame(flags):
         "_userId":                 ["u"] * len(flags),
         "in_ce0_be0":              flags,
         "n_eligible_days_for_tdd": [30] * len(flags),
+        "local_day":               [f"2026-01-{i + 1:02d}" for i in range(len(flags))],
         "tdd_units":               [10.0 * (i + 1) for i in range(len(flags))],
     })
 
@@ -92,6 +93,24 @@ def test_rank_strata_overall_vs_ce0_reference_differ():
     assert set(overall["tdd_stratum"]) == {"High"}        # both arm days are high vs all 4
     ce0 = _rank_strata(df, "in_ce0_be0", reference="ce0", split="binary")
     assert dict(zip(ce0["tdd_units"], ce0["tdd_stratum"])) == {30.0: "Low", 40.0: "High"}
+
+
+def test_rank_strata_tie_goes_to_the_earlier_day_whatever_the_row_order():
+    """Two days with the same TDD straddle the median rank: the earlier day takes the lower rank,
+    in date order and in reversed row order alike (the Spark table and its CSV snapshot hold the
+    rows in different orders)."""
+    df = pd.DataFrame({
+        "_userId":                 ["u"] * 4,
+        "in_ce0_be0":              [True] * 4,
+        "n_eligible_days_for_tdd": [30] * 4,
+        "local_day":               ["2026-01-01", "2026-01-02", "2026-01-03", "2026-01-04"],
+        "tdd_units":               [10.0, 20.0, 20.0, 40.0],
+    })
+    for frame in (df, df.iloc[::-1]):
+        out = _rank_strata(frame, "in_ce0_be0", reference="overall", split="binary")
+        label = dict(zip(out["local_day"], out["tdd_stratum"]))
+        assert label == {"2026-01-01": "Low", "2026-01-02": "Low",
+                         "2026-01-03": "High", "2026-01-04": "High"}, label
 
 
 # ---------------------------------------------------------------------------
@@ -149,6 +168,7 @@ if __name__ == "__main__":
         test_rank_strata_overall_binary_splits_at_median_rank,
         test_rank_strata_overall_tercile,
         test_rank_strata_overall_vs_ce0_reference_differ,
+        test_rank_strata_tie_goes_to_the_earlier_day_whatever_the_row_order,
         test_same_user_set_gate_keeps_only_users_in_every_stratum,
         test_table_8_3c_lmm_degenerate_emits_not_converged_row,
         test_table_8_3c_lmm_converges_with_two_users_per_stratum,

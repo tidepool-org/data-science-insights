@@ -48,6 +48,7 @@ if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
 from utils import cohort_flow  # noqa: E402
+from utils.spark_frames import to_pandas  # noqa: E402
 from utils.data_loading import (  # noqa: E402
     CLASSIFICATIONS,
     COMPARATOR_FLAG,
@@ -156,7 +157,7 @@ def run(csv_path=None, issued_csv=None, output_dir=OUTPUT_DIR, spark=None,
     print("=" * 60)
     if spark is not None:
         print(f"\n1. Reading the cohort table: {analysis_ready_table}")
-        pdf = spark.table(analysis_ready_table).toPandas()
+        pdf = to_pandas(spark.table(analysis_ready_table))
     else:
         if csv_path is None:
             csv_path = nma_snapshot_csv(analysis_ready_table)

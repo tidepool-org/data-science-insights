@@ -12,14 +12,24 @@ only files are one small table and one figure, each written twice (to the driver
 temporary folder and to outputs/run_times/stage_probe/ in the Workspace) to time a
 Workspace write against a local one.
 
-Three things are printed:
+Four things are printed:
   1. the machine: processors granted, memory limit, library versions, numerical threads,
      whether a debugger or profiler is tracing Python, and three fixed benchmarks whose
      laptop times are given beside them;
-  2. the rows: the pull, the cohort selection, and the frame's size in memory;
-  3. the stages of analysis 8.1 for one cohort, in the analysis's order.
+  2. the rows: the pull, the cohort selection, the frame's size in memory, and each column's
+     type with the Python type of its values where pandas holds them as objects;
+  3. the stages of analysis 8.1 for one cohort, in the analysis's order;
+  4. the table stages again on the same rows after a round trip through a CSV file, the
+     form the laptop reads (2026-12-07). The column types that the round trip changes are
+     printed. When the second pass is fast and the first slow, the cause is the column types
+     Spark hands to pandas; when both are slow, it is the machine, and section 1 says how.
 
-Run (Databricks Run button, in its own tab):
+Without a Spark session (on the laptop) the rows come from the snapshot, so the same file
+gives the laptop's times on the same code:
+  python production_runs/time_nma_8_1_stages.py
+
+Run (Databricks Run button, in its own tab; about the time of one cohort of analysis 8.1,
+which was 20 to 30 minutes in the runs of 2026-11-17 and 2026-12-05):
   production_runs/time_nma_8_1_stages.py
 """
 
@@ -33,6 +43,10 @@ import threading
 import time
 
 COHORT = "adult"
+# True runs the machine description, the benchmarks, and section 5 only (the windowed match timed
+# step by step), about the time of one windowed table on Databricks; False runs every section.
+# 2026-12-07: True, since sections 3 and 4 have been run on Databricks.
+RUN_ONLY_THE_WINDOWED_MATCH_STEPS = True
 ANALYSIS_FILENAME = "analysis_nma_8-1_glycemic_outcomes_vs_carb_entry.py"
 PROBE_FOLDER_NAME = "stage_probe"
 
@@ -159,26 +173,20 @@ def load_analysis():
     return module
 
 
-def time_stages(spark):
-    """The pull, the cohort selection, and each stage of analysis 8.1 for COHORT."""
-    import matplotlib.pyplot as plt
-    from utils import data_loading, statistics
+def describe_columns(frame, heading):
+    """Each column's pandas type; for an object column, the Python types of its values."""
+    say(heading)
+    for column in frame.columns:
+        dtype = str(frame[column].dtype)
+        if dtype == "object":
+            kinds = sorted({type(value).__name__ for value in frame[column].dropna().head(1000)})
+            dtype += f" of {'/'.join(kinds) or 'nothing'}"
+        say(f"    {column}: {dtype}")
 
-    analysis = load_analysis()
-    say(f"--- the rows (cohort {COHORT!r}) ---")
-    day_level = timed("pull the cohort table and prepare it (load_nma_day_level)",
-                      lambda: data_loading.load_nma_day_level(spark))
-    cohort_days = timed("select the cohort and restrict the comparator",
-                        lambda: data_loading.restrict_nma_comparator(
-                            data_loading.select_nma_cohort(day_level, cohort=COHORT)))
-    object_columns = list(cohort_days.select_dtypes(include=["object"]).columns)
-    say(f"frame: {len(cohort_days)} rows x {cohort_days.shape[1]} columns, index {type(cohort_days.index).__name__}, "
-        f"{len(object_columns)} object column(s): {object_columns}")
-    timed("measure the frame's memory",
-          lambda: say(f"frame memory: {cohort_days.memory_usage(deep=True).sum() / 1024 ** 3:.2f} GB"))
 
+def table_stages(analysis, statistics, data_loading, cohort_days):
+    """The analysis's table stages, in its order. Returns the contrasts table."""
     high_announcement = [(data_loading.HIGH_MA_FLAG, data_loading.HIGH_MA_LABEL)]
-    say("--- the stages of analysis 8.1, in its order (laptop total: about 100 s) ---")
     contrasts = timed("contrasts_table (the table the analysis prints)",
                       lambda: analysis.contrasts_table(cohort_days, statistics))
     for label, call in (
@@ -197,6 +205,48 @@ def time_stages(spark):
          lambda: analysis.create_windowed_contrast_table(cohort_days, statistics, classifications=high_announcement)),
     ):
         timed(label, call)
+    return contrasts
+
+
+def load_day_level(spark, data_loading):
+    """The prepared cohort table: pulled from Spark, or read from the snapshot without a session."""
+    if spark is not None:
+        return data_loading.load_nma_day_level(spark)
+    import pandas as pd
+    path = data_loading.nma_snapshot_csv()
+    say(f"no Spark session: the rows are read from the snapshot {path}")
+    return data_loading.prepare_nma_day_level(pd.read_csv(path, low_memory=False), label=os.path.basename(path))
+
+
+def round_trip_through_csv(frame):
+    """The frame written to a CSV file and read back, as the laptop reads the snapshot."""
+    import pandas as pd
+    with tempfile.TemporaryDirectory() as folder:
+        path = os.path.join(folder, "round_trip.csv")
+        frame.to_csv(path, index=False)
+        return pd.read_csv(path, low_memory=False)
+
+
+def time_stages(spark):
+    """The pull, the cohort selection, each stage of analysis 8.1 for COHORT, and the table
+    stages again after a round trip through a CSV file."""
+    import matplotlib.pyplot as plt
+    from utils import data_loading, statistics
+
+    analysis = load_analysis()
+    say(f"--- the rows (cohort {COHORT!r}) ---")
+    day_level = timed("pull the cohort table and prepare it (load_nma_day_level, or the snapshot)",
+                      lambda: load_day_level(spark, data_loading))
+    cohort_days = timed("select the cohort and restrict the comparator",
+                        lambda: data_loading.restrict_nma_comparator(
+                            data_loading.select_nma_cohort(day_level, cohort=COHORT)))
+    say(f"frame: {len(cohort_days)} rows x {cohort_days.shape[1]} columns, index {type(cohort_days.index).__name__}")
+    timed("measure the frame's memory",
+          lambda: say(f"frame memory: {cohort_days.memory_usage(deep=True).sum() / 1024 ** 3:.2f} GB"))
+    describe_columns(cohort_days, "column types as the analysis receives them:")
+
+    say("--- the stages of analysis 8.1, in its order (laptop total: about 100 s) ---")
+    contrasts = table_stages(analysis, statistics, data_loading, cohort_days)
 
     say("--- the figures, built and not saved ---")
     stacked_bar = timed("make_stacked_bar", lambda: analysis.make_stacked_bar(cohort_days))
@@ -224,15 +274,153 @@ def time_stages(spark):
                   lambda: stacked_bar.savefig(os.path.join(folder, "probe_figure.png"), dpi=150))
     plt.close("all")
 
+    say("--- the table stages again, on the same rows after a round trip through a CSV file ---")
+    read_back = timed("write the rows to a CSV file and read them back", lambda: round_trip_through_csv(cohort_days))
+    if read_back is None:
+        return
+    changed = [column for column in cohort_days.columns
+               if column in read_back.columns and str(cohort_days[column].dtype) != str(read_back[column].dtype)]
+    say(f"column types the round trip changes: {len(changed)}")
+    for column in changed:
+        say(f"    {column}: {cohort_days[column].dtype} -> {read_back[column].dtype}")
+    table_stages(analysis, statistics, data_loading, read_back)
+
+
+def describe_frame(frame, heading):
+    """What pandas holds beneath the frame: the index, the storage blocks, and the options that
+    change how a selection copies (2026-12-07)."""
+    import pandas as pd
+    index = frame.index
+    say(heading)
+    say(f"    index: {type(index).__name__} of {index.dtype}, unique {index.is_unique}, "
+        f"increasing {index.is_monotonic_increasing}")
+    say(f"    storage blocks: {frame._mgr.nblocks}")
+    # Spark Connect's toPandas puts its metrics here; utils.spark_frames.to_pandas empties it (2026-12-07)
+    say(f"    attrs keys: {sorted(frame.attrs) if frame.attrs else 'none'}")
+    for option in ("mode.copy_on_write", "future.infer_string"):
+        try:
+            say(f"    pandas option {option}: {pd.get_option(option)}")
+        except Exception as error:  # an option this pandas does not have
+            say(f"    pandas option {option}: not available ({type(error).__name__})")
+
+
+def time_inside_windowed_match(data_loading, frame, nma_flag, comparator_flag, endpoints, label):
+    """The steps of data_loading.windowed_matched_means, one at a time, with each step's seconds
+    summed over the users (2026-12-07). The windowed stages were about 100 times slower on
+    Databricks than on the laptop while every other stage was 1.5 to 3 times slower; this says
+    which step holds the time. The copy below is the function's own code with timers around its
+    steps, and its result is checked against the function's. One variant is timed beside it: the
+    index lookup done by position, from the group's row numbers, in place of by label."""
+    import numpy as np
+    import pandas as pd
+    half = data_loading.NMA_WINDOW_HALF
+    columns = [entry[0] if isinstance(entry, (tuple, list)) else entry for entry in endpoints]
+    seconds = {name: 0.0 for name in ("group the rows by user, and take each user's rows",
+                                      "flag tests on the user's rows",
+                                      "look up the user's day numbers by index label",
+                                      "the same lookup by position (variant, not used)",
+                                      "window search (searchsorted)",
+                                      "endpoint values and window means")}
+
+    def clock(name, start):
+        seconds[name] += time.perf_counter() - start
+
+    start = time.perf_counter()
+    day_numbers = (pd.to_datetime(frame["local_day"]) - pd.Timestamp("2000-01-01")).dt.days
+    say(f"{time.perf_counter() - start:9.1f} s   {label}: day numbers from local_day (once)")
+    day_number_array = day_numbers.to_numpy()
+    rows, users = [], 0
+    start = time.perf_counter()
+    groups = frame.groupby("_userId")
+    positions_of = groups.indices                    # the row numbers of each user's rows
+    clock("group the rows by user, and take each user's rows", start)
+    iterator = iter(groups)
+    while True:
+        start = time.perf_counter()
+        try:
+            user, sub = next(iterator)
+        except StopIteration:
+            clock("group the rows by user, and take each user's rows", start)
+            break
+        clock("group the rows by user, and take each user's rows", start)
+        users += 1
+        start = time.perf_counter()
+        nma = (sub[nma_flag] == True).to_numpy()   # noqa: E712
+        comparator = ((sub[comparator_flag] == True) & (sub[nma_flag] == False)).to_numpy()   # noqa: E712
+        clock("flag tests on the user's rows", start)
+        if nma.sum() == 0 or comparator.sum() == 0:
+            continue
+        start = time.perf_counter()
+        by_label = day_numbers.loc[sub.index].to_numpy()
+        clock("look up the user's day numbers by index label", start)
+        start = time.perf_counter()
+        by_position = day_number_array[positions_of[user]]
+        clock("the same lookup by position (variant, not used)", start)
+        assert np.array_equal(by_label, by_position), f"{label}: the two lookups differ for one user"
+        start = time.perf_counter()
+        nma_positions, comparator_positions = np.where(nma)[0], np.where(comparator)[0]
+        nma_days, comparator_days = by_label[nma_positions], by_label[comparator_positions]
+        order = np.argsort(comparator_days)
+        sorted_days = comparator_days[order]
+        low = np.searchsorted(sorted_days, nma_days - half, side="left")
+        high = np.searchsorted(sorted_days, nma_days + half, side="right")
+        count = high - low
+        keep = count > 0
+        clock("window search (searchsorted)", start)
+        if not keep.any():
+            continue
+        start = time.perf_counter()
+        record = {"_userId": sub["_userId"].iloc[0]}
+        for column in columns:
+            values = sub[column].to_numpy()[comparator_positions][order].astype(float)
+            prefix = np.concatenate([[0.0], np.cumsum(values)])
+            local = (prefix[high] - prefix[low]) / np.where(count > 0, count, 1)
+            nma_values = sub[column].to_numpy()[nma_positions].astype(float)
+            record[f"{column}__nma"] = np.nanmean(nma_values[keep])
+            record[f"{column}__cmp"] = np.nanmean(local[keep])
+        rows.append(record)
+        clock("endpoint values and window means", start)
+    for name, value in seconds.items():
+        say(f"{value:9.1f} s   {label}: {name}, summed over {users} users")
+    reference, _ = data_loading.windowed_matched_means(frame, nma_flag, comparator_flag, endpoints)
+    copy = pd.DataFrame(rows)
+    same = (len(copy) == len(reference)
+            and np.allclose(copy.drop(columns="_userId").to_numpy(dtype=float),
+                            reference[copy.columns].drop(columns="_userId").to_numpy(dtype=float),
+                            equal_nan=True))
+    say(f"    the timed copy gives the function's result: {same}")
+
+
+def time_windowed_match_steps(spark):
+    """Section 5: the frame described, and the windowed match timed step by step on the rows the
+    analysis receives (the pull, the cohort selection, the comparator restriction)."""
+    from utils import data_loading
+    analysis = load_analysis()
+    say(f"--- inside the windowed match (cohort {COHORT!r}, the headline classification) ---")
+    day_level = load_day_level(spark, data_loading)
+    cohort_days = data_loading.restrict_nma_comparator(data_loading.select_nma_cohort(day_level, cohort=COHORT))
+    describe_frame(cohort_days, "the frame the analysis receives:")
+    time_inside_windowed_match(data_loading, cohort_days, analysis.CLASSIFICATIONS[1][0],
+                               data_loading.COMPARATOR_FLAG, analysis.NMA_ENDPOINTS, "as received")
+    # The same rows after a round trip through a CSV file: fast here and slow above means the
+    # frame Spark hands over is the cause; slow in both means the machine is.
+    read_back = timed("write the rows to a CSV file and read them back", lambda: round_trip_through_csv(cohort_days))
+    if read_back is not None:
+        describe_frame(read_back, "the frame after the round trip:")
+        time_inside_windowed_match(data_loading, read_back, analysis.CLASSIFICATIONS[1][0],
+                                   data_loading.COMPARATOR_FLAG, analysis.NMA_ENDPOINTS, "after the round trip")
+
 
 def main(spark=None):
     started = time.monotonic()
     describe_machine()
     run_benchmarks()
-    if spark is None:
-        say("no Spark session: the machine and the benchmarks only (the stages read the cohort table)")
-    else:
-        time_stages(spark)
+    if RUN_ONLY_THE_WINDOWED_MATCH_STEPS:
+        time_windowed_match_steps(spark)
+        say(f"--- done in {time.monotonic() - started:.0f} s ---")
+        return
+    time_stages(spark)
+    time_windowed_match_steps(spark)
     say(f"--- done in {time.monotonic() - started:.0f} s ---")
 
 

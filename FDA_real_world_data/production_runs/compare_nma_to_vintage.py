@@ -32,6 +32,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "analysis")))
 from utils.data_loading import nma_snapshot_csv  # noqa: E402
+from utils.spark_frames import to_pandas  # noqa: E402
 
 # The snapshot on disk: the gzipped one since 2026-11-17, or an earlier vintage's plain CSV.
 LOCAL_CSV = nma_snapshot_csv()
@@ -53,7 +54,7 @@ def _eligible_clause(spark, table):
 
 def buckets(spark, table, level):
     where = "" if level == "raw" else _eligible_clause(spark, table)
-    return spark.sql(f"""
+    return to_pandas(spark.sql(f"""
         SELECT {BUCKET_SQL} AS bucket,
                COUNT(DISTINCT _userId)  AS n_users,
                COUNT(*)                 AS n_days,
@@ -61,7 +62,7 @@ def buckets(spark, table, level):
         FROM {table}
         {where}
         GROUP BY 1 ORDER BY 1
-    """).toPandas()
+    """))
 
 
 def run_databricks(spark, current=ANALYSIS_READY_TABLE, vintage=VINTAGE_TABLE):
