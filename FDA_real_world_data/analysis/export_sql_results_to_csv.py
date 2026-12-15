@@ -45,6 +45,48 @@ RESULT_PREFIX = "result_"
 SIDE_EFFECT_PREFIXES = ("CREATE", "DROP", "SET", "USE", "ALTER", "CACHE", "UNCACHE")
 SQL_SEARCH_FOLDERS = ("", "../exploratory", "exploratory", "../data_staging")
 
+# The exports the Run button runs: with no arguments (the Run button on the Workspace
+# file, the repo's normal way of running a script) every job in this list that is not
+# commented out runs, in order. Arguments are only for the pipeline job or a terminal.
+# The jobs that run come first. To run another, move its line up and remove the `# `;
+# when a job has run and been filed, comment it out and move it to the top of the lower
+# group, so that group reads newest first.
+DEFAULT_JOBS = [
+    # --- These run ---
+    ("transition_cohort_settings_record_age.sql", "none"),  # the transition cohort users, with and without the Loop version gate, by the age of the pump-settings record at the window start and by whether it holds the schedules the replay reads (MC, 2026-12-10); aggregates only
+    # --- Commented out: not run (newest first) ---
+    # ("preset_record_tie_composition.sql", "none"),  # run 2026-12-11 and filed; what the tied preset activation records are (records per tie, which values differ or are missing, the duration gap) and what keeping the shortest or the longest changes, in all ties and inside a primary transition window (MC, 2026-12-10); aggregates only
+    # ("transition_cohort_without_version_gate.sql", "none"),  # run 2026-12-10 and filed; the transition cohort re-selected from the staged cohort table with the Loop version gate removed, beside today's, by diagnosis group (MC, 2026-12-10); aggregates only
+    # ("settings_and_preset_record_ties.sql", "none"),  # run 2026-12-10 and filed; how many pump settings and preset activation records tie on the creation time with different values, before the rule or the text is decided (MC, 2026-12-08)
+    # ("rfai_insulin_model_check.sql", "none"),  # skipped by MC 2026-12-07, not run; which insulin model Loop applied on days of each insulin type: doses with no insulin type on typed days, and the pump-settings model of Fiasp and Lyumjev users (MC, 2026-12-07); aggregates only
+    # ("preset_values_during_physical_activity.sql", "none"),  # can presets be read during physical activity: activity records, Loop's workout override, exercise-like preset names, the values in effect, and overrides started before or during a workout (MC, 2026-12-07); aggregates only (third version ran and filed 2026-12-08 04:13Z)
+    # ("one_window_per_user_moves.sql", "none"),  # tally item 3 (D40): how many users the one-window rule and the stable-period fallback move; run after a staging run on the code of 2026-12-04; aggregates only
+    # ("transition_window_daily_coverage.sql", "none"),  # how many transition windows would drop if every day of a window needed 70% CGM coverage, with the fall-back to another window counted (MC, 2026-12-03); aggregates only (ran and filed 2026-12-03)
+    # ("glucose_boundary_readings.sql", "none"),  # readings at the range bounds: whether the unit conversion puts a device's 180 or 250 mg/dL above the bound, and how many readings that concerns (2026-12-03); aggregates only (ran and filed 2026-12-03)
+    # ("data_overview.sql", "none"),  # the dates and sizes a report states about its data: the day table, the glucose readings, the records by type, and each population's span (MC, 2026-12-03); run after a staging run; aggregates only (ran and filed 2026-12-03)
+    # ("time_zone_offset_by_cohort.sql", "none"),  # how far each analysed day is from a day with an offset, by population and Loop version, and how often a carried offset would be wrong (2026-12-03); aggregates only; ran and filed 2026-12-03
+    # ("time_zone_offset_coverage.sql", "none"),  # how complete the per-record time zone offsets are, before the rule for a local day is written (MC, 2026-12-03); aggregates only (ran and filed 2026-12-03)
+    # ("nma_basal_start_ties.sql", "none"),  # basal records that start at the same second: what they are, before the rule for which one runs is set (MC, 2026-11-19); aggregates only (ran and filed; the rule is NMA decision D28)
+    # ("day_rule_cross_check.sql", "none"),  # the day rules against every dose of the day: distributions and discrepancies A to D (MC, 2026-11-05); needs the day table rebuilt by the 2026-11-05 export (ran and filed 2026-11-05)
+    # ("gate_b_check.sql", "none"),  # execution plan Gate B: the new tables against the Step 1 estimate and the 16 excluded windows; run exploratory/gate_b_build.py first (2026-11-03; ran and filed 2026-11-03)
+    # ("bddp_extract_columns.sql", "none"),  # execution plan Step 2: the extract's columns; suppressed is present (ran and filed 2026-11-03)
+    # ("classification_walkthrough.sql", "none"),  # the meeting document of 2026-10-29: every marker, the build-up of days, the windows funnel, the 0.80 box, examples under the salted alias (MC, 2026-10-29); 2026-10-30: 12 of 14 beside the box, ranked on calendar days, ties to the earliest, result 9, for draft 2 (ran 2026-10-30)
+    # ("transition_cohort_version_gate_check.sql", "none"),  # execution plan Step 1: windows with no plugin-route version pass the segment version gate as 0 (2026-10-27; by diagnosis group 2026-10-29; ran and filed 2026-10-29)
+    # ("dose_rule_estimate.sql", "none"),  # execution plan Step 1: candidate rules R1-R4 and D against production, with the window search copied verbatim (2026-10-27; run and filed 19:29Z; 2026-10-29: all diagnosis types, R3b/R4b and the rule sets tied to Loop, the missing-version date rule, results 8-10; ran 2026-10-29 ahead of the version-gate check)
+    # ("dose_marker_census.sql", "none"),  # execution plan Step 1: every automation marker the two routes wrote, aggregates only (2026-10-27; first run held back; re-cut with bucketed display names, then all diagnosis types 2026-10-29; ran 2026-10-29 ahead of the version-gate check)
+    # ("transition_excluded_windows_age_gender.sql", "none"),  # age and gender of the 16 windows to be excluded, aliases in its first statement (2026-10-13; run and filed 2026-10-13)
+    # ("dosing_decision_recommended_bolus_probe.sql", "none"),  # does recommendedBolus.amount mark automated-bolus dosing? two users, raw rows (2026-10-12)
+    # ("transition_boundary_rows_export.sql", "none"),  # raw rows around the period boundary for every failing window (2026-10-09; run 2026-10-09, filed 2026-10-13)
+    # ("transition_segment_single_user.sql", "none"),  # one window raw, record by record; edit the alias in its first statement (2026-10-08)
+    # ("transition_flagged_segments_export.sql", "none"),  # the segments in question, listed by alias (2026-10-08; run 2026-10-09)
+    # ("transition_autobolus_detection_probe.sql", "none"),  # transition-cohort validity: D3 autobolus detector (2026-09-25; run 2026-10-09)
+    # ("rfai_insulin_class_outcomes_counts.sql", "none"),  # PLN-RFAI-0001 Phase 0 feasibility (2026-09-21)
+    # ("rfai_transition_cohort_dedup_delta.sql", "none"),  # Supplement S1: the one-user difference from Table 6.3a (2026-09-21)
+    # ("rfai_insulin_type_coverage.sql", "none"),       # Supplement S1 sources section (added 2026-09-21)
+    # ("rfai_temp_basal_day_capture.sql", "none"),
+    # ("rfai_insulin_type_by_age.sql", DEFAULT_SKIP),   # skip 4 = the per-user listing
+]
+
 
 def strip_comments(sql_text):
     """Remove `--` line comments (they may contain semicolons); keep line structure."""
@@ -205,41 +247,6 @@ def get_spark():
             print(f"  spark via {name}")
             return session
     raise RuntimeError("no usable SparkSession: run from a Databricks notebook / web terminal")
-
-
-# With no arguments (the Run button on the Workspace file, the repo's normal way
-# of running a script) every job below runs in order. Arguments are only for the
-# pipeline job / a terminal.
-DEFAULT_JOBS = [
-    # ("rfai_insulin_type_by_age.sql", DEFAULT_SKIP),   # skip 4 = the per-user listing
-    # ("rfai_temp_basal_day_capture.sql", "none"),
-    # ("rfai_insulin_type_coverage.sql", "none"),       # Supplement S1 sources section (added 2026-09-21)
-    # ("rfai_transition_cohort_dedup_delta.sql", "none"),  # Supplement S1: the one-user difference from Table 6.3a (2026-09-21)
-    # ("rfai_insulin_class_outcomes_counts.sql", "none"),  # PLN-RFAI-0001 Phase 0 feasibility (2026-09-21)
-    # ("transition_autobolus_detection_probe.sql", "none"),  # transition-cohort validity: D3 autobolus detector (2026-09-25; run 2026-10-09)
-    # ("transition_flagged_segments_export.sql", "none"),  # the segments in question, listed by alias (2026-10-08; run 2026-10-09)
-    # ("transition_segment_single_user.sql", "none"),  # one window raw, record by record; edit the alias in its first statement (2026-10-08)
-    # ("transition_boundary_rows_export.sql", "none"),  # raw rows around the period boundary for every failing window (2026-10-09; run 2026-10-09, filed 2026-10-13)
-    # ("dosing_decision_recommended_bolus_probe.sql", "none"),  # does recommendedBolus.amount mark automated-bolus dosing? two users, raw rows (2026-10-12)
-    # ("transition_excluded_windows_age_gender.sql", "none"),  # age and gender of the 16 windows to be excluded, aliases in its first statement (2026-10-13; run and filed 2026-10-13)
-    # ("dose_marker_census.sql", "none"),  # execution plan Step 1: every automation marker the two routes wrote, aggregates only (2026-10-27; first run held back; re-cut with bucketed display names, then all diagnosis types 2026-10-29; ran 2026-10-29 ahead of the version-gate check)
-    # ("dose_rule_estimate.sql", "none"),  # execution plan Step 1: candidate rules R1-R4 and D against production, with the window search copied verbatim (2026-10-27; run and filed 19:29Z; 2026-10-29: all diagnosis types, R3b/R4b and the rule sets tied to Loop, the missing-version date rule, results 8-10; ran 2026-10-29 ahead of the version-gate check)
-    # ("transition_cohort_version_gate_check.sql", "none"),  # execution plan Step 1: windows with no plugin-route version pass the segment version gate as 0 (2026-10-27; by diagnosis group 2026-10-29; ran and filed 2026-10-29)
-    # ("classification_walkthrough.sql", "none"),  # the meeting document of 2026-10-29: every marker, the build-up of days, the windows funnel, the 0.80 box, examples under the salted alias (MC, 2026-10-29); 2026-10-30: 12 of 14 beside the box, ranked on calendar days, ties to the earliest, result 9, for draft 2 (ran 2026-10-30)
-    # ("bddp_extract_columns.sql", "none"),  # execution plan Step 2: the extract's columns; suppressed is present (ran and filed 2026-11-03)
-    # ("gate_b_check.sql", "none"),  # execution plan Gate B: the new tables against the Step 1 estimate and the 16 excluded windows; run exploratory/gate_b_build.py first (2026-11-03; ran and filed 2026-11-03)
-    # ("day_rule_cross_check.sql", "none"),  # the day rules against every dose of the day: distributions and discrepancies A to D (MC, 2026-11-05); needs the day table rebuilt by the 2026-11-05 export (ran and filed 2026-11-05)
-    # ("nma_basal_start_ties.sql", "none"),  # basal records that start at the same second: what they are, before the rule for which one runs is set (MC, 2026-11-19); aggregates only (ran and filed; the rule is NMA decision D28)
-    # ("time_zone_offset_coverage.sql", "none"),  # how complete the per-record time zone offsets are, before the rule for a local day is written (MC, 2026-12-03); aggregates only (ran and filed 2026-12-03)
-    # ("time_zone_offset_by_cohort.sql", "none"),  # how far each analysed day is from a day with an offset, by population and Loop version, and how often a carried offset would be wrong (2026-12-03); aggregates only; ran and filed 2026-12-03
-    # ("data_overview.sql", "none"),  # the dates and sizes a report states about its data: the day table, the glucose readings, the records by type, and each population's span (MC, 2026-12-03); run after a staging run; aggregates only (ran and filed 2026-12-03)
-    # ("glucose_boundary_readings.sql", "none"),  # readings at the range bounds: whether the unit conversion puts a device's 180 or 250 mg/dL above the bound, and how many readings that concerns (2026-12-03); aggregates only (ran and filed 2026-12-03)
-    # ("transition_window_daily_coverage.sql", "none"),  # how many transition windows would drop if every day of a window needed 70% CGM coverage, with the fall-back to another window counted (MC, 2026-12-03); aggregates only (ran and filed 2026-12-03)
-    # ("one_window_per_user_moves.sql", "none"),  # tally item 3 (D40): how many users the one-window rule and the stable-period fallback move; run after a staging run on the code of 2026-12-04; aggregates only
-    # ("preset_values_during_physical_activity.sql", "none"),  # can presets be read during physical activity: activity records, Loop's workout override, exercise-like preset names, the values in effect, and overrides started before or during a workout (MC, 2026-12-07); aggregates only (third version ran and filed 2026-12-08 04:13Z)
-    # ("rfai_insulin_model_check.sql", "none"),  # skipped by MC 2026-12-07, not run; which insulin model Loop applied on days of each insulin type: doses with no insulin type on typed days, and the pump-settings model of Fiasp and Lyumjev users (MC, 2026-12-07); aggregates only
-    ("settings_and_preset_record_ties.sql", "none"),  # how many pump settings and preset activation records tie on the creation time with different values, before the rule or the text is decided (MC, 2026-12-08)
-]
 
 
 if __name__ == "__main__":
