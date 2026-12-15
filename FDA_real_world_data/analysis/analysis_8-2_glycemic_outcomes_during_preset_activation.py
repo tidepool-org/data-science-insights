@@ -68,6 +68,7 @@ from utils.data_loading import (
     load_activation_cohort, load_override_cbg_traces, load_override_endpoints, aggregate_override_endpoints,
 )
 from utils.diagnosis_series import attach_diagnosis_group, tables_by_diagnosis_series
+from utils.figures import PAIRED_LINE_STYLE
 from utils.statistics import compute_paired_statistics, format_p
 
 
@@ -382,7 +383,7 @@ def create_figure_8_2a(datasets: Dict[str, pd.DataFrame], output_dir: str):
                     continue
 
                 for s1, s2 in zip(v1, v2):
-                    ax.plot([0, 1], [s1, s2], "o-", color="gray", alpha=0.3, lw=0.5, ms=3)
+                    ax.plot([0, 1], [s1, s2], "o-", **PAIRED_LINE_STYLE)
 
                 bp = ax.boxplot([v1, v2], positions=[0, 1], widths=0.3,
                                 patch_artist=True, showfliers=False)

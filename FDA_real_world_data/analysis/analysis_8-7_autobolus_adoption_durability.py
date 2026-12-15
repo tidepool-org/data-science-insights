@@ -45,6 +45,15 @@ from utils.spark_frames import to_pandas
 
 OUTPUT_DIR = "outputs/analysis_8_7"
 COUNT_LABEL_HEADROOM = 0.10   # share of the y range added above the tallest box of Figure 8.7d for its count label
+# Figure 8.7a: the label of a segment is drawn where it fits (MC, 2026-12-11, on a label cut off by a short
+# segment). A line of the label is about LABEL_LINE_HEIGHT percentage points high at the figure's size and
+# font, so the three-line label needs a segment of at least this height, and the one-line label one of at least
+# this height. A shorter segment has its label above the bar, in black.
+LABEL_LINE_HEIGHT = 4.4
+SEGMENT_HEIGHT_FOR_THREE_LINES = 16.0
+SEGMENT_HEIGHT_FOR_ONE_LINE = 6.0
+LABEL_GAP_ABOVE_BAR = 1.0       # percentage points between the top of the bar and a label drawn above it
+Y_LIMIT_WITH_LABEL_ABOVE = 110  # the top of the y axis when a label is drawn above the bar (105 otherwise)
 
 # Subgroup figure (figure 8.7d) — partner returns one row per (subgroup, level)
 # with N, NumDiscontinued, PropDiscontinued, and a Bonferroni-corrected CI on
@@ -246,27 +255,29 @@ def create_figure_8_7a(df: pd.DataFrame, filepath: str):
         color=COLORS_SECONDARY, edgecolor="white", lw=0.5,
     )
 
-    # Annotations
-    if pct_sustained > 5:
-        ax.text(
-            0, pct_sustained / 2,
-            f"Sustained\n{n_sustained}\n({pct_sustained:.1f}%)",
-            ha="center", va="center",
-            fontsize=FONT["annotation"], color="white", fontweight="bold",
-        )
-    if pct_discontinued > 5:
-        ax.text(
-            0, pct_sustained + pct_discontinued / 2,
-            f"Discontinued\n{n_discontinued}\n({pct_discontinued:.1f}%)",
-            ha="center", va="center",
-            fontsize=FONT["annotation"], color="white", fontweight="bold",
-        )
+    # Each segment's label, drawn where it fits: three lines inside a tall segment, one line inside a
+    # shorter one, and one line above the bar, in black, for a segment too short to hold a line.
+    label_above = False
+    for name, count, bottom, height in (("Sustained", n_sustained, 0.0, pct_sustained),
+                                        ("Discontinued", n_discontinued, pct_sustained, pct_discontinued)):
+        if height >= SEGMENT_HEIGHT_FOR_THREE_LINES:
+            ax.text(0, bottom + height / 2, f"{name}\n{count}\n({height:.1f}%)", ha="center", va="center",
+                    fontsize=FONT["annotation"], color="white", fontweight="bold")
+        elif height >= SEGMENT_HEIGHT_FOR_ONE_LINE:
+            ax.text(0, bottom + height / 2, f"{name}: {count} ({height:.1f}%)", ha="center", va="center",
+                    fontsize=FONT["annotation"], color="white", fontweight="bold")
+        else:
+            # the labels above the bar stack upward in the order of the segments
+            ax.text(0, 100 + LABEL_GAP_ABOVE_BAR + (LABEL_LINE_HEIGHT if label_above else 0.0), f"{name}: {count} ({height:.1f}%)",
+                    ha="center", va="bottom", fontsize=FONT["annotation"], color="black", fontweight="bold")
+            label_above = True
 
     ax.set_ylabel("Proportion of Users (%)", fontsize=FONT["axis_label"])
     # no title in the image: the caption carries it (MC, 2026-12-08)
     ax.set_xticks([0])
     ax.set_xticklabels(["All Users"], fontsize=FONT["tick"])
-    ax.set_ylim(0, 105)
+    ax.set_ylim(0, Y_LIMIT_WITH_LABEL_ABOVE if label_above else 105)
+    ax.set_yticks(range(0, 101, 20))
     ax.tick_params(axis="y", labelsize=FONT["tick"])
 
     fig.tight_layout()

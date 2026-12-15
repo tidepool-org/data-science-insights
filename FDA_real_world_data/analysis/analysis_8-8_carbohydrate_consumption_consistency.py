@@ -79,6 +79,7 @@ GLYCEMIC_OUTCOMES = [
 ]
 
 from utils.constants import FONT, COLORS_PRIMARY, COLORS_SECONDARY, COLORS_ACCENT
+from utils.figures import full_page_figsize
 from utils.data_loading import CARB_ENTRY_MAX_GRAMS, CARB_ENTRY_MIN_GRAMS, load_transition_endpoints
 from utils.spark_frames import to_pandas
 from utils.statistics import test_normality, compute_paired_statistics, format_p
@@ -86,6 +87,11 @@ COLOR_CONSISTENT   = "#76D3A6"  # green — stable diet
 COLOR_INCONSISTENT = "#FF8B7C"  # orange-red — changed diet
 COLOR_IMPROVED   = "#0072B2"  # Wong colorblind-safe blue
 COLOR_WORSENED   = "#D55E00"  # Wong colorblind-safe vermilion
+COLOR_MEAN_LINE  = "#8B0000"  # the mean line of a histogram of paired differences, as in Figure 8.1b
+# Figure 8.8c: the paired panels over the histograms of the paired differences (MC, 2026-12-11).
+PAIRED_FIGURE_WIDTH_INCHES = 14
+PAIRED_FIGURE_ROW_HEIGHT_RATIOS = (3, 2)   # the paired panels, then the histograms
+PAIRED_DIFFERENCE_BINS = 20                # as in the histograms of Figure 8.1b
 
 
 
@@ -639,9 +645,14 @@ def create_figure_8_8b(df: pd.DataFrame, output_path: str):
 
 def create_figure_8_8c(df: pd.DataFrame, output_path: str):
     """
-    Paired dot + box + violin overlay (mirrors Figure 8.1a) for TIR, with one
-    panel per carbohydrate-consistency group, labelled with the group's name.
-    The counts and the paired tests are in Tables 8.8b and 8.8c.
+    Two rows of panels, one column per carbohydrate-consistency group, each
+    column labelled with the group's name. Top row: paired dot + box + violin
+    overlay (mirrors Figure 8.1a) for TIR. Bottom row: the histogram of each
+    user's paired difference in TIR, autobolus minus temp basal, on bins the
+    two groups share, with a line at zero and a line at the group's mean
+    (MC, 2026-12-11: "Add a second row with the hist of the paired
+    differences"; mirrors Figure 8.1b). The counts, the mean differences, and
+    the paired tests are in Tables 8.8b and 8.8c.
     """
     consistent = df[df["cho_consistent"]].copy()
     inconsistent = df[~df["cho_consistent"]].copy()
@@ -651,7 +662,17 @@ def create_figure_8_8c(df: pd.DataFrame, output_path: str):
         ("Inconsistent CHO (>25% change)", inconsistent),
     ]
 
-    fig, axes = plt.subplots(1, 2, figsize=(14, 7), sharey=True)
+    fig, all_axes = plt.subplots(2, 2, figsize=full_page_figsize(PAIRED_FIGURE_WIDTH_INCHES), sharey="row",
+                                 gridspec_kw={"height_ratios": PAIRED_FIGURE_ROW_HEIGHT_RATIOS})
+    axes, difference_axes = all_axes[0], all_axes[1]
+
+    # The paired differences of both groups, so the two histograms share their bins.
+    differences = []
+    for _, sub in groups:
+        valid = sub["tir_seg1"].notna() & sub["tir_seg2"].notna()
+        differences.append((sub.loc[valid, "tir_seg2"].astype(float) - sub.loc[valid, "tir_seg1"].astype(float)).values)
+    pooled = np.concatenate(differences) if differences else np.array([])
+    shared_bins = np.histogram_bin_edges(pooled, bins=PAIRED_DIFFERENCE_BINS) if len(pooled) else PAIRED_DIFFERENCE_BINS
 
     for ax, (label, sub) in zip(axes, groups):
         c1, c2 = "tir_seg1", "tir_seg2"
@@ -690,6 +711,21 @@ def create_figure_8_8c(df: pd.DataFrame, output_path: str):
         ax.tick_params(axis="y", labelsize=FONT["tick"])
         ax.set_title(label, fontsize=FONT["title"], fontweight="bold")
         ax.grid(axis="y", alpha=0.3)
+
+    for ax, (label, _), difference in zip(difference_axes, groups, differences):
+        if len(difference) == 0:
+            ax.text(0.5, 0.5, "No valid data", ha="center", va="center",
+                    fontsize=FONT["annotation"], transform=ax.transAxes)
+            continue
+        ax.hist(difference, bins=shared_bins, edgecolor="black", alpha=0.7, color=COLORS_PRIMARY)
+        ax.axvline(0, color=COLORS_ACCENT, ls="--", lw=2, label="Zero")
+        # the mean line is drawn and named; its value is in Table 8.8b
+        ax.axvline(difference.mean(), color=COLOR_MEAN_LINE, ls="-", lw=2, label="Mean")
+        ax.set_xlabel("Δ TIR 70–180 mg/dL (Autobolus − Temp Basal)\npercentage points", fontsize=FONT["axis_label"])
+        ax.set_ylabel("Number of Users", fontsize=FONT["axis_label"])
+        ax.tick_params(axis="both", labelsize=FONT["tick"], labelleft=True)
+        ax.grid(axis="y", alpha=0.3)
+    difference_axes[1].legend(fontsize=FONT["legend"], loc="upper right")
 
     legend_elements = [
         mpatches.Patch(color=COLOR_IMPROVED, alpha=0.6, label="TIR improved"),

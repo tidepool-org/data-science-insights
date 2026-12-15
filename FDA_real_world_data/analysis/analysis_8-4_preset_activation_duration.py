@@ -43,6 +43,7 @@ SEG2 = "autobolus"
 S_PER_HOUR = 3_600   # override duration is stored in seconds
 
 from utils.constants import FONT, COLORS_PRIMARY, COLORS_SECONDARY, COLORS_ACCENT
+from utils.figures import PAIRED_LINE_STYLE
 from utils.statistics import test_normality, compute_paired_statistics, format_p
 from utils.data_loading import PRIMARY_DIAGNOSIS_GROUPS, load_activation_cohort, load_transition_cohort
 from utils.diagnosis_series import attach_diagnosis_group, tables_by_diagnosis_series
@@ -132,7 +133,9 @@ def load_data(spark, suffix: str = "", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS
 
 OUTCOMES = [
     ("Total preset duration (hours/14 days)",    "total_duration_hr", 1, "Hours"),
-    ("Preset activation frequency (n/14 days)",  "n_activations",     0, "Count"),
+    # One decimal for the mean count of activations (MC, 2026-12-14: whole numbers printed two means
+    # near 2 as "2 and 2").
+    ("Preset activation frequency (n/14 days)",  "n_activations",     1, "Count"),
     ("Mean duration per activation (hours)",     "mean_duration_hr",  1, "Hours"),
 ]
 
@@ -233,7 +236,7 @@ def create_figure_8_4a(df: pd.DataFrame, output_path: str):
             continue
 
         for s1_val, s2_val in zip(v1, v2):
-            ax.plot([0, 1], [s1_val, s2_val], "o-", color="gray", alpha=0.3, lw=0.5, ms=3)
+            ax.plot([0, 1], [s1_val, s2_val], "o-", **PAIRED_LINE_STYLE)
 
         bp = ax.boxplot([v1, v2], positions=[0, 1], widths=0.3,
                         patch_artist=True, showfliers=False)

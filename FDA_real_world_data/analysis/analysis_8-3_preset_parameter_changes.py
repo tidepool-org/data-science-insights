@@ -50,6 +50,7 @@ SEG2 = "autobolus"
 from utils.constants import (
     FONT, COLORS_PRIMARY, COLORS_SECONDARY, COLORS_ACCENT,
 )
+from utils.figures import PAIRED_LINE_STYLE
 from utils.statistics import test_normality, compute_paired_statistics, format_p
 from utils.data_loading import PRIMARY_DIAGNOSIS_GROUPS, load_activation_cohort
 from utils.diagnosis_series import attach_diagnosis_group, tables_by_diagnosis_series
@@ -254,7 +255,7 @@ def create_figure_8_3a(df: pd.DataFrame, output_path: str):
             continue
 
         for s1_val, s2_val in zip(v1, v2):
-            ax.plot([0, 1], [s1_val, s2_val], "o-", color="gray", alpha=0.3, lw=0.5, ms=3)
+            ax.plot([0, 1], [s1_val, s2_val], "o-", **PAIRED_LINE_STYLE)
 
         bp = ax.boxplot([v1, v2], positions=[0, 1], widths=0.3,
                         patch_artist=True, showfliers=False)
