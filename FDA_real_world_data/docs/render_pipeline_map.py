@@ -8,6 +8,11 @@ renders it with Quarto's png diagram format (Quarto drives the installed
 Chrome), and copies the figures to docs/figures/ under the names the Markdown
 references, in block order.
 
+Each figure is captured at its natural size. Quarto's own default scales a
+figure to the width of its capture page, and a figure taller than that page
+came out cut off at the right and at the bottom (seen 2026-12-09), so each
+chunk is rendered with Mermaid's useMaxWidth turned off and a fixed scale.
+
 Run with the system python (no third-party packages):
   python3 FDA_real_world_data/docs/render_pipeline_map.py
 """
@@ -27,10 +32,23 @@ FIGURES_DIR = os.path.join(HERE, "figures")
 FIGURE_NAMES = [
     "pipeline_map_1_pln1001.png",
     "pipeline_map_2_interactive_review.png",
+    "pipeline_map_2b_insulin_and_exercise.png",
     "pipeline_map_3_nma.png",
     "pipeline_map_4_exports.png",
     "pipeline_map_5_rebuild.png",
 ]
+
+# Pixels of the PNG per pixel of the figure's natural size. Quarto's default is 4,
+# which makes the widest figure too large to open comfortably.
+PIXELS_PER_FIGURE_PIXEL = 1
+
+# Put in front of every block for the render only (the Markdown source stays plain):
+# the chunk option that sets the scale, and the directive that keeps the figure at its
+# natural size instead of fitting it to the capture page.
+RENDER_PREFIX = (
+    f"%%| deviceScaleFactor: {PIXELS_PER_FIGURE_PIXEL}\n"
+    '%%{init: {"flowchart": {"useMaxWidth": false}}}%%\n'
+)
 
 MERMAID_BLOCK = re.compile(r"```mermaid\n(.*?)```", re.DOTALL)
 
@@ -50,7 +68,7 @@ def quarto_source(blocks):
         "    mermaid-format: png\n"
         "---\n\n"
     )
-    chunks = [f"```{{mermaid}}\n{block}```\n" for block in blocks]
+    chunks = [f"```{{mermaid}}\n{RENDER_PREFIX}{block}```\n" for block in blocks]
     return header + "\n".join(chunks)
 
 
