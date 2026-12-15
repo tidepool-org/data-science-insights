@@ -180,7 +180,8 @@ def _print_p_scientific(text):
     if p_value >= P_VALUE_FLOOR or p_value <= 0:
         return format(p_value, ".%df" % P_VALUE_DECIMALS)
     mantissa, exponent = format(p_value, ".%de" % P_SCIENTIFIC_MANTISSA_DECIMALS).split("e")
-    return "%s %s 10%s" % (mantissa, MULTIPLICATION_SIGN, str(int(exponent)).translate(SUPERSCRIPT_DIGITS))
+    # e-notation, as "1.25e-10" (MC, 2026-12-10: one scientific notation in every table; STYLE.md section 2)
+    return "%se%+03d" % (mantissa, int(exponent))
 
 
 def print_value(format_name, raw_values):
@@ -211,8 +212,10 @@ def print_value(format_name, raw_values):
         return "%s to %s" % (_fixed(to_number(first), decimals), _fixed(to_number(raw_values[1]), decimals))
     if base == "text":
         return _signed_numbers(first)
-    # verbatim: the characters as written, a hyphen before a digit becoming a true minus sign
-    return _signed_numbers(re.sub(r"-(?=\d)", MINUS_SIGN, first))
+    # verbatim: the characters as written, a hyphen before a digit becoming a true minus sign. The
+    # sign of an exponent stays a hyphen, so "p=8.46e-16" prints in the one scientific form of the
+    # house ("1.25e-10", STYLE.md section 2; MC, 2026-12-11: every small p-value in the same form).
+    return _signed_numbers(re.sub(r"(?<![0-9][eE])-(?=\d)", MINUS_SIGN, first))
 
 
 def last_place_unit(printed):

@@ -283,7 +283,7 @@ def test_a_changed_and_significant_value_is_coloured_and_bold_in_every_profile()
             # The crossing is a tracked change: the previous value plain, the new value bold. In the
             # typed table the author's own bold covers both, written once.
             assert in_tables["0.200"] == [False, True] and in_tables["0.012"] == [True, True], (profile, in_tables)
-            assert in_tables["3.20 × 10⁻⁷"] == [True] and in_tables["0.061"] == [False] and in_tables["—"] == [False, False, False]
+            assert in_tables["3.20e-07"] == [True] and in_tables["0.061"] == [False] and in_tables["—"] == [False, False, False]
             assert in_tables["+1.25"] == [False], "no row emphasis was asked for"
             kept = read_file(os.path.join(scratch, "bold_fixture.render", "kept.md"))
             assert "****" not in kept and kept.count("**[") == 5, kept

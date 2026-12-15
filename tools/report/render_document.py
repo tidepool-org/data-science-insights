@@ -181,7 +181,8 @@ def copy_in(source, data_root, scratch):
         with open(original, encoding="utf-8") as handle:
             text = handle.read()
         with open(target, "w", encoding="utf-8") as handle:
-            handle.write(source_map.tell_references_their_table_row(source_map.tell_references_their_enclosing_mark(text)))
+            handle.write(source_map.tell_references_their_table_row(source_map.tell_references_their_enclosing_mark(
+                source_map.move_edge_spaces_out_of_marks(text))))
         if relative != os.path.basename(source):
             inputs.append({"file": relative, "sha256": sidecar.file_sha256(original)})
     shutil.copytree(data_root, os.path.join(scratch, SCRATCH_DATA_FOLDER))

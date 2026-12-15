@@ -58,7 +58,7 @@ def test_p_value_forms():
     assert formats.print_value("p", ("0.0061",)) == "0.006"
     assert formats.print_value("p", ("0.00061",)) == "<0.001"
     assert formats.print_value("p_scientific", ("0.0061",)) == "0.006"
-    assert formats.print_value("p_scientific", ("0.00061",)) == "6.10 × 10⁻⁴"
+    assert formats.print_value("p_scientific", ("0.00061",)) == "6.10e-04"
 
 
 def test_interval_formats_read_two_columns():
@@ -71,6 +71,8 @@ def test_text_and_verbatim():
     assert formats.print_value("text", ("stable",)) == "stable"
     assert formats.print_value("verbatim", ("-0.50 (n=3)",)) == "−0.50 (n=3)"
     assert formats.print_value("verbatim", ("pre-post",)) == "pre-post"
+    assert formats.print_value("verbatim", ("p=8.46e-16",)) == "p=8.46e-16"      # the sign of an exponent stays a hyphen
+    assert formats.print_value("verbatim", ("-1.2e-03",)) == "−1.2e-03"
 
 
 def test_unknown_or_malformed_format_names():

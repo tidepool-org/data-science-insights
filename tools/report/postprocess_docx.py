@@ -388,6 +388,35 @@ def lay_out_tables(document_xml, profile, table_layout_rules, counts):
     return re.sub(r"<w:tbl>.*?</w:tbl>", lay_out, document_xml, flags=re.S)
 
 
+# ---------------------------------------------------------------- table text size
+
+# The run properties that follow the size in the schema's order (CT_RPr), so the size is written before them.
+_AFTER_RUN_SIZE = re.compile(r"<w:(?:highlight|u|effect|bdr|shd|fitText|vertAlign|rtl|cs|em|lang|eastAsianLayout|specVanish|oMath|rPrChange)[ />]")
+_TABLE_RUN = re.compile(r"(<w:r(?: [^>]*)?>)(<w:rPr>(.*?)</w:rPr>)?", re.S)
+
+
+def size_table_text(document_xml, points, counts):
+    """Give every run inside a table the text size `points` (profiles.TABLE_TEXT_POINTS). A run that
+    already states a size keeps it. The size is written on the run, so the paragraph styles of the
+    cells stay as pandoc wrote them and a tool that reads them sees no change."""
+    size = '<w:sz w:val="%d" /><w:szCs w:val="%d" />' % (points * 2, points * 2)
+    counts["table_runs_sized"] = 0
+
+    def size_run(match):
+        opening, properties, inner = match.group(1), match.group(2), match.group(3)
+        if properties is None:
+            counts["table_runs_sized"] += 1
+            return "%s<w:rPr>%s</w:rPr>" % (opening, size)
+        if "<w:sz " in inner or "<w:sz/" in inner:
+            return match.group(0)
+        later = _AFTER_RUN_SIZE.search(inner)
+        position = later.start() if later else len(inner)
+        counts["table_runs_sized"] += 1
+        return "%s<w:rPr>%s%s%s</w:rPr>" % (opening, inner[:position], size, inner[position:])
+
+    return re.sub(r"<w:tbl>.*?</w:tbl>", lambda table: _TABLE_RUN.sub(size_run, table.group(0)), document_xml, flags=re.S)
+
+
 # ---------------------------------------------------------------- marks into revisions
 
 
@@ -632,8 +661,11 @@ def utc_now():
 
 
 def postprocess(input_path, output_path, profile_name, final_section=None, marks=None, revision_date=None, author=None,
-                vintage=None, table_layout_rules=None, issue=False, steps_that_must_change=profiles.STEPS_THAT_MUST_CHANGE):
-    """Post-process one Word file into a new file. Returns (counts by step, revision author labels written)."""
+                vintage=None, table_layout_rules=None, issue=False, steps_that_must_change=profiles.STEPS_THAT_MUST_CHANGE,
+                size_the_table_text=True):
+    """Post-process one Word file into a new file. Returns (counts by step, revision author labels written).
+    `size_the_table_text=False` leaves table text at the body size whatever the profile says (the
+    parity test with the Drive scripts, which do not size it)."""
     if profile_name not in profiles.PROFILES:
         raise PostprocessError("unknown profile %r; the profiles are %s" % (profile_name, ", ".join(sorted(profiles.PROFILES))))
     profile = profiles.PROFILES[profile_name]
@@ -667,6 +699,9 @@ def postprocess(input_path, output_path, profile_name, final_section=None, marks
         document_xml, counts["issue_styles_removed"] = re.subn(
             r'<w:rStyle w:val="(?:%s)"\s*/>' % "|".join(GENERATED_VALUE_STYLES), "", document_xml)
         document_xml = document_xml.replace("<w:rPr></w:rPr>", "")
+    # Last of the document steps: the steps above match run properties as pandoc wrote them.
+    if size_the_table_text and profile.get("table_text_points"):
+        document_xml = size_table_text(document_xml, profile["table_text_points"], counts)
     package.set_text(DOCUMENT_PART, document_xml)
 
     # ---- theme and styles

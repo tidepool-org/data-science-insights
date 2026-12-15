@@ -104,6 +104,23 @@ def test_an_included_file_is_read_in_place_and_checked():
         raises(source_map.SourceCheckFailed, "does not exist", lambda: source_map.check_source(missing))
 
 
+def test_a_space_at_the_edge_of_a_draft_mark_is_moved_outside_it():
+    def mark(text, style):
+        return '[%s]{custom-style="%s"}' % (text, style)
+    # pandoc drops a space at the edge of a styled span (compiled draft 26, 2026-12-11)
+    assert source_map.move_edge_spaces_out_of_marks("control" + mark(" in this data set", "Changed26") + ", which") == \
+        "control " + mark("in this data set", "Changed26") + ", which"
+    # a deletion and an insertion side by side share one space; two insertions keep one each
+    assert source_map.move_edge_spaces_out_of_marks(
+        "sign" + mark(", and significantly,", "Deleted26") + mark(" and significance", "Changed26") + mark(" for time", "Changed12")) == \
+        "sign" + mark(", and significantly,", "Deleted26") + " " + mark("and significance", "Changed26") + " " + mark("for time", "Changed12")
+    assert source_map.move_edge_spaces_out_of_marks("test " + mark("p below ", "Deleted25") + mark("p < ", "Changed25") + "`x`") == \
+        "test " + mark("p below", "Deleted25") + mark("p <", "Changed25") + " `x`"
+    # a mark of spaces only, and an edge at the start of a line, are left alone
+    assert source_map.move_edge_spaces_out_of_marks("x" + mark(" ", "Changed3") + "y") == "x" + mark(" ", "Changed3") + "y"
+    assert source_map.move_edge_spaces_out_of_marks(mark(" lead", "Changed3")) == mark("lead", "Changed3")
+
+
 def test_a_reference_inside_a_draft_mark_is_told_its_mark():
     source = 'Kept `{python} cell("a", "b", "c", "count")`. [Added `{python} cell("a", "b", "c", "count")` users.]{custom-style="Changed3"}'
     rewritten = source_map.tell_references_their_enclosing_mark(source)

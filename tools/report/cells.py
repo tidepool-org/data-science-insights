@@ -552,6 +552,6 @@ def change_legend():
     for status in change_classes.CLASSES_BY_PRECEDENCE + (change_classes.TEXT_CHANGE, change_classes.NEW):
         mark = change_classes.CHANGE_MARKS[status]
         (tracked if change_classes.is_tracked(status) else coloured).append(_span(mark["author_label"], LEGEND_STYLE_PREFIX + mark["style_suffix"]))
-    return MarkdownValue("Numbers that changed since the previous render are printed in the colour of their class: "
+    return MarkdownValue("Numbers that changed since the previous render are printed in the color of their class: "
                          + ", ".join(coloured) + ". The changes that need attention are also tracked changes, with the "
                          "previous value shown deleted: " + ", ".join(tracked) + ".")

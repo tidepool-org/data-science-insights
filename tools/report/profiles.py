@@ -25,6 +25,11 @@ TABLE_LAYOUT_BY_FIRST_HEADER = "by_first_header_cell"  # weights chosen by the t
 FINAL_SECTION_FROM_OPTION = "from_option"        # orientation from --final-section; page size added only when absent
 FINAL_SECTION_FORCED_LANDSCAPE = "forced_landscape"
 
+# The text size inside a table of the house documents: two points below the 10 pt body text
+# (MC, 2026-12-10: "make the font in tables a couple points smaller"; STYLE.md section 3.2).
+# A profile without the key leaves table text at the body size.
+TABLE_TEXT_POINTS = 8
+
 MARKS_TRACKED = "tracked"
 MARKS_BLUE = "blue"
 MARKS_NONE = "none"
@@ -38,6 +43,7 @@ PROFILES = {
         "replaces": "RFAI/postprocess_pln_docx.py",
         "table_layout": TABLE_LAYOUT_AUTOFIT,
         "cell_margin_twips": 60,
+        "table_text_points": TABLE_TEXT_POINTS,
         "two_level_headers": True,
         "final_section": FINAL_SECTION_FROM_OPTION,
         "default_marks": MARKS_TRACKED,

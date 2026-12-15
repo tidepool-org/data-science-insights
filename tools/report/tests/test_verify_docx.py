@@ -181,6 +181,40 @@ def test_a_caption_label_that_is_not_bold_fails():
     assert verify_docx.check_captions(document_xml(removed_text_is_not_read)) == []
 
 
+def _table_cell(text, bold=False):
+    properties = "<w:rPr><w:b /><w:bCs /></w:rPr>" if bold else ""
+    return "<w:tc><w:p><w:r>%s<w:t>%s</w:t></w:r></w:p></w:tc>" % (properties, text)
+
+
+def _table(*rows):
+    return "<w:tbl>%s</w:tbl>" % "".join("<w:tr>%s</w:tr>" % "".join(cells) for cells in rows)
+
+
+def test_a_p_value_in_a_p_value_column_is_bold_exactly_when_it_is_below_the_level():
+    header = (_table_cell("Endpoint"), _table_cell("Shapiro p"), _table_cell("N"))
+    as_it_should_be = _table(header,
+                             (_table_cell("Invented endpoint"), _table_cell("3.03e-07", bold=True), _table_cell("0.01")),
+                             (_table_cell("Another endpoint"), _table_cell("0.483"), _table_cell("12")),
+                             (_table_cell("A third endpoint"), _table_cell("&lt;0.001", bold=True), _table_cell("12")),
+                             (_table_cell("A fourth endpoint"), _table_cell("N/A"), _table_cell("12")))
+    assert verify_docx.check_p_value_columns(as_it_should_be, []) == []        # the 0.01 under "N" is not in a p-value column
+
+    not_bold = _table(header, (_table_cell("Invented endpoint"), _table_cell("3.03e-07"), _table_cell("12")))
+    problems = verify_docx.check_p_value_columns(not_bold, [])
+    assert len(problems) == 1 and "'3.03e-07' is below the significance level and not bold" in problems[0], problems
+    assert "table 1, column 'Shapiro p', row 'Invented endpoint'" in problems[0], problems
+
+    bold_and_not_below = _table(header, (_table_cell("Invented endpoint"), _table_cell("0.483", bold=True), _table_cell("12")))
+    problems = verify_docx.check_p_value_columns(bold_and_not_below, [])
+    assert len(problems) == 1 and "bold and not below the significance level" in problems[0], problems
+
+    # A declared p-value that its own table judged at a stricter level is not reported.
+    stricter = _table(header, (_table_cell("Invented endpoint"), _table_cell("0.030"), _table_cell("12")))
+    declared = [{"value_kind": "p_value", "printed": "0.030", "bold_significant": ""}]
+    assert verify_docx.check_p_value_columns(stricter, declared) == []
+    assert len(verify_docx.check_p_value_columns(stricter, [])) == 1
+
+
 def test_a_comment_anchored_twice_and_a_reply_threaded_on_the_first_paragraph_fail():
     # Guarantee G10: Word keys a thread on the LAST paragraph id of the parent comment.
     with temporary_folder() as folder:

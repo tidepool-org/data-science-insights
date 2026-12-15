@@ -262,5 +262,31 @@ def test_a_table_caption_is_kept_with_its_table_and_a_picture_with_the_caption_b
         assert '<w:pStyle w:val="BodyText" /><w:keepNext />' in document
 
 
+def test_the_plan_profile_writes_table_text_two_points_below_the_body_and_only_in_tables():
+    with temporary_folder() as folder:
+        size = '<w:sz w:val="16" /><w:szCs w:val="16" />'
+        own_size = '<w:r><w:rPr><w:sz w:val="12" /></w:rPr><w:t xml:space="preserve">note</w:t></w:r>'
+        rows = [["Filter", run("Users", bold=True), "Note"], ["All", run("120", style="Highlight"), own_size]]
+        output = os.path.join(folder, "out.docx")
+        counts, _ = postprocess(_document(folder, paragraph("Body text."), table(rows)), output, "plan")
+        document, _, _ = _parts(output)
+        body, tables = document.split("<w:tbl>")[0], document.split("<w:tbl>")[1]
+        assert counts["table_runs_sized"] == 5 and tables.count(size) == 5 and size not in body
+        # a run with no properties gains them; the size follows the bold and precedes the highlight
+        assert "<w:r><w:rPr>%s</w:rPr>" % size in tables
+        assert "<w:b /><w:bCs />%s</w:rPr>" % size in tables
+        assert re.search(r'<w:rStyle w:val="Highlight" />%s<w:highlight w:val="yellow" />' % re.escape(size), tables)
+        # a run that states its own size keeps it
+        assert own_size in tables
+        # the other profiles do not size table text, and the step can be turned off
+        for profile in ("tables_landscape", "report"):
+            other = os.path.join(folder, profile + ".docx")
+            counts, _ = postprocess(_document(folder, table(rows)), other, profile)
+            assert "table_runs_sized" not in counts and size not in _parts(other)[0]
+        off = os.path.join(folder, "off.docx")
+        postprocess(_document(folder, table(rows)), off, "plan", size_the_table_text=False)
+        assert size not in _parts(off)[0]
+
+
 if __name__ == "__main__":
     run_tests([value for name, value in sorted(globals().items()) if name.startswith("test_")], "test_postprocess_profiles")

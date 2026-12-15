@@ -262,6 +262,46 @@ def check_source(source_path):
         raise SourceCheckFailed("the source is refused:\n  " + "\n  ".join(problems))
 
 
+def move_edge_spaces_out_of_marks(source_text):
+    """Rewrite a source so no draft change mark begins or ends with a space: the space stands outside the mark.
+
+    pandoc drops a space at the edge of a styled span, so `sign[ and significance]{custom-style="Changed26"}`
+    printed "signand significance" and `[p < ]{custom-style="Changed25"}` printed "p <0.05" (found 2026-12-11
+    on compiled draft 26). The render driver applies this rewrite to its scratch copy. Where a deletion and an
+    insertion stand side by side and both begin (or both end) with a space, one space is written for the pair, so
+    the accepted text has one space; two insertions side by side keep a space each. A mark that holds only spaces, and a space at the start or end of a line, are
+    left as they are.
+    """
+    marks = list(DRAFT_MARK.finditer(source_text))
+    leading = [len(m.group(1)) - len(m.group(1).lstrip(" ")) if m.group(1).strip() else 0 for m in marks]
+    trailing = [len(m.group(1)) - len(m.group(1).rstrip(" ")) if m.group(1).strip() else 0 for m in marks]
+    pieces, position = [], 0
+    for index, mark in enumerate(marks):
+        before = source_text[position:mark.start()]
+        pieces.append(before)
+        written = "".join(pieces)
+        # A deletion and an insertion side by side are two readings of one place, so they share one space;
+        # two insertions side by side are read one after the other and each keeps its own.
+        side_by_side_before = (index > 0 and marks[index - 1].end() == mark.start()
+                               and (marks[index - 1].group(2) == "Deleted") != (mark.group(2) == "Deleted"))
+        side_by_side_after = (index + 1 < len(marks) and marks[index + 1].start() == mark.end()
+                              and (marks[index + 1].group(2) == "Deleted") != (mark.group(2) == "Deleted"))
+        inner = mark.group(1)
+        if leading[index]:
+            inner = inner.lstrip(" ")
+            if not (side_by_side_before and leading[index - 1]) and written and not written.endswith((" ", "\n")):
+                pieces.append(" ")
+        if trailing[index]:
+            inner = inner.rstrip(" ")
+        pieces.append('[%s]{custom-style="%s%s"}' % (inner, mark.group(2), mark.group(3)))
+        following = source_text[mark.end():mark.end() + 1]
+        if trailing[index] and not (side_by_side_after and trailing[index + 1]) and following not in ("", " ", "\n"):
+            pieces.append(" ")
+        position = mark.end()
+    pieces.append(source_text[position:])
+    return "".join(pieces)
+
+
 def tell_references_their_enclosing_mark(source_text):
     """Rewrite a source so each inline `cell(...)` inside a draft change mark names that mark.
 

@@ -16,6 +16,8 @@ The groups of checks, in order:
                        every value the sidecar records as bold for significance is bold in the file,
                        and every other numeral matches the allow-list
     tables             the number of tables equals the number in the kept markdown
+                       and, in every column whose header names a p-value, a p-value is bold exactly when it
+                       is below the significance level, declared a p-value or not
     captions           each table and figure caption is a paragraph of its own (no picture in it), its label
                        is bold, and whole-number labels run in order, a number repeating only as parts (i), (ii)
                        of one table or figure; a table's caption stands straight above its table and a
@@ -37,6 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from report import change_classes, docx_package, sidecar                    # noqa: E402
 from report.cells import CELL_VALUE_STYLE                                   # noqa: E402
 from report.postprocess_docx import PREVIOUS_VALUE_STYLE, leftover_mark_styles  # noqa: E402
+from report.significance import SIGNIFICANCE_LEVEL, is_significant           # noqa: E402
 
 # ---------------------------------------------------------------- constants
 
@@ -53,6 +56,14 @@ BOLD_RECORD_COLUMN = "bold_significant"     # the sidecar column; a record writt
 CAPTION_PARAGRAPH = re.compile(r"^(Table|Figure) ([0-9]+(?:\.[0-9]+)?[a-z]?(?:-\w+)?)(?: \((i|ii|iii|iv|v|vi)\))?\.")
 CAPTION_PARTS = ("i", "ii", "iii", "iv", "v", "vi")   # the parts of one table or figure that share its number
 PICTURE_IN_PARAGRAPH = re.compile(r"<w:drawing\b|<w:pict\b")
+# The header of a table column that holds p-values: "p", "p-value", "p (paired t)", "Shapiro p", "Wilcoxon p".
+P_VALUE_COLUMN_HEADER = re.compile(r"(?:^|[^A-Za-z])[pP](?:[^A-Za-z]|$)")
+TABLE_IN_DOCUMENT = re.compile(r"<w:tbl>.*?</w:tbl>", re.S)
+TABLE_ROW = re.compile(r"<w:tr[ >].*?</w:tr>", re.S)
+TABLE_CELL = re.compile(r"<w:tc>.*?</w:tc>", re.S)
+DELETED_REVISION = re.compile(r"<w:del .*?</w:del>", re.S)
+RUN_IN_CELL = re.compile(r"<w:r(?: [^>]*)?>.*?</w:r>", re.S)
+TEXT_IN_RUN = re.compile(r"<w:t(?: [^>]*)?>([^<]*)</w:t>")
 
 
 # ---------------------------------------------------------------- the allow-list
@@ -232,9 +243,12 @@ def check_generated_values(document_xml, cells_rows, allow_list):
         else:
             problems.extend(values_recorded_bold_and_not_bold(document_xml, cells_rows))
         # Only a change that needs attention is tracked, so only its previous value is in the file.
+        # A value inside a draft change mark carries no flag of its own (cells.py: the mark is the
+        # change the reader accepts or rejects), so its previous value is not in the file either.
         flagged = [row["previous_printed"] for row in cells_rows
                    if row.get("previous_printed") and row["previous_printed"] != row["printed"]
-                   and change_classes.is_tracked(row.get("change_class", ""))]
+                   and change_classes.is_tracked(row.get("change_class", ""))
+                   and not row.get("enclosing_mark")]
         _, problem = match_values(styled_runs(document_xml, PREVIOUS_VALUE_STYLE), flagged)
         if problem:
             problems.append("previous values: " + problem)
@@ -256,6 +270,57 @@ def check_tables(document_xml, expected_tables):
         return ["the document holds %d table(s) and %d were expected (a generated table that renders as a paragraph?)" % (
             found, expected_tables)]
     return []
+
+
+def _cell_text_and_bold(cell_xml):
+    """The text of one table cell as the reader sees it (deleted revisions left out), and whether every run that
+    holds text is bold."""
+    kept = DELETED_REVISION.sub("", cell_xml)
+    runs = [(("".join(TEXT_IN_RUN.findall(run))), bool(BOLD_RUN_PROPERTY.search(run))) for run in RUN_IN_CELL.findall(kept)]
+    runs = [(text, is_bold) for text, is_bold in runs if text.strip()]
+    text = "".join(text for text, _ in runs).replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&").strip()
+    return text, bool(runs) and all(is_bold for _, is_bold in runs)
+
+
+def check_p_value_columns(document_xml, cells_rows):
+    """Every p-value in a p-value column of a table is judged for bold, whether or not its cell was declared a p-value.
+
+    MC, 2026-12-11: "not bolded - please review whole document and make that part of the report generation
+    process". The bold of a declared p-value is already checked against the render record. This check reads the
+    document itself, so it also finds the p-value a section printed as plain text: a cell in a column whose
+    header names a p-value, whose whole text is a p-value below the default level, and that is not bold. Such a
+    cell passes only when the render record holds a declared p-value of the same printed text that was judged
+    not significant at the level its own table passed. A bold cell whose text is a p-value at or above the
+    default level is reported the same way unless the record holds a declared p-value of that text judged
+    significant.
+    """
+    declared = {}
+    for row in cells_rows or []:
+        if row.get("value_kind") == "p_value":
+            declared.setdefault(row["printed"], set()).add(bool(row.get(BOLD_RECORD_COLUMN)))
+    problems = []
+    for table_number, table in enumerate(TABLE_IN_DOCUMENT.findall(document_xml), 1):
+        rows = [TABLE_CELL.findall(row) for row in TABLE_ROW.findall(table)]
+        if len(rows) < 2:
+            continue
+        headers = [_cell_text_and_bold(cell)[0] for cell in rows[0]]
+        p_columns = [index for index, header in enumerate(headers) if P_VALUE_COLUMN_HEADER.search(header)]
+        for row in rows[1:]:
+            for index in p_columns:
+                if index >= len(row):
+                    continue
+                text, is_bold = _cell_text_and_bold(row[index])
+                as_written = text.replace("−", "-")
+                if not as_written or not (is_significant(as_written, SIGNIFICANCE_LEVEL) or is_significant(as_written, 1 - 1e-12)):
+                    continue                      # not a p-value this check can read
+                below = is_significant(as_written, SIGNIFICANCE_LEVEL)
+                if below == is_bold or (not below) in declared.get(text, ()):
+                    continue
+                problems.append("table %d, column %r, row %r: the p-value %r is %s" % (
+                    table_number, headers[index], _cell_text_and_bold(row[0])[0][:EXCERPT_LENGTH], text,
+                    "below the significance level and not bold (is its cell declared a p-value?)" if below
+                    else "bold and not below the significance level"))
+    return problems
 
 
 def check_comments(package):
@@ -381,7 +446,7 @@ def verify(docx_path, render_record=None, expected_authors=None, final_section=N
         ("revisions", check_revisions(document_xml, expected_authors)),
         ("no leftovers", check_no_leftovers(document_xml, marks)),
         ("generated values", check_generated_values(document_xml, cells_rows, allow_list)),
-        ("tables", check_tables(document_xml, expected_tables)),
+        ("tables", check_tables(document_xml, expected_tables) + check_p_value_columns(document_xml, cells_rows)),
         ("captions", check_captions(document_xml) + check_caption_places(document_xml)),
         ("comments", check_comments(package)),
         ("final section", check_final_section(document_xml, final_section)),

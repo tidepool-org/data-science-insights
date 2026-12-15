@@ -78,6 +78,7 @@ def test_a_p_value_in_printed_scientific_form_is_judged_by_its_number():
     assert significance.is_significant("1.93×10⁻¹¹") and significance.is_significant("p = 6.33 × 10⁻¹²")
     assert significance.is_significant("4.9×10⁻²") and not significance.is_significant("5×10⁻²")
     assert not significance.is_significant("1.2×10⁰") and not significance.is_significant("3×10")
+    assert significance.is_significant("1.93e-11") and significance.is_significant("p = 6.33e-12") and not significance.is_significant("5e-02")
 
 
 def test_the_level_is_a_number_between_zero_and_one():
@@ -93,7 +94,7 @@ def test_each_p_value_cell_is_judged_alone_on_its_raw_value():
     with temporary_folder() as folder:
         log = _started(folder)
         rows = _body_rows(cells.table("Table 1", "tests", rows="all", columns=COLUMNS, row_header="Outcome", missing="—").markdown)
-        assert rows[0] == ["below", VALUE % "+1.20", BOLD_VALUE % "0.040", BOLD_VALUE % "3.20 × 10⁻⁷"], rows[0]
+        assert rows[0] == ["below", VALUE % "+1.20", BOLD_VALUE % "0.040", BOLD_VALUE % "3.20e-07"], rows[0]
         assert rows[1] == ["at", VALUE % "+0.90", VALUE % "0.050", VALUE % "0.061"], "a value at the level is not bold"
         # Both print as 0.050. The raw value decides: one is under the level and one is over it.
         assert rows[2] == ["rounds to the level", VALUE % "+0.80", BOLD_VALUE % "0.050", VALUE % "0.050"], rows[2]
@@ -134,7 +135,7 @@ def test_row_emphasis_makes_every_cell_of_a_significant_row_bold():
                                bold_rows="p (paired t-test)").markdown
         rows = _body_rows(markdown)
         assert markdown.splitlines()[0] == "| Outcome | Difference | p (paired t-test) | p (Wilcoxon) |", "the header row is unchanged"
-        assert rows[0] == ["**below**", BOLD_VALUE % "+1.20", BOLD_VALUE % "0.040", BOLD_VALUE % "3.20 × 10⁻⁷"], rows[0]
+        assert rows[0] == ["**below**", BOLD_VALUE % "+1.20", BOLD_VALUE % "0.040", BOLD_VALUE % "3.20e-07"], rows[0]
         assert rows[1] == ["at", VALUE % "+0.90", VALUE % "0.050", VALUE % "0.061"]
         # The row is not emphasised (its paired t-test is not significant) and its Wilcoxon cell is still bold on its own.
         assert rows[3] == ["above", VALUE % "+0.40", VALUE % "0.200", BOLD_VALUE % "0.045"], rows[3]
@@ -190,7 +191,7 @@ def test_a_reference_in_a_sentence_is_never_bold():
     with temporary_folder() as folder:
         log = _started(folder)
         assert cells.cell("tests", "below", "p_t", "p").markdown == VALUE % "0.040"
-        assert cells.cell("tests", "below", "p_w", "p_scientific", alpha=0.5).markdown == VALUE % "3.20 × 10⁻⁷"
+        assert cells.cell("tests", "below", "p_w", "p_scientific", alpha=0.5).markdown == VALUE % "3.20e-07"
         assert [row["bold_significant"] for row in sidecar.cells_rows_from_log(sidecar.read_log(log))] == ["", ""]
 
 
@@ -344,12 +345,15 @@ def test_the_word_file_holds_real_bold_on_the_runs_of_the_cell_in_every_profile(
             runs = _runs_by_text(document)
             in_sentence, in_table = runs["0.010"]
             assert "<w:b />" not in in_sentence.xml and colour(change_classes.SMALL_CHANGE) in in_sentence.xml, "a sentence is never bold"
-            # Coloured and bold on one run, the run properties in the order of the schema: style, bold, colour.
-            assert '<w:rPr><w:rStyle w:val="CellValue" /><w:b /><w:bCs />%s</w:rPr>' % colour(change_classes.SMALL_CHANGE) in in_table.xml, (profile, in_table.xml)
+            # Coloured and bold on one run, the run properties in the order of the schema: style, bold, colour,
+            # and then the table text size where the profile sets one.
+            points = profiles.PROFILES[profile].get("table_text_points")
+            size = '<w:sz w:val="%d" /><w:szCs w:val="%d" />' % (points * 2, points * 2) if points else ""
+            assert '<w:rPr><w:rStyle w:val="CellValue" /><w:b /><w:bCs />%s%s</w:rPr>' % (colour(change_classes.SMALL_CHANGE), size) in in_table.xml, (profile, in_table.xml)
             crossing = runs["0.012"][0]
             assert crossing.revision == "ins" and '<w:rStyle w:val="CellValue" /><w:b /><w:bCs />%s' % colour(change_classes.P_VALUE_CROSSING) in crossing.xml
             assert runs["0.200"][0].revision == "del" and "<w:b />" not in runs["0.200"][0].xml, "the previous value is shown deleted and plain"
-            assert '<w:rPr><w:b /><w:bCs />%s</w:rPr>' % colour(change_classes.NEW) in runs["new"][0].xml, "a new row's label in an emphasised row"
+            assert '<w:rPr><w:b /><w:bCs />%s%s</w:rPr>' % (colour(change_classes.NEW), size) in runs["new"][0].xml, "a new row's label in an emphasised row"
             assert runs["0.001"][0].revision == "ins" and '<w:rStyle w:val="CellValue" /><w:b /><w:bCs />' in runs["0.001"][0].xml, "inside a draft insertion"
             assert "<w:b />" in runs["below"][0].xml and "<w:b />" in runs["+1.25"][0].xml and "<w:b />" not in runs["+0.70"][0].xml
             assert "<w:b />" not in runs["0.300"][0].xml

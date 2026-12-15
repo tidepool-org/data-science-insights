@@ -66,7 +66,8 @@ def _compare(drive_script, drive_arguments, profile, **options):
                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         assert completed.returncode == 0, completed.stdout[-800:]
         by_profile = os.path.join(folder, "by_profile.docx")
-        counts, _ = postprocess(rendered, by_profile, profile, **options)
+        # the Drive scripts leave table text at the body size (tested in test_postprocess_profiles.py)
+        counts, _ = postprocess(rendered, by_profile, profile, size_the_table_text=False, **options)
         assert counts["tables"] == 5 and counts["tables_laid_out"] == 5
         drive_package, profile_package = docx_package.DocxPackage(by_drive), docx_package.DocxPackage(by_profile)
         for part in COMPARED_PARTS:
