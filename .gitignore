@@ -136,3 +136,6 @@ loop_settings_distribution/outputs/*
 # power_analysis/no_meal_announcement: notebook outputs (aggregate CSVs and figures, regenerable) — never commit. Keep the dir via .gitkeep.
 power_analysis/no_meal_announcement/outputs/*
 !power_analysis/no_meal_announcement/outputs/.gitkeep
+
+# validate_records/: a working folder at the repo root, kept out of git for now (MC, 2026-12-15).
+validate_records/
