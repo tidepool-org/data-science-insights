@@ -141,8 +141,8 @@ def test_the_package_takes_the_newest_exercise_results_and_leaves_out_identifier
     assert sorted(result["taken"]) == [os.path.join("exercise", "analysis_8_1", "table_8_1b.csv"),
                                        os.path.join("exercise", "analysis_8_2", "figure_8_2a.png")], result["taken"]
     assert [path for path, _ in result["left_out"]] == [os.path.join("exercise", "analysis_8_3", "per_user.csv")]
-    assert sorted(os.listdir(package_folder)) == sorted([run_exercise.INDEX_NAME, os.path.basename(result["zip"])])
-    with zipfile.ZipFile(result["zip"]) as archive:
+    assert sorted(os.listdir(package_folder)) == sorted([run_exercise.INDEX_NAME, os.path.basename(result["zips"][0])])
+    with zipfile.ZipFile(result["zips"][0]) as archive:
         names = archive.namelist()
         assert archive.read("results/exercise/analysis_8_1/table_8_1b.csv").decode() == "group,n\nnew,1\n"
         index = archive.read(run_exercise.INDEX_NAME).decode()

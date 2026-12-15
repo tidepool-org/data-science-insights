@@ -27,16 +27,25 @@ What is done:
      patterns in SENSITIVITY_ANALYSES.
   3. An index is written: each folder with its file count and latest change, each
      sensitivity analysis with the files found for it, and every file left out.
+  4. Each zip is written in parts when it would be larger than PART_LIMIT_BYTES
+     (2026-12-14, MC: "do the split"). The Workspace export, the way a run's zips are
+     downloaded from a laptop, refuses a file over 50 MiB. Each part is a zip of its
+     own: it holds INDEX.md and whole files under the paths one zip would give them,
+     so the parts unzipped into one folder give the folder one zip would. A zip that
+     fits in one part keeps its single name.
 
 What is produced, in outputs/run_package/ (owned and wiped by this script):
-  analysis_results_<time>.zip      THE ONE FILE TO DOWNLOAD FOR THE REPORTS: every result
-                                   file, in its folder, with INDEX.md
+  analysis_results_<time>.zip      THE FILE TO DOWNLOAD FOR THE REPORTS: every result
+                                   file, in its folder, with INDEX.md; in parts
+                                   analysis_results_<time>_partNNofMM.zip when large
   sensitivity_results_<time>.zip   the files of the sensitivity analyses only, one
-                                   folder per sensitivity analysis, with INDEX.md
+                                   folder per sensitivity analysis, with INDEX.md;
+                                   in parts the same way
   analysis_bundle_<time>.zip       the analysis bundle (the staged tables with ids
                                    as aliases, export_analysis_bundle.py), when it
-                                   has been written
-  INDEX.md                         the index, to read without opening a zip
+                                   has been written; in parts the same way
+  INDEX.md                         the index, to read without opening a zip, closed by
+                                   a table of every zip and part with its files and size
 
 The three snapshots of the meal-announcement cohort table (outputs/nma/*.csv.gz)
 are compressed already and are large; the index names them and they are
@@ -55,6 +64,7 @@ import shutil
 import sys
 import tempfile
 import zipfile
+import zlib
 
 try:
     _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -97,11 +107,22 @@ INDEX_NAME = "INDEX.md"
 SENSITIVITY_FOLDER = "sensitivity"
 TIME_FORMAT = "%Y-%m-%dT%H%M%SZ"
 
+# The largest file the Workspace export (`databricks workspace export`) takes: 50 MiB, seen on
+# 2026-12-14 when it refused the 385 MB results zip ("exceeded max size (52428800 bytes)").
+WORKSPACE_EXPORT_LIMIT_BYTES = 50 * 1024 * 1024
+# The size a part of a zip is kept under, with room below the export's limit.
+PART_LIMIT_BYTES = 45 * 1024 * 1024
+# The bytes a zip spends on one entry beyond its compressed data and its name, counted twice for
+# the name: the local header (30) and the central directory record (46), rounded up for extras.
+ENTRY_OVERHEAD_BYTES = 160
+# The bytes that close a zip (the end of central directory records, zip64 ones included).
+END_OF_ZIP_BYTES = 100
+
 # The sensitivity analyses of the Test Methods, in its order: (folder name in the
 # sensitivity zip, title, patterns of paths from RESULTS_FOLDER).
 SENSITIVITY_ANALYSES = [
     ("01_segment_quality_filter", "Segment Quality Filter",
-     ["cohort_6_3*/*", "analysis_8_1/*", "analysis_8_1_box*/*"]),
+     ["cohort_6_3*/*", "analysis_8_1/*", "analysis_8_1_box*/*", "analysis_8_1_across_segment_quality_filters_comparison/*"]),
     ("02_durability_dosing_coverage", "Dosing Data Coverage in the Durability Analysis",
      ["analysis_8_7/*", "analysis_8_7_cov*/*"]),
     ("03_temporally_matched_comparator", "Temporally Matched Comparator",
@@ -113,13 +134,17 @@ SENSITIVITY_ANALYSES = [
     ("06_day_boundary", "Day Boundary",
      ["nma/analysis_11_6/*/*"]),
     ("07_daily_glucose_coverage", "Glucose Data Coverage on Each Day of the Window",
-     ["analysis_8_1_daily_coverage/*", "analysis_8_1/table_8_1a_*parametric.csv"]),
+     ["analysis_8_1_daily_coverage/*", "analysis_8_1_daily_glucose_coverage_comparison/*",
+      "analysis_8_1/table_8_1a_*parametric.csv"]),
     ("08_durability_loop_version", "Loop Version in the Durability Analysis",
      ["analysis_8_7_allversions/*", "analysis_8_7/table_8_7a_*"]),
     ("09_presets_matched_on_name_and_parameters", "Presets Matched on Name and Parameters",
      ["analysis_8_2/*by_config*", "analysis_8_2/table_8_2[bc]_*parametric.csv"]),
     ("10_time_zone_in_the_mitigation_check", "Time Zone in the Mitigation Check",
      ["analysis_ir_2/table_ir2[bcd]*"]),
+    ("11_pump_settings_criterion", "Pump Settings Criterion of the Transition Window",
+     ["analysis_8_1_no_settings_criterion/*", "analysis_8_1_settings_record_required/*", "analysis_8_1_pump_settings_comparison/*",
+      "analysis_8_1/table_8_1a_*parametric.csv", "analysis_8_1/table_8_1_settings_status.csv"]),
 ]
 
 
@@ -286,6 +311,100 @@ def write_zip(target, entries, index_text):
     return os.path.getsize(target)
 
 
+def compressed_size(source):
+    """The bytes the file `source` takes in a zip once deflated, compressed the way
+    zipfile.ZIP_DEFLATED compresses it (zlib's default level, a raw deflate stream)."""
+    compressor = zlib.compressobj(zlib.Z_DEFAULT_COMPRESSION, zlib.DEFLATED, -zlib.MAX_WBITS)
+    size = 0
+    with open(source, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            size += len(compressor.compress(block))
+    return size + len(compressor.flush())
+
+
+def plan_parts(entries, index_text, part_limit=None):
+    """Stage 4: the (source path, name in the zip) entries split into parts, in their order, so
+    that each part's zip stays under `part_limit` bytes (PART_LIMIT_BYTES when None). A file is
+    never split: one too large for any part is given a part of its own.
+
+    A file's room in a part is first taken as its size on disk plus a margin, which deflate
+    never passes. Only a file that would not fit on that reckoning is compressed once here to
+    learn its exact size, so most files are compressed once, when the zip is written."""
+    part_limit = PART_LIMIT_BYTES if part_limit is None else part_limit
+    index_bytes = len(index_text.encode("utf-8"))
+    empty_part = (index_bytes + index_bytes // 1000 + 64 + 2 * len(INDEX_NAME) + ENTRY_OVERHEAD_BYTES
+                  + END_OF_ZIP_BYTES)
+    parts, current, used = [], [], empty_part
+    for source, name in entries:
+        entry_bytes = 2 * len(name.replace(os.sep, "/").encode("utf-8")) + ENTRY_OVERHEAD_BYTES
+        on_disk = os.path.getsize(source)
+        room = on_disk + on_disk // 1000 + 64
+        if used + room + entry_bytes > part_limit:
+            room = compressed_size(source)
+        if current and used + room + entry_bytes > part_limit:
+            parts.append(current)
+            current, used = [], empty_part
+        current.append((source, name))
+        used += room + entry_bytes
+    parts.append(current)
+    return parts
+
+
+def part_path(target, number, count):
+    """The path of part `number` of `count` of the zip `target`: `target` itself when there is one part."""
+    if count == 1:
+        return target
+    stem, extension = os.path.splitext(target)
+    return f"{stem}_part{number:02d}of{count:02d}{extension}"
+
+
+def write_zip_parts(target, entries, index_text, part_limit=None):
+    """Write the entries as the zip `target`, or in parts when one zip would pass `part_limit`
+    bytes (plan_parts). Every part holds the index and its files under the names one zip would
+    give them. Returns [(path, bytes, files)] for each zip written, in order."""
+    parts = plan_parts(entries, index_text, part_limit)
+    written = []
+    for number, part in enumerate(parts, start=1):
+        path = part_path(target, number, len(parts))
+        size = write_zip(path, part, index_text)
+        written.append((path, size, len(part)))
+        if size > WORKSPACE_EXPORT_LIMIT_BYTES:
+            print(f"[package] WARNING: {os.path.basename(path)} is {megabytes(size)}, over the "
+                  f"{megabytes(WORKSPACE_EXPORT_LIMIT_BYTES)} the Workspace export takes: one file in it "
+                  f"is that large; download it from the browser")
+    return written
+
+
+def zip_table(written):
+    """The index's closing table: each zip or part written, with its files and size."""
+    lines = ["", "## Zips in this folder", "",
+             "A zip written in parts (`_partNNofMM`) is complete only with every part: unzip them all into "
+             "one folder. Each part holds this index and no file of another part.", "",
+             "| Zip | Files | Size |", "|---|---|---|"]
+    lines += [f"| `{os.path.basename(path)}` | {files} | {megabytes(size)} |" for path, size, files in written]
+    return "\n".join(lines) + "\n"
+
+
+def write_package_zips(target, entries, index_text):
+    """The one-click drivers' package (run_insulin, run_exercise, run_insulin_and_exercise): the
+    zip `target`, whole or in parts, and the table of its zips added to the INDEX.md beside it.
+    Returns write_zip_parts's [(path, bytes, files)]."""
+    parts = write_zip_parts(target, entries, index_text)
+    with open(os.path.join(os.path.dirname(target), INDEX_NAME), "a", encoding="utf-8") as handle:
+        handle.write(zip_table(parts))
+    return parts
+
+
+def print_download(label, parts, result_count):
+    """The closing lines of a one-click driver's package: the size, and the file or files to download."""
+    print(f"[{label}] {result_count} result files, {megabytes(sum(size for _, size, _ in parts))}")
+    if len(parts) == 1:
+        print(f"[{label}] DOWNLOAD THIS ONE FILE: {parts[0][0]}")
+    else:
+        print(f"[{label}] DOWNLOAD THESE {len(parts)} FILES and unzip them all into one folder: "
+              + ", ".join(os.path.basename(path) for path, _, _ in parts))
+
+
 def megabytes(size):
     return f"{size / 1e6:.1f} MB"
 
@@ -319,15 +438,21 @@ def _package(results_folder, places, package_folder, bundle_folder, snapshot_fol
 
     result_entries = [(os.path.join(results_folder, path), os.path.join("results", path)) for path in taken]
     result_entries += [(os.path.join(fda_root, path), os.path.join("run_records", path.replace(os.sep, "__"))) for path in records]
-    written["analysis_results"] = os.path.join(package_folder, f"analysis_results_{stamp}.zip")
-    size = write_zip(written["analysis_results"], result_entries, index_text)
-    print(f"[package] {written['analysis_results']}: {len(taken)} result files, {megabytes(size)}")
+    # each zip is written whole or in parts; `written` names the paths of each, `zips` every zip with its size
+    zips = []
+
+    def write(key, name, entries, what):
+        parts = write_zip_parts(os.path.join(package_folder, f"{name}_{stamp}.zip"), entries, index_text)
+        written[key] = [path for path, _, _ in parts]
+        zips.extend(parts)
+        print(f"[package] {name}_{stamp}: {len(entries)} {what}, {megabytes(sum(size for _, size, _ in parts))}"
+              + (f", in {len(parts)} parts" if len(parts) > 1 else ""))
+
+    write("analysis_results", "analysis_results", result_entries, "result files and records")
 
     sensitivity_entries = [(os.path.join(results_folder, path), os.path.join(SENSITIVITY_FOLDER, folder, path))
                            for folder, (_, files) in sensitivity.items() for path in files]
-    written["sensitivity_results"] = os.path.join(package_folder, f"sensitivity_results_{stamp}.zip")
-    size = write_zip(written["sensitivity_results"], sensitivity_entries, index_text)
-    print(f"[package] {written['sensitivity_results']}: {len(sensitivity_entries)} files, {megabytes(size)}")
+    write("sensitivity_results", "sensitivity_results", sensitivity_entries, "files")
     for folder, (title, files) in sensitivity.items():
         print(f"    {title}: " + (f"{len(files)} file(s), latest change {latest_change(results_folder, files)}"
                                  if files else "NOT FOUND"))
@@ -335,22 +460,30 @@ def _package(results_folder, places, package_folder, bundle_folder, snapshot_fol
     if os.path.isdir(bundle_folder) and os.listdir(bundle_folder):
         bundle_entries = [(os.path.join(root, name), os.path.join("analysis_bundle", os.path.relpath(os.path.join(root, name), bundle_folder)))
                           for root, _, names in os.walk(bundle_folder) for name in sorted(names)]
-        written["analysis_bundle"] = os.path.join(package_folder, f"analysis_bundle_{stamp}.zip")
-        size = write_zip(written["analysis_bundle"], bundle_entries, index_text)
-        print(f"[package] {written['analysis_bundle']}: {len(bundle_entries)} files, {megabytes(size)}")
+        write("analysis_bundle", "analysis_bundle", bundle_entries, "files")
     else:
         print(f"[package] no analysis bundle at {bundle_folder}; run production_runs/export_analysis_bundle.py for one")
+
+    # the index beside the zips closes with the table of every zip and part
+    with open(os.path.join(package_folder, INDEX_NAME), "a", encoding="utf-8") as handle:
+        handle.write(zip_table(zips))
 
     for path, reason in left_out:
         print(f"[package] left out: {path} ({reason})")
     print(f"[package] snapshots to download as they are: {', '.join(snapshots) if snapshots else 'none found'}")
     print(f"[package] everything is in {package_folder}")
     missing = [title for title, files in sensitivity.values() if not files]
-    print(f"[package] DOWNLOAD THIS ONE FILE FOR THE REPORTS: {written['analysis_results']}")
-    print("[package] it holds every result file, the sensitivity analyses included; the other zips repeat part of it "
+    results_zips = written["analysis_results"]
+    if len(results_zips) == 1:
+        print(f"[package] DOWNLOAD THIS ONE FILE FOR THE REPORTS: {results_zips[0]}")
+    else:
+        print(f"[package] DOWNLOAD THESE {len(results_zips)} FILES FOR THE REPORTS and unzip them all into one folder: "
+              + ", ".join(os.path.basename(path) for path in results_zips))
+    print("[package] they hold every result file, the sensitivity analyses included; the other zips repeat part of them "
           "or hold staged data, and the reports do not need them"
-          + (f". NOT IN IT, never run: {', '.join(missing)}" if missing else ""))
-    return {"written": written, "taken": taken, "left_out": left_out, "sensitivity": sensitivity, "places": places}
+          + (f". NOT IN THEM, never run: {', '.join(missing)}" if missing else ""))
+    return {"written": written, "zips": zips, "taken": taken, "left_out": left_out, "sensitivity": sensitivity,
+            "places": places}
 
 
 if __name__ == "__main__":

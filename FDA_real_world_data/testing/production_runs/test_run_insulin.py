@@ -146,8 +146,8 @@ def test_the_package_takes_the_newest_insulin_results_and_leaves_out_identifiers
     assert sorted(result["taken"]) == [os.path.join(RESULT, "figure_8_2a_time_in_ranges.png"),
                                        os.path.join(RESULT, "table_8_2d_non_inferiority.csv")], result["taken"]
     assert [path for path, _ in result["left_out"]] == [os.path.join(RESULT, "per_user.csv")]
-    assert sorted(os.listdir(package_folder)) == sorted([run_insulin.INDEX_NAME, os.path.basename(result["zip"])])
-    with zipfile.ZipFile(result["zip"]) as archive:
+    assert sorted(os.listdir(package_folder)) == sorted([run_insulin.INDEX_NAME, os.path.basename(result["zips"][0])])
+    with zipfile.ZipFile(result["zips"][0]) as archive:
         names = archive.namelist()
         assert archive.read(f"results/{RESULT}/table_8_2d_non_inferiority.csv").decode() == "insulin_group,n\nnew,1\n"
         index = archive.read(run_insulin.INDEX_NAME).decode()

@@ -229,8 +229,8 @@ def test_the_package_takes_the_newest_results_of_both_pipelines():
                                               os.path.join("exercise", "analysis_8_1", "table_8_1b.csv")]), result["taken"]
     assert [path for path, _ in result["left_out"]] == [os.path.join("exercise", "analysis_8_3", "per_user.csv")]
     assert result["missing"] == [], result["missing"]
-    assert sorted(os.listdir(package_folder)) == sorted([both.INDEX_NAME, os.path.basename(result["zip"])])
-    with zipfile.ZipFile(result["zip"]) as archive:
+    assert sorted(os.listdir(package_folder)) == sorted([both.INDEX_NAME, os.path.basename(result["zips"][0])])
+    with zipfile.ZipFile(result["zips"][0]) as archive:
         names_ = archive.namelist()
         assert archive.read(f"results/{INSULIN}/table_a.csv").decode() == "class,n\nnew,1\n"
         index = archive.read(both.INDEX_NAME).decode()
@@ -249,7 +249,7 @@ def test_the_package_leaves_out_a_pipeline_whose_analyses_failed_and_names_one_w
     result = both.package_results(["insulin"], fda_root=root, package_folder=package_folder)
     assert all(path.startswith(INSULIN) for path in result["taken"]), result["taken"]
     assert [name for name, _ in result["missing"]] == ["exercise"], result["missing"]
-    with zipfile.ZipFile(result["zip"]) as archive:
+    with zipfile.ZipFile(result["zips"][0]) as archive:
         names_ = archive.namelist()
         index = archive.read(both.INDEX_NAME).decode()
     assert not any("exercise" in name for name in names_), names_

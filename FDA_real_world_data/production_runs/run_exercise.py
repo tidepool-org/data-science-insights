@@ -18,7 +18,7 @@ Steps:
   5. package        the results of the three analyses (outputs/exercise/analysis_8_1, _8_2, _8_3,
                     wherever they changed last) and this run's manifest, in one zip:
                     FDA_real_world_data/outputs/exercise_package/exercise_results_<time>.zip,
-                    THE ONE FILE TO DOWNLOAD. A CSV file with a column that looks like an
+                    THE ONE FILE TO DOWNLOAD (in parts over 45 MB, package_run_outputs.write_zip_parts). A CSV file with a column that looks like an
                     identifier is left out and named, by the full package's rule
                     (package_run_outputs.py).
 
@@ -59,6 +59,7 @@ if __name__ == "__main__":
         sys.modules.pop(_cached, None)
 
 import run_everything  # noqa: E402
+import run_forecast  # noqa: E402
 import run_log  # noqa: E402
 import run_progress  # noqa: E402
 
@@ -153,7 +154,7 @@ def package_index(taken, left_out, places, records, packaged_at):
 
 def package_exercise_results(fda_root=_FDA_ROOT, package_folder=PACKAGE_FOLDER, now=None):
     """Step 5's work: the exercise result folders, taken where they changed last, and the run
-    records, in one zip with its index. Returns the path of the zip and the files taken."""
+    records, in one zip with its index. Returns the paths of the zip or its parts and the files taken."""
     packager = run_everything.load_step_module(os.path.join("production_runs", "package_run_outputs.py"))
     now = now or dt.datetime.now(dt.timezone.utc)
     with tempfile.TemporaryDirectory() as merged:
@@ -172,12 +173,12 @@ def package_exercise_results(fda_root=_FDA_ROOT, package_folder=PACKAGE_FOLDER, 
         entries += [(os.path.join(fda_root, path), os.path.join("run_records", path.replace(os.sep, "__")))
                     for path in records]
         target = os.path.join(package_folder, f"{PACKAGE_NAME}_{now.strftime(packager.TIME_FORMAT)}.zip")
-        size = packager.write_zip(target, entries, index_text)
+        # one zip, or parts under the Workspace export's limit (package_run_outputs.write_zip_parts)
+        parts = packager.write_package_zips(target, entries, index_text)
     for path, reason in left_out:
         print(f"[run exercise] left out of the package: {path} ({reason})")
-    print(f"[run exercise] {len(taken)} result files, {packager.megabytes(size)}")
-    print(f"[run exercise] DOWNLOAD THIS ONE FILE: {target}")
-    return {"zip": target, "taken": taken, "left_out": left_out, "places": places}
+    packager.print_download("run exercise", parts, len(taken))
+    return {"zips": [path for path, _, _ in parts], "taken": taken, "left_out": left_out, "places": places}
 
 
 def run_package(spark):
@@ -215,6 +216,8 @@ def run(spark, steps=None, stop_when_tests_fail=STOP_WHEN_TESTS_FAIL, runners=No
               f"(the run of {earlier[-1]['started']})")
     else:
         print("[run exercise] no estimate of the total: no earlier run of these steps is recorded")
+    # The same total with the build steps taken from what this run will build (run_forecast.py).
+    run_forecast.announce_total(spark, _FDA_ROOT, progress, history_rows=history_rows, prefix="[run exercise] ")
     records, stopped = [], False
     for name in selected:
         if stopped:
