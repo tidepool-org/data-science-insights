@@ -165,10 +165,13 @@ def test_the_packager_takes_the_log_with_the_run_records():
 if __name__ == "__main__":
     # Inside a one-click run this file runs while that run's own recording is in progress. It is
     # set aside for the length of the tests, which each start their own on a temp folder, and put
-    # back afterwards; what the tests print still reaches it through the console.
+    # back afterwards; what the tests print still reaches it through the console. Its warnings hook is
+    # set aside too, so the warnings these tests raise on purpose are not counted in the run's summary.
     _outer = run_log.active()
+    _outer_warning_hook = warnings.showwarning
     if _outer is not None:
         delattr(sys, run_log.ACTIVE_ATTRIBUTE)
+        warnings.showwarning = _outer._showwarning
     try:
         run_tests([
             test_console_text_of_both_streams_is_kept_and_still_printed,
@@ -186,3 +189,4 @@ if __name__ == "__main__":
     finally:
         if _outer is not None:
             setattr(sys, run_log.ACTIVE_ATTRIBUTE, _outer)
+            warnings.showwarning = _outer_warning_hook

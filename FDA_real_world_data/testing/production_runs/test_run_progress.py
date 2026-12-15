@@ -106,6 +106,35 @@ def test_the_latest_duration_of_each_step_across_the_runs_of_a_driver():
     print("PASS: the latest duration of each step across the runs of one driver")
 
 
+def test_a_step_kept_in_the_earlier_run_is_taken_off_the_time_left_when_it_is_done():
+    """The earlier run records a step it kept as "<name> (kept)". In this run the same step is
+    done, and counted against the time of the open step, whether it is built or kept."""
+    with tempfile.TemporaryDirectory() as folder:
+        history = os.path.join(folder, "run_times.csv")
+        then = [0.0]
+        earlier = run_progress.RunProgress("driver:x", clock=lambda: then[0], history=history, emit=lambda line: None)
+        earlier.step("a")
+        earlier.mark_open_step_kept()
+        then[0] = 4.0                                         # a took 4 seconds, kept
+        earlier.step("b")
+        then[0] = 34.0                                        # b took 30 seconds, built
+        earlier.finish(announce=False)
+        assert [row["step"] for row in run_progress.read_history(history)] == ["a" + run_progress.KEPT_SUFFIX, "b"]
+        now = [0.0]
+        run = run_progress.RunProgress("driver:x", clock=lambda: now[0], history=history, emit=lambda line: None)
+        assert run._remaining_seconds() == 34.0
+        run.step("a")
+        now[0] = 1.0
+        assert run._remaining_seconds() == 33.0               # the open step counts against its earlier time
+        run.mark_open_step_kept()
+        assert run._remaining_seconds() == 33.0               # and still does once it is marked kept
+        run.step("b")
+        assert run._remaining_seconds() == 30.0               # a is done: its 4 seconds are off, whatever a took
+        now[0] = 11.0
+        assert run._remaining_seconds() == 20.0
+    print("PASS: a step kept in the earlier run is taken off the time left when it is done")
+
+
 OLD_HEADER = "run_started_utc,run_label,step_number,step,seconds,passed,steps_in_run"
 
 
@@ -243,6 +272,7 @@ if __name__ == "__main__":
     test_format_duration()
     test_status_estimate_history_and_summary()
     test_the_latest_duration_of_each_step_across_the_runs_of_a_driver()
+    test_a_step_kept_in_the_earlier_run_is_taken_off_the_time_left_when_it_is_done()
     test_the_source_marker_is_recorded_and_rows_without_one_read_the_raw_table()
     test_each_table_is_set_beside_its_latest_earlier_raw_source_build()
     test_the_runs_to_pay_back_are_computed_only_when_they_can_be()

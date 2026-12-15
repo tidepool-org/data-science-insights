@@ -191,6 +191,7 @@ class StandInSpark:
 
     def __init__(self, tables=()):
         self.versions = {table: 1 for table in tables}
+        self.contents = {}        # table -> the fingerprint stand_in_content gives for it
         self.statements = []
         self.catalog = self
         self.read = self          # spark.read, an unwatched part of the session
@@ -225,10 +226,17 @@ def stand_in_version(spark, table):
     return None, f"the history of {table} cannot be read"
 
 
+def stand_in_content(spark, table):
+    if table in spark.contents:
+        return spark.contents[table], None
+    return None, f"the content of {table} cannot be read"
+
+
 def a_run(project, spark, record, **switches):
     """One run's Reuse on a project, as a driver makes it: its own reader of the code."""
     lines = []
-    reuse = run_reuse.Reuse(spark, project.root, record, stand_in_version, "a test run", emit=lines.append, **switches)
+    reuse = run_reuse.Reuse(spark, project.root, record, stand_in_version, "a test run", emit=lines.append,
+                            content_of=stand_in_content, **switches)
     reuse.lines = lines
     return reuse
 
@@ -720,6 +728,209 @@ def test_a_build_that_cannot_be_watched_in_full_is_not_reused():
         assert any(why in outcome["reason"] for outcome in reuse.outcomes), name
 
 
+# ---------------------------------------------------------------------------
+# A build that cannot be kept, and the builds that read its table
+# ---------------------------------------------------------------------------
+
+NEVER_KEPT = '''
+import os
+
+CALLS = []
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def diagnosis(spark):
+    CALLS.append("diagnosis")
+    spark.sql("CREATE OR REPLACE TABLE dev.invented.diagnosis AS SELECT * FROM dev.invented.a_view")
+
+
+def cohort(spark):
+    CALLS.append("cohort")
+    spark.sql("CREATE OR REPLACE TABLE dev.invented.cohort AS SELECT * FROM dev.invented.diagnosis")
+
+
+def analysis(spark):
+    CALLS.append("analysis")
+    spark.table("dev.invented.cohort").collect()
+    os.makedirs(os.path.join(HERE, "outputs"), exist_ok=True)
+    with open(os.path.join(HERE, "outputs", "table.csv"), "w") as handle:
+        handle.write("a\\n1\\n")
+'''
+DIAGNOSIS = "dev.invented.diagnosis"
+
+
+def _run_never_kept(project, spark, record):
+    module = project.load("never_kept")
+    del module.CALLS[:]
+    reuse = a_run(project, spark, record)
+    for function in (module.diagnosis, module.cohort, module.analysis):
+        reuse.call(function, spark)
+    return reuse, list(module.CALLS)
+
+
+def test_a_build_that_cannot_be_kept_does_not_disturb_its_readers_when_its_content_is_unchanged():
+    project = Project(never_kept=NEVER_KEPT)
+    spark, record = StandInSpark(), run_reuse.MemoryRecord()
+    spark.contents[DIAGNOSIS] = "the same rows"
+    reuse, calls = _run_never_kept(project, spark, record)
+    assert calls == ["diagnosis", "cohort", "analysis"], calls
+    row = record.rows[f"never_kept{project.tag}.py:diagnosis()"]
+    assert "the history of dev.invented.a_view cannot be read" in row["not_reusable"]
+    assert json.loads(row["outputs"])["content"] == {DIAGNOSIS: {"fingerprint": "the same rows", "since": 1}}
+    # a build that can be kept takes no fingerprint
+    assert "content" not in json.loads(record.rows[f"never_kept{project.tag}.py:cohort()"]["outputs"])
+
+    # the table is rebuilt at a new version with the same content, run after run: its readers are kept
+    for version in (2, 3):
+        reuse, calls = _run_never_kept(project, spark, record)
+        assert calls == ["diagnosis"] and spark.versions[DIAGNOSIS] == version, (calls, spark.versions)
+        assert built(reuse) == [True, False, False]
+        assert f"{DIAGNOSIS} was rebuilt with the same content (read at version 1, now at {version})" in reuse.outcomes[1]["reason"]
+        assert any(f"{DIAGNOSIS} holds the same content as since version 1" in line for line in reuse.lines), reuse.lines
+        assert json.loads(record.rows[f"never_kept{project.tag}.py:diagnosis()"]["outputs"])["content"][DIAGNOSIS]["since"] == 1
+
+    # new content: every build below it runs, and the next run keeps them again
+    spark.contents[DIAGNOSIS] = "other rows"
+    reuse, calls = _run_never_kept(project, spark, record)
+    assert calls == ["diagnosis", "cohort", "analysis"], calls
+    assert f"{DIAGNOSIS} is at version 4, and the earlier build read version 1" in reuse.outcomes[1]["reason"]
+    assert any(f"{DIAGNOSIS} holds new content" in line for line in reuse.lines)
+    assert _run_never_kept(project, spark, record)[1] == ["diagnosis"]
+
+    # the table written by something else since its build: the content on record no longer vouches for it
+    spark.wrote(DIAGNOSIS)
+    reuse, calls = _run_never_kept(project, spark, record)
+    assert calls == ["diagnosis", "cohort", "analysis"], calls
+    assert _run_never_kept(project, spark, record)[1] == ["diagnosis"]
+
+    # no fingerprint can be taken: as before this rule, the readers are built on every run
+    del spark.contents[DIAGNOSIS]
+    for _ in (1, 2):
+        assert _run_never_kept(project, spark, record)[1] == ["diagnosis", "cohort", "analysis"]
+    assert json.loads(record.rows[f"never_kept{project.tag}.py:diagnosis()"]["outputs"])["content"] == {}
+
+
+def test_the_decision_keeps_a_reader_only_within_the_versions_of_the_same_content():
+    for content, kept in (((4, 3), True),       # the table holds at 4 what it has held since 3, read at 3
+                          ((4, 2), True),       # the same content since before the read
+                          ((4, 4), False),      # new content at 4
+                          ((5, 3), False),      # the record is of another version than the table is at
+                          (None, False)):       # no fingerprint on record
+        build, reason = run_reuse.decide(_recorded(), {"a.py:run": "h1", "a.py:LIMIT": "h2"},
+                                         lambda table: ({"dev.a.in": 4, "dev.a.out": 8}[table], None), lambda table: True,
+                                         {"outputs/in.csv": "f1", "outputs/out.csv": "f2"}.get,
+                                         same_content_since=lambda table: content if table == "dev.a.in" else None)
+        assert build is not kept, (content, reason)
+        if kept:
+            assert "dev.a.in was rebuilt with the same content (read at version 3, now at 4)" in reason, reason
+        else:
+            assert "dev.a.in is at version 4, and the earlier build read version 3" in reason, reason
+
+
+class _ColumnType:
+    def __init__(self, text):
+        self._text = text
+
+    def simpleString(self):  # noqa: N802  (the Spark name)
+        return self._text
+
+
+class _Column:
+    def __init__(self, name, type_text):
+        self.name, self.dataType = name, _ColumnType(type_text)
+
+
+class _TableOfRows:
+    """A session that answers the two things table_content asks: the columns, and the three numbers of the rows."""
+
+    def __init__(self, columns, numbers):
+        self.schema = self
+        self.fields = [_Column(name, type_text) for name, type_text in columns]
+        self._numbers = dict(zip(("n_rows", "hash_sum", "hash_xor"), numbers))
+        self.statements = []
+
+    def table(self, name):
+        return self
+
+    def sql(self, text):
+        self.statements.append(text)
+        return self
+
+    def collect(self):
+        return [self._numbers]
+
+
+def test_the_fingerprint_of_a_table_follows_its_columns_and_its_rows():
+    columns = [("user", "string"), ("odd`name", "int")]
+    session = _TableOfRows(columns, (3, "123456789012345678901", -42))
+    fingerprint, why = run_reuse.table_content(session, "dev.a.t")
+    assert why is None and len(fingerprint) == run_reuse.HASH_CHARACTERS
+    assert session.statements == ["SELECT COUNT(*) AS n_rows, SUM(CAST(xxhash64(`user`, `odd``name`) AS DECIMAL(38, 0))) AS hash_sum, "
+                                  "BIT_XOR(xxhash64(`user`, `odd``name`)) AS hash_xor FROM dev.a.t"], session.statements
+    assert run_reuse.table_content(_TableOfRows(columns, (3, "123456789012345678901", -42)), "dev.a.t")[0] == fingerprint
+    for other_columns, numbers in ((columns, (4, "123456789012345678901", -42)),
+                                   (columns, (3, "123456789012345678902", -42)),
+                                   (columns, (3, "123456789012345678901", -41)),
+                                   ([("user", "string"), ("odd`name", "bigint")], (3, "123456789012345678901", -42)),
+                                   ([("user", "string")], (3, "123456789012345678901", -42))):
+        assert run_reuse.table_content(_TableOfRows(other_columns, numbers), "dev.a.t")[0] != fingerprint, (other_columns, numbers)
+    assert run_reuse.table_content(_TableOfRows([], (0, "0", 0)), "dev.a.t") == (None, "the columns of dev.a.t cannot be read")
+
+    class Refuses:
+        def table(self, name):
+            raise PermissionError("no")
+
+    assert run_reuse.table_content(Refuses(), "dev.a.t") == (None, "the content of dev.a.t cannot be read (PermissionError)")
+
+
+HIDDEN_WRITE = '''
+CALLS = []
+
+
+def hidden_writer(spark):
+    CALLS.append("hidden_writer")
+    spark.read.wrote("dev.invented.hidden")       # written through a part of the session that is not watched
+
+
+def reader(spark):
+    CALLS.append("reader")
+    spark.sql("CREATE OR REPLACE TABLE dev.invented.read_it AS SELECT * FROM dev.invented.hidden")
+'''
+
+
+def test_a_build_that_could_not_be_watched_makes_every_table_version_be_read_again():
+    """A build recorded as not reusable may have written a table the watch did not see. A
+    version of that table read before the build (by an earlier decision, or by the estimate of
+    run_forecast.py, which reads every recorded table's version before the first build) must not
+    decide a later build."""
+    project = Project(hidden_write=HIDDEN_WRITE)
+    spark, record = StandInSpark(tables=["dev.invented.hidden"]), run_reuse.MemoryRecord()
+    module = project.load("hidden_write")
+
+    def a_run_of_both(before=None):
+        del module.CALLS[:]
+        reuse = a_run(project, spark, record)
+        if before is not None:
+            before(reuse)
+        for function in (module.hidden_writer, module.reader):
+            reuse.call(function, spark)
+        return list(module.CALLS)
+
+    assert a_run_of_both() == ["hidden_writer", "reader"]
+    reader_row = record.rows[f"hidden_write{project.tag}.py:reader()"]
+    assert "not watched" in record.rows[f"hidden_write{project.tag}.py:hidden_writer()"]["not_reusable"]
+    assert not reader_row["not_reusable"] and json.loads(reader_row["inputs"])["tables"] == {"dev.invented.hidden": 2}
+
+    def decide_the_reader_first(reuse):
+        # the reader is decided before the run's first build, as the estimate does: kept, on the version of that moment
+        build, _ = reuse.before_the_run()["decide"](reader_row, json.loads(reader_row["parts"]))
+        assert not build
+
+    # the writer runs again and writes the table unseen: the reader, decided afterwards, is built
+    assert a_run_of_both(before=decide_the_reader_first) == ["hidden_writer", "reader"]
+    assert json.loads(record.rows[f"hidden_write{project.tag}.py:reader()"]["inputs"])["tables"] == {"dev.invented.hidden": 3}
+
+
 def test_a_failed_build_leaves_no_record():
     project = Project(odd=NOT_WATCHABLE)
     spark, record = StandInSpark(), run_reuse.MemoryRecord()
@@ -972,6 +1183,10 @@ if __name__ == "__main__":
             test_a_table_or_file_written_since_is_built_again,
             test_the_arguments_of_a_call_make_it_its_own_build,
             test_a_build_that_cannot_be_watched_in_full_is_not_reused,
+            test_a_build_that_cannot_be_kept_does_not_disturb_its_readers_when_its_content_is_unchanged,
+            test_the_decision_keeps_a_reader_only_within_the_versions_of_the_same_content,
+            test_the_fingerprint_of_a_table_follows_its_columns_and_its_rows,
+            test_a_build_that_could_not_be_watched_makes_every_table_version_be_read_again,
             test_a_failed_build_leaves_no_record,
             test_a_forced_run_builds_and_records_and_reuse_off_does_neither,
             test_run_functions_are_called_through_the_record_wherever_they_are_held,

@@ -3,8 +3,8 @@
 A stub loader records which analysis file is loaded and how it is called;
 the test checks the run order, the build suffixes handed to each analysis,
 the subset and build selection, the refusal of an unknown name, the analyses
-left out while their tables are not staged, and the manifest written with the
-code tree's hash.
+left out while their tables are not staged (the comparison across the window
+builds among them), and the manifest written with the code tree's hash.
 """
 
 import json
@@ -123,6 +123,55 @@ def test_the_exercise_analyses_are_left_out_and_recorded_until_their_tables_are_
     print("PASS: the exercise analyses are left out and recorded until their tables are staged")
 
 
+def test_the_comparison_across_window_builds_is_left_out_and_recorded_until_every_build_is_staged():
+    name = "8-1-segment-quality-filter-comparison"
+    file, argument = next((f, a) for n, f, a in driver.TRANSITION_SENSITIVITY_ANALYSES if n == name)
+    assert argument == {"comparison": "segment_quality_filter"}, argument
+    assert driver.SENSITIVITY_ANALYSES_ACROSS_WINDOW_BUILDS == {name: ["", "_box070", "_box090"]}
+    asked = []
+
+    def only_the_primary_is_staged(spark, suffix):
+        asked.append(suffix)
+        return suffix == ""
+
+    calls = []
+    with tempfile.TemporaryDirectory() as scratch:
+        # the Run button's window builds, the variants not staged: the comparison is left out, the others run
+        manifest = driver.run(StubSpark(), load=make_loader(calls), manifest_path=os.path.join(scratch, "outputs", "m.json"),
+                              boxes=[""], analyses=["11-7", "8-1-daily-glucose-coverage-comparison", name, "ir-2"],
+                              window_is_staged=only_the_primary_is_staged)
+        # a run that does not select it never asks
+        driver.run(StubSpark(), load=make_loader([]), manifest_path=os.path.join(scratch, "outputs", "n.json"),
+                   analyses=["11-7"], window_is_staged=only_the_primary_is_staged)
+        # staged, it runs once whatever the window builds selected, with no build of its own
+        staged_calls = []
+        staged = driver.run(StubSpark(), load=make_loader(staged_calls), manifest_path=os.path.join(scratch, "outputs", "s.json"),
+                            boxes=[""], analyses=[name])
+    assert manifest["analyses_not_staged"] == [name], manifest["analyses_not_staged"]
+    assert asked == ["", "_box070", "_box090"], "each build it reads is looked up once, and only when it is selected"
+    assert [(f, k) for f, k in calls[:2]] == [
+        (driver.TRANSITION_ANALYSES[1][1], {"suffix": "", "coverage_rule": "daily"}),
+        (file, {"suffix": "", "comparison": "daily_glucose_coverage"})], calls
+    assert calls[2][0].startswith("analysis_ir-2") and len(calls) == 3, "the analyses around it still run"
+    assert [line["analysis"] for line in manifest["runs"]] == ["11-7", "8-1-daily-glucose-coverage-comparison", "ir-2"]
+    assert staged_calls == [(file, {"suffix": "", "comparison": "segment_quality_filter"})], staged_calls
+    assert staged["analyses_not_staged"] == [] and [line["build"] for line in staged["runs"]] == [""]
+    # a build is staged when both tables the transition loader reads exist
+    for table in driver.WINDOW_BUILD_TABLES:
+        missing_one = type("Catalog", (), {"tableExists": lambda self, found, table=table: found != table.format(suffix="_box090")})()
+        spark = type("Spark", (), {"catalog": missing_one})()
+        assert not driver.window_build_is_staged(spark, "_box090") and driver.window_build_is_staged(spark, ""), table
+    assert driver.window_build_is_staged(StubSpark(), "_box070")
+    # the builds the driver looks up are the builds the comparison's analyses name
+    module = driver.load_analysis(file)
+    named = module.builds_named(module.COMPARISONS[argument["comparison"]]["analyses"])
+    assert sorted(named) == sorted(driver.SENSITIVITY_ANALYSES_ACROSS_WINDOW_BUILDS[name]), named
+    for other, other_file, other_argument in driver.TRANSITION_SENSITIVITY_ANALYSES:
+        if other_file == file and other != name:
+            assert module.builds_named(module.COMPARISONS[other_argument["comparison"]]["analyses"]) == [], other
+    print("PASS: the comparison across the window builds is left out and recorded until every build is staged")
+
+
 def test_default_run_order_and_manifest():
     calls = []
     with tempfile.TemporaryDirectory() as scratch:
@@ -140,6 +189,13 @@ def test_default_run_order_and_manifest():
         # the comparison of the dosing strategies a second time, with every day of the window at the day floor
         assert calls[len(transition)] == (transition[1], {"suffix": "", "coverage_rule": "daily"}), calls[len(transition)]
         assert manifest["runs"][len(transition)]["analysis"] == "11-7" and manifest["runs"][len(transition)]["build"] == ""
+        # the comparisons in figures come after the repetitions they draw, each once with the primary build's suffix
+        comparisons = [(f, k) for f, k in calls if f == "analysis_8-1_sensitivity_comparison.py"]
+        assert comparisons == [("analysis_8-1_sensitivity_comparison.py", {"suffix": "", "comparison": name})
+                               for name in ("pump_settings", "daily_glucose_coverage", "segment_quality_filter")], comparisons
+        assert [n for n, _, _ in driver.TRANSITION_SENSITIVITY_ANALYSES] == [
+            "11-7", "8-1-no-settings-criterion", "8-1-settings-record-required", "8-1-pump-settings-comparison",
+            "8-1-daily-glucose-coverage-comparison", "8-1-segment-quality-filter-comparison"]
         assert files[0].startswith("analysis_6-3a"), "the flow tables come first"
         assert all(k == {"suffix": ""} for f, k in calls[:len(transition)]), "the primary build only by default"
         durability = [k for f, k in calls if f == driver.DURABILITY_ANALYSIS[1]]
@@ -227,6 +283,7 @@ if __name__ == "__main__":
     test_a_durability_build_that_is_not_staged_is_left_out_and_recorded()
     test_the_insulin_analysis_is_left_out_and_recorded_until_its_tables_are_staged()
     test_the_exercise_analyses_are_left_out_and_recorded_until_their_tables_are_staged()
+    test_the_comparison_across_window_builds_is_left_out_and_recorded_until_every_build_is_staged()
     test_a_held_back_analysis_runs_last_when_named()
     test_build_and_analysis_selection()
     test_cli_spelling()

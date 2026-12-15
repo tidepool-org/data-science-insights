@@ -270,7 +270,7 @@ class RunProgress:
     steps when it is known up front."""
 
     def __init__(self, label, total=None, clock=time.monotonic, history=None, emit=print, now=None, estimates=None,
-                 device_data_source=""):
+                 device_data_source="", forecast=None):
         self.label = label
         # Which device-data source the run read, recorded on each of its rows: a staging run
         # passes SOURCE_RAW or SOURCE_LOOP_USER_RECORDS, and every other run leaves it empty.
@@ -284,9 +284,11 @@ class RunProgress:
         # The durations the estimate is drawn from: the latest earlier run of this label, and
         # the caller's own estimates when there is none.
         self._previous = earlier[-1]["steps"] if earlier else dict(estimates or {})
+        self._units = {}          # step name -> the builds decided in it (note_units)
         self._previous_total = earlier[-1]["total"] if earlier else None
         if self.total is None and self._previous:
             self.total = len(self._previous)
+        self.use_forecast(forecast)
         self._started = clock()
         self._steps = []          # (name, seconds, ok), in run order
         self._open = None         # (name, start time, announced)
@@ -312,6 +314,32 @@ class RunProgress:
             key, started, announced = self._open
             self._open = (key + KEPT_SUFFIX, started, announced)
 
+    def use_forecast(self, seconds_by_step):
+        """Take the time left from `seconds_by_step`, the time each step is expected to take in
+        this run given what the run will build (run_forecast.py), in place of the earlier run's
+        durations. The number of steps is left as it was. Nothing changes when it is empty."""
+        if seconds_by_step:
+            self._previous = dict(seconds_by_step)
+
+    def note_units(self, units):
+        """Note the builds decided in the open step, as Reuse.units_since_mark() gives them
+        ({build: {code file: hash}}), for the step map the next run's estimate reads (run_forecast.py)."""
+        if self._open is not None and units:
+            key = self._open[0]
+            key = key[:-len(KEPT_SUFFIX)] if key.endswith(KEPT_SUFFIX) else key
+            self._units.setdefault(key, {}).update(units)
+
+    def _write_step_units(self):
+        """Add this run's steps to the step map. A failure is said in one line and changes nothing else."""
+        if not self._units:
+            return
+        try:
+            import run_forecast
+            run_forecast.write_step_units(self.label, self._run_started_utc, self._units,
+                                          path=run_forecast.step_units_path(self._history))
+        except Exception as error:  # noqa: BLE001  (the map only feeds the next run's estimate)
+            self._emit(f"  the step map of this run was not written ({type(error).__name__}: {error})")
+
     def end_step(self, ok=True):
         """Close the open step and return its seconds (None when no step is open)."""
         if self._open is None:
@@ -330,9 +358,15 @@ class RunProgress:
         done = {name[:-len(KEPT_SUFFIX)] if name.endswith(KEPT_SUFFIX) else name for name, _, _ in self._steps}
         open_elapsed = 0.0 if self._open is None else self._clock() - self._open[1]
         if self._previous:
-            left = sum(seconds for name, seconds in self._previous.items() if name not in done)
-            if self._open is not None and self._open[0] in self._previous:
-                left -= min(open_elapsed, self._previous[self._open[0]])
+            # the earlier run's steps under the names they are built under too: a step it kept is
+            # recorded as "<name> (kept)" and is the same step as "<name>" in this run
+            previous = {(name[:-len(KEPT_SUFFIX)] if name.endswith(KEPT_SUFFIX) else name): seconds
+                        for name, seconds in self._previous.items()}
+            left = sum(seconds for name, seconds in previous.items() if name not in done)
+            open_name = None if self._open is None else (
+                self._open[0][:-len(KEPT_SUFFIX)] if self._open[0].endswith(KEPT_SUFFIX) else self._open[0])
+            if open_name in previous:
+                left -= min(open_elapsed, previous[open_name])
             return max(0.0, left)
         if self.total is not None and self._steps:
             mean = sum(seconds for _, seconds, _ in self._steps) / len(self._steps)
@@ -372,6 +406,7 @@ class RunProgress:
         self.end_step()
         total = self._clock() - self._started
         recorded_at = self._append_history() if self._steps else None
+        self._write_step_units()
         slowest = sorted(((name, seconds) for name, seconds, _ in self._steps), key=lambda pair: -pair[1])
         against = "" if self._previous_total is None else f" (the previous run: {format_duration(self._previous_total)})"
         if announce and self._steps:

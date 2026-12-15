@@ -13,7 +13,8 @@ Steps:
   5. output_checks         testing/run_all_tests.py on OUTPUT_CHECK_FOLDERS only: the cross-checks, which
                            recompute published values from the staged data, and the traceability panel.
   6. package_outputs       production_runs/package_run_outputs.py: the results of the run gathered into
-                           outputs/run_package/. analysis_results_<time>.zip is the one file to download:
+                           outputs/run_package/. analysis_results_<time>.zip is the one file to download
+                           (in parts _partNNofMM when it passes 45 MB, the Workspace export's limit):
                            it holds every result the reports read.
 
 From 2026-12-07 to the fix of NMA decision D58 the same day, the PLN-1008 analyses ran on the
@@ -67,6 +68,7 @@ _FDA_ROOT = os.path.dirname(_HERE)
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
+import run_forecast  # noqa: E402
 import run_log  # noqa: E402
 import run_progress  # noqa: E402
 
@@ -260,6 +262,8 @@ def run(spark, steps=None, stop_when_tests_fail=STOP_WHEN_TESTS_FAIL, runners=No
               + (f"; no estimate for {', '.join(without)}, which the total leaves out" if without else ""))
     else:
         print("[run everything] no estimate of the total: no earlier run is recorded")
+    # The same total with the two build steps taken from what this run will build (run_forecast.py).
+    run_forecast.announce_total(spark, _FDA_ROOT, progress, history_rows=history_rows, prefix="[run everything] ")
     records, stopped = [], False
     for name in selected:
         if stopped:

@@ -9,6 +9,26 @@ Runs, in this order, each analysis owning and wiping its output folder:
     11-7   the comparison of the dosing strategies (8-1) with the day coverage
            requirement on every day of the window (Test Methods Section 11.7);
            written to outputs/analysis_8_1_daily_coverage beside 8-1's folder
+    8-1-no-settings-criterion, 8-1-settings-record-required
+           the same comparison under the two pump-settings sensitivity rules
+           (MC, 2026-12-10): the windows admitted whatever their pump settings,
+           guardrail violations included, and only the windows with a settings
+           record in effect; written to outputs/analysis_8_1_no_settings_criterion
+           and outputs/analysis_8_1_settings_record_required
+    8-1-pump-settings-comparison
+           the primary comparison and those two repetitions in one set of figures
+           (MC, 2026-12-10); written to outputs/analysis_8_1_pump_settings_comparison
+    8-1-daily-glucose-coverage-comparison
+           the primary comparison and the 11-7 repetition in the same set of figures
+           (the report's Appendix A.7); written to
+           outputs/analysis_8_1_daily_glucose_coverage_comparison
+  once, on every window build together
+    8-1-segment-quality-filter-comparison
+           the comparison on the 0.70, 0.80 (primary), and 0.90 window builds in the
+           same set of figures (the report's Appendix A.1); it reads the three builds'
+           tables itself, whatever --boxes selects, and is left out and recorded while
+           a window build is not staged; written to
+           outputs/analysis_8_1_across_segment_quality_filters_comparison
   per durability coverage build (--coverages; every one by default)
     8-7    adoption durability
   once
@@ -69,6 +89,7 @@ for path in (_HERE, _ANALYSIS_DIR):
     if path not in sys.path:
         sys.path.insert(0, path)
 
+import run_forecast  # noqa: E402
 import run_progress  # noqa: E402
 import run_reuse  # noqa: E402
 import tree_manifest  # noqa: E402
@@ -88,10 +109,25 @@ TRANSITION_ANALYSES = [
 ]
 # The sensitivity analyses of the transition comparison that are a second run of an
 # analysis with one argument changed: (name, file, the argument). Each runs once, on the
-# primary window build, and writes to its own output folder.
+# primary window build, and writes to its own output folder. The one exception reads every
+# window build (SENSITIVITY_ANALYSES_ACROSS_WINDOW_BUILDS, below).
 TRANSITION_SENSITIVITY_ANALYSES = [
     # Test Methods Section 11.7 (NMA decisions D33 and D38): every day of the window at the day floor
     ("11-7", TRANSITION_ANALYSES[1][1], {"coverage_rule": "daily"}),
+    # The pump-settings criterion of the window (MC, 2026-12-10), bracketed: the settings not
+    # read, so the windows with a guardrail violation are admitted; and a settings record in
+    # effect required, so the windows whose settings were never read are left out
+    ("8-1-no-settings-criterion", TRANSITION_ANALYSES[1][1], {"settings_rule": "no_criterion"}),
+    ("8-1-settings-record-required", TRANSITION_ANALYSES[1][1], {"settings_rule": "record_required"}),
+    # The primary comparison beside those two repetitions, in figures (MC, 2026-12-10); it reads
+    # the three cohorts itself and no output of the runs above
+    ("8-1-pump-settings-comparison", "analysis_8-1_sensitivity_comparison.py", {"comparison": "pump_settings"}),
+    # The primary comparison beside the 11-7 repetition, in the same figures (the report's
+    # Appendix A.7); it reads the two cohorts itself
+    ("8-1-daily-glucose-coverage-comparison", "analysis_8-1_sensitivity_comparison.py", {"comparison": "daily_glucose_coverage"}),
+    # The comparison on the three window builds, in the same figures (the report's Appendix A.1);
+    # it reads the cohort of each build itself, so it runs once and not per build
+    ("8-1-segment-quality-filter-comparison", "analysis_8-1_sensitivity_comparison.py", {"comparison": "segment_quality_filter"}),
 ]
 DURABILITY_ANALYSIS = ("8-7", "analysis_8-7_autobolus_adoption_durability.py")
 STABLE_ANALYSIS = ("8-6", "analysis_8-6_socioeconomic_subgroup_analysis.py")
@@ -160,6 +196,20 @@ COVERAGE_SUFFIXES = ["", "_cov070", "_cov090", "_allversions"]
 DEFAULT_BOXES = [""]
 PROD_TOKEN = "prod"
 ALL_TOKEN = "all"
+# The sensitivity analyses that read the tables of more window builds than the primary one, each
+# with the builds it reads. Such an analysis runs whatever window builds the run selects, because
+# it reads the builds' staged tables and no output of this run. The variant builds are staged
+# only when the staging driver is asked for them, so until every build it reads is staged the
+# analysis is left out and recorded, as the insulin class analysis is.
+SENSITIVITY_ANALYSES_ACROSS_WINDOW_BUILDS = {
+    "8-1-segment-quality-filter-comparison": list(BOX_SUFFIXES),
+}
+# The tables of a window build that those analyses read (the transition loader's two tables,
+# analysis/utils/data_loading.py load_transition_endpoints), by suffix.
+WINDOW_BUILD_TABLES = [
+    "dev.fda_510k_rwd.transition_cohort{suffix}",
+    "dev.fda_510k_rwd.glycemic_endpoints_transition{suffix}",
+]
 
 MANIFEST_PATH = os.path.join("outputs", "run_manifest.json")
 # The schema whose record of earlier builds decides whether an analysis runs again (run_reuse.py).
@@ -204,6 +254,11 @@ def durability_build_is_staged(spark, suffix):
     return spark.catalog.tableExists(DURABILITY_TABLE.format(suffix=suffix))
 
 
+def window_build_is_staged(spark, suffix):
+    """Whether every table of WINDOW_BUILD_TABLES exists for a window build (2026-12-10)."""
+    return all(spark.catalog.tableExists(table.format(suffix=suffix)) for table in WINDOW_BUILD_TABLES)
+
+
 def insulin_tables_are_staged(spark):
     """Whether every table of RFAI_STAGED_TABLES exists (2026-12-05)."""
     return all(spark.catalog.tableExists(table) for table in RFAI_STAGED_TABLES)
@@ -216,7 +271,7 @@ def exercise_tables_are_staged(spark):
 
 def run(spark, boxes=None, coverages=None, analyses=None, load=load_analysis, manifest_path=MANIFEST_PATH,
         is_staged=durability_build_is_staged, insulin_is_staged=insulin_tables_are_staged,
-        exercise_is_staged=exercise_tables_are_staged, reuse=None):
+        exercise_is_staged=exercise_tables_are_staged, window_is_staged=window_build_is_staged, reuse=None):
     """Run the selected analyses on the selected builds and write the manifest.
 
     `boxes` and `coverages` are lists of suffixes ("" the primary) or None
@@ -255,9 +310,21 @@ def run(spark, boxes=None, coverages=None, analyses=None, load=load_analysis, ma
             print(f"[production analyses] 8-7 on coverage build {suffix or PROD_TOKEN} LEFT OUT: "
                   f"{DURABILITY_TABLE.format(suffix=suffix)} is not staged (run the staging driver's durability step)")
     analyses_not_staged = []
+    # An analysis across window builds needs every build it reads; the builds are looked up
+    # only when the analysis is selected.
+    for name, builds_read in SENSITIVITY_ANALYSES_ACROSS_WINDOW_BUILDS.items():
+        if name not in analyses:
+            continue
+        builds_not_staged = [suffix for suffix in builds_read if not window_is_staged(spark, suffix)]
+        if builds_not_staged:
+            analyses_not_staged = analyses_not_staged + [name]
+            print(f"[production analyses] {name} LEFT OUT: window build(s) "
+                  f"{', '.join(suffix or PROD_TOKEN for suffix in builds_not_staged)} not staged, a table of "
+                  f"{[table.format(suffix=suffix) for suffix in builds_not_staged for table in WINDOW_BUILD_TABLES]} "
+                  f"is missing (run the staging driver's transition step with --boxes {ALL_TOKEN})")
     rfai_selected = [name for name, _ in RFAI_ANALYSES if name in analyses]
     if rfai_selected and not insulin_is_staged(spark):
-        analyses_not_staged = rfai_selected
+        analyses_not_staged = analyses_not_staged + rfai_selected
         print(f"[production analyses] {', '.join(rfai_selected)} LEFT OUT: a table of {RFAI_STAGED_TABLES} "
               f"is not staged (run the staging driver's insulin step)")
     exercise_selected = [name for name, _ in EXERCISE_ANALYSES if name in analyses]
@@ -266,7 +333,7 @@ def run(spark, boxes=None, coverages=None, analyses=None, load=load_analysis, ma
         print(f"[production analyses] {', '.join(exercise_selected)} LEFT OUT: a table of {EXERCISE_STAGED_TABLES} "
               f"is not staged (run the staging driver's exercise step)")
     planned = (len(boxes) * sum(1 for name, _ in TRANSITION_ANALYSES if name in analyses)
-               + sum(1 for name, _, _ in TRANSITION_SENSITIVITY_ANALYSES if name in analyses)
+               + sum(1 for name, _, _ in TRANSITION_SENSITIVITY_ANALYSES if name in analyses and name not in analyses_not_staged)
                + (len(coverages) if DURABILITY_ANALYSIS[0] in analyses else 0)
                + (1 if STABLE_ANALYSIS[0] in analyses else 0)
                + sum(1 for name, _ in INTERACTIVE_REVIEW_ANALYSES + NMA_ANALYSES if name in analyses)
@@ -274,12 +341,15 @@ def run(spark, boxes=None, coverages=None, analyses=None, load=load_analysis, ma
     progress = run_progress.RunProgress("production_analyses:" + ",".join(analyses), total=planned)
     if reuse is None:
         reuse = run_reuse.for_run(spark, _FDA_ROOT, CATALOG, f"production analyses {started.isoformat(timespec='seconds')}")
+    # The earlier run's times, added over what this run will build and what it will keep (run_forecast.py).
+    run_forecast.announce(reuse, progress, prefix="[production analyses] ")
 
     def run_analysis(name, build, entry, **arguments):
         """Run one analysis on one build unless the record shows it need not run, and add its
         line to the manifest. A kept analysis's line carries when and by which run it was built."""
         reuse.call(entry, spark, **arguments)
         outcome = reuse.outcomes[-1]
+        run_forecast.note(progress, reuse, [outcome])      # the build this step held, for the next run's estimate
         if not outcome["built"]:
             progress.mark_open_step_kept()
         line = {"analysis": name, "build": build, "seconds": round(progress.end_step(), 1)}
@@ -296,11 +366,15 @@ def run(spark, boxes=None, coverages=None, analyses=None, load=load_analysis, ma
             print("=" * 72)
             run_analysis(name, suffix, load(filename).run_in_databricks, suffix=suffix)
     for name, filename, argument in TRANSITION_SENSITIVITY_ANALYSES:
-        if name not in analyses:
+        if name not in analyses or name in analyses_not_staged:
             continue
+        builds_read = SENSITIVITY_ANALYSES_ACROSS_WINDOW_BUILDS.get(name, [""])
         print("=" * 72)
-        progress.step(f"[production analyses] {name} on the primary window build")
+        progress.step(f"[production analyses] {name} on "
+                      + ("the primary window build" if builds_read == [""]
+                         else f"the window builds {', '.join(suffix or PROD_TOKEN for suffix in builds_read)}"))
         print("=" * 72)
+        # an analysis across window builds names its builds itself and takes no suffix of its own
         run_analysis(name, "", load(filename).run_in_databricks, suffix="", **argument)
     if DURABILITY_ANALYSIS[0] in analyses:
         for suffix in coverages:

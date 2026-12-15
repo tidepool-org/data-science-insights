@@ -22,6 +22,13 @@ What is done
   hash on record, and every table and file it wrote is still as that build left it. Otherwise
   it runs, and the line printed says what changed.
 
+  A build that can never be kept (below) would otherwise make every build that reads its
+  table run again on every run, because each build of it gives the table a new version. So
+  after such a build a fingerprint of each table it wrote is taken (its columns and its
+  rows, in any order) and recorded with the oldest version of the table since which each
+  build of it left that same content, with no other write in between. A build that read the
+  table at that version or later is kept although the version has moved on.
+
   While a build runs it is watched, so nothing has to be declared: the tables named in the SQL
   it sends and in spark.table(), the tables it writes with CREATE TABLE or saveAsTable, and
   the files of this project it opens (Python's audit hook for file opens). A build that cannot
@@ -33,12 +40,13 @@ What is produced
   dev.fda_510k_rwd.run_reuse_record, one row per build that ran: the call, the hash of each
   part of its code, the tables and files it read and wrote with their versions and hashes,
   when it was built and by which run, and why it is not reusable when it is not. No row holds
-  a user id or a count of users.
+  a user id or a count of users; a content fingerprint is a short hash, of no use for reading
+  a row back.
 
 Limits
   A table's version is that of its latest data-changing operation (export_loop_user_records.
   latest_data_version), so a rebuilt input counts as changed even when its rows came out the
-  same. A file read by a library that opens it outside Python (none does today) is not seen.
+  same, except the table of a build that cannot be kept (above). A file read by a library that opens it outside Python (none does today) is not seen.
   A function reached only through a name built at run time (getattr with a computed name) is
   not seen; a file of this project loaded while the build runs is seen as a file it read.
 
@@ -638,6 +646,29 @@ class TableVersions:
     def forget(self, table):
         self._known.pop(table, None)
 
+    def forget_all(self):
+        """Forget every version read so far, so each is read again when next asked for: after a
+        build that could not be watched in full, which may have written a table unseen."""
+        self._known.clear()
+
+
+def table_content(spark, table):
+    """A fingerprint of a table's columns and rows, whatever the order of the rows, as
+    (fingerprint, why). The fingerprint is None when it cannot be taken, and `why` says so.
+
+    Reads the whole table once: the number of rows, and the sum and the exclusive-or of a
+    64-bit hash of each row. No value of a row leaves Spark."""
+    try:
+        columns = [[field.name, field.dataType.simpleString()] for field in spark.table(table).schema.fields]
+        if not columns:
+            return None, f"the columns of {table} cannot be read"
+        hashed = "xxhash64(" + ", ".join("`" + name.replace("`", "``") + "`" for name, _ in columns) + ")"
+        row = spark.sql(f"SELECT COUNT(*) AS n_rows, SUM(CAST({hashed} AS DECIMAL(38, 0))) AS hash_sum, "
+                        f"BIT_XOR({hashed}) AS hash_xor FROM {table}").collect()[0]
+        return short_hash([columns, int(row["n_rows"]), str(row["hash_sum"]), str(row["hash_xor"])]), None
+    except Exception as error:  # noqa: BLE001  (no fingerprint means: the readers are built again, as before)
+        return None, f"the content of {table} cannot be read ({type(error).__name__})"
+
 
 class RecordTable:
     """The record of builds in a Delta table: read whole once, one row appended per build."""
@@ -681,10 +712,12 @@ class MemoryRecord:
 # The decision, and the call
 # ---------------------------------------------------------------------------
 
-def decide(recorded, parts, table_version, table_exists, file_hash_of, force=False):
+def decide(recorded, parts, table_version, table_exists, file_hash_of, force=False, same_content_since=None):
     """Whether a build runs, as (build, reason). No Spark of its own: `table_version(table)`
     gives (version, why), `table_exists(table)` a bool, `file_hash_of(relative path)` a hash
-    or None. `recorded` is the latest row of the record for this call, None when there is none."""
+    or None. `recorded` is the latest row of the record for this call, None when there is none.
+    `same_content_since(table)` gives (version, since) when the record shows the table holds,
+    at `version`, the content it has held since version `since`; None otherwise."""
     if force:
         return True, "a rebuild was forced (FORCE_REBUILD)"
     if recorded is None:
@@ -696,11 +729,16 @@ def decide(recorded, parts, table_version, table_exists, file_hash_of, force=Fal
         more = "" if len(changed) <= CHANGES_NAMED else f", and {len(changed) - CHANGES_NAMED} more"
         return True, f"changed since the earlier build: {', '.join(changed[:CHANGES_NAMED])}{more}"
     inputs, outputs = json.loads(recorded["inputs"]), json.loads(recorded["outputs"])
+    same_content = []
     for table, version in sorted(inputs["tables"].items()):
         current, why = table_version(table)
         if current is None:
             return True, why
         if current != version:
+            content = same_content_since(table) if same_content_since is not None else None
+            if content is not None and content[0] == current and version is not None and content[1] <= version <= current:
+                same_content.append(f"{table} was rebuilt with the same content (read at version {version}, now at {current})")
+                continue
             return True, f"{table} is at version {current}, and the earlier build read version {version}"
     for path, recorded_hash in sorted(inputs["files"].items()):
         if file_hash_of(path) != recorded_hash:
@@ -715,7 +753,8 @@ def decide(recorded, parts, table_version, table_exists, file_hash_of, force=Fal
         if file_hash_of(path) != recorded_hash:
             return True, f"{path}, which the earlier build wrote, has changed or is gone"
     read = len(inputs["tables"]) + len(inputs["files"])
-    return False, f"built {recorded['built_at_utc']} by {recorded['run']}; its code and its {read} input(s) are unchanged"
+    reason = f"built {recorded['built_at_utc']} by {recorded['run']}; its code and its {read} input(s) are unchanged"
+    return False, "; ".join([reason] + same_content)
 
 
 def unit_name(code_reader, function, arguments, keywords):
@@ -730,7 +769,7 @@ class Reuse:
     call of the run as {"unit", "built", "reason", "seconds", "built_at_utc", "run"}."""
 
     def __init__(self, spark, code_root, record, latest_data_version, run_label, enabled=True, force=False,
-                 emit=print, now=None, catalogs=KNOWN_CATALOGS):
+                 emit=print, now=None, catalogs=KNOWN_CATALOGS, content_of=table_content):
         self._spark = spark
         self._code_root = os.path.abspath(code_root)
         self._record = record
@@ -742,6 +781,8 @@ class Reuse:
         self._catalogs = catalogs
         self._code_reader = CodeReader(code_root)
         self._table_versions = TableVersions(spark, latest_data_version)
+        self._content_of = content_of
+        self._content_index = None     # {table: (version, since)} from the record; None when a row was added since
         self._recorded = None          # the record, read at the first call
         self._in_a_build = False
         self._mark = 0
@@ -775,7 +816,8 @@ class Reuse:
             build, reason = True, unreadable
         else:
             build, reason = decide(recorded, parts, self._table_versions.version, self._spark.catalog.tableExists,
-                                   lambda path: file_hash(os.path.join(self._code_root, path)), force=self._force)
+                                   lambda path: file_hash(os.path.join(self._code_root, path)), force=self._force,
+                                   same_content_since=self._same_content_since)
         if not build:
             self._emit(f"{LOG_LABEL} kept: {unit}\n{LOG_LABEL}       {reason}")
             self.outcomes.append({"unit": unit, "built": False, "reason": reason, "seconds": 0.0,
@@ -783,6 +825,10 @@ class Reuse:
             return None
         self._emit(f"{LOG_LABEL} building: {unit}\n{LOG_LABEL}       {reason}")
         watch = Watch(self._table_versions, self._catalogs)
+        # where the tables whose content is on record stand before the build, to tell afterwards
+        # whether anything but this build wrote them since its earlier build
+        content_before = {table: self._table_versions.version(table)[0]
+                          for table in (json.loads(recorded["outputs"]).get("content", {}) if recorded else {})}
         started = time.monotonic()
         self._in_a_build = True
         try:
@@ -791,11 +837,23 @@ class Reuse:
         finally:
             self._in_a_build = False
         seconds = time.monotonic() - started
-        row = self._row(unit, parts, watch, seconds, unreadable)
+        row = self._row(unit, parts, watch, seconds, unreadable, recorded, content_before)
         self._record.append(row)
         self._recorded[unit] = row
+        self._content_index = None
         if row["not_reusable"]:
+            # It may have written a table the watch did not see, and a version of that table read
+            # before it (by an earlier decision, or by the estimate of run_forecast.py) would keep
+            # a later build wrongly. Reading the versions again can only build more, never less.
+            self._table_versions.forget_all()
             self._emit(f"{LOG_LABEL}       recorded as not reusable: {row['not_reusable']}")
+        outputs = json.loads(row["outputs"])
+        for table, content in sorted(outputs.get("content", {}).items()):
+            if content["since"] != outputs["tables"][table]:
+                self._emit(f"{LOG_LABEL}       {table} holds the same content as since version {content['since']}: "
+                           "a build that read it since then is not built again for it")
+            else:
+                self._emit(f"{LOG_LABEL}       {table} holds new content, or its content is on record for the first time")
         for table, other in self._also_written_by(unit, row):
             self._emit(f"{LOG_LABEL}       note: {table} is also written by {other}; each build of one makes the other build again")
         self.outcomes.append({"unit": unit, "built": True, "reason": reason, "seconds": seconds,
@@ -834,6 +892,41 @@ class Reuse:
         """Remember where the list of outcomes stands (the driver calls this when a timed step opens)."""
         self._mark = len(self.outcomes)
 
+    def units_since_mark(self):
+        """code_files_of() the builds decided since mark(), kept or built. Read only."""
+        return self.code_files_of(self.outcomes[self._mark:])
+
+    def code_files_of(self, outcomes):
+        """{unit: {file: hash}} for the builds of `outcomes` (entries of self.outcomes): each
+        build's name on the record, with the hash, as the file is now, of each file of this
+        project that holds a part of its code. A build with no row on the record (reuse is off,
+        or its code could not be read) is left out. Read only; it is what the step map of
+        run_forecast.py keeps."""
+        hashes, found = {}, {}
+        for outcome in outcomes:
+            row = (self._recorded or {}).get(outcome["unit"])
+            if row is None:
+                continue
+            files = {part.split(".py:")[0] + ".py" for part in json.loads(row["parts"]) if ".py:" in part}
+            for file in files - set(hashes):
+                hashes[file] = file_hash(os.path.join(self._code_root, file))
+            found[outcome["unit"]] = {file: hashes[file] for file in sorted(files)}
+        return found
+
+    def before_the_run(self):
+        """What run_forecast.py reads before the first build, and nothing it can change the run
+        with: the record as this run reads it (not read at all when reuse is off), the reader of
+        the code, the two switches, the hash of a file of this project, and decide() on this
+        run's own table versions, so no table's history is read twice."""
+        if self.enabled and self._recorded is None:
+            self._recorded = self._record.read()
+        file_hash_of = lambda path: file_hash(os.path.join(self._code_root, path))   # noqa: E731
+        return {"recorded": dict(self._recorded or {}), "code_reader": self._code_reader, "enabled": self.enabled,
+                "force": self._force, "file_hash_of": file_hash_of,
+                "decide": lambda recorded, parts: decide(
+                    recorded, parts, self._table_versions.version, self._spark.catalog.tableExists, file_hash_of,
+                    force=self._force, same_content_since=self._same_content_since)}
+
     def all_kept_since_mark(self):
         """Whether at least one build was decided since mark() and every one of them was kept."""
         since = self.outcomes[self._mark:]
@@ -850,7 +943,42 @@ class Reuse:
 
     # -- the row a build leaves -----------------------------------------------
 
-    def _row(self, unit, parts, watch, seconds, unreadable):
+    def _same_content_since(self, table):
+        """(version, since) when the record shows `table` holds at `version` the content it has
+        held since version `since`; None when no build on record took its fingerprint, or when
+        more than one call on record writes the table."""
+        if self._content_index is None:
+            writers, index = {}, {}
+            for unit, row in self._recorded.items():
+                outputs = json.loads(row["outputs"])
+                for written, version in outputs["tables"].items():
+                    writers.setdefault(written, set()).add(unit)
+                    content = outputs.get("content", {}).get(written)
+                    if content is not None and version is not None:
+                        index[written] = (version, content["since"])
+            self._content_index = {written: found for written, found in index.items() if len(writers[written]) == 1}
+        return self._content_index.get(table)
+
+    def _content(self, tables_written, recorded, content_before):
+        """{table: {"fingerprint", "since"}} for the tables a build that cannot be kept just
+        wrote. `since` is the version just written, or, when the fingerprint is the one its
+        earlier build recorded and the table was not written in between, that build's `since`."""
+        earlier_outputs = json.loads(recorded["outputs"]) if recorded else {}
+        content = {}
+        for table, version in tables_written.items():
+            if version is None:
+                continue
+            fingerprint, _ = self._content_of(self._spark, table)
+            if fingerprint is None:
+                continue
+            earlier = earlier_outputs.get("content", {}).get(table)
+            unbroken = (earlier is not None and earlier["fingerprint"] == fingerprint
+                        and content_before.get(table) is not None
+                        and content_before[table] == earlier_outputs["tables"].get(table))
+            content[table] = {"fingerprint": fingerprint, "since": earlier["since"] if unbroken else version}
+        return content
+
+    def _row(self, unit, parts, watch, seconds, unreadable, recorded=None, content_before=None):
         """The record row of a build that just ran, from what was watched."""
         why_not = [unreadable] if unreadable else []
         why_not += watch.not_followed
@@ -872,10 +1000,14 @@ class Reuse:
         files_read = {path: digest for path, digest in self._project_files(watch.files_read - watch.files_written).items()}
         if not tables_written and not files_written:
             why_not.append("it wrote no table and no file of this project that the record can check")
+        outputs = {"tables": tables_written, "files": files_written}
+        if why_not and tables_written:
+            # a build that cannot be kept: record what its tables hold, so their readers can be
+            outputs["content"] = self._content(tables_written, recorded, content_before or {})
         return {
             "unit": unit, "parts": json.dumps(parts, sort_keys=True),
             "inputs": json.dumps({"tables": tables_read, "files": files_read}, sort_keys=True),
-            "outputs": json.dumps({"tables": tables_written, "files": files_written}, sort_keys=True),
+            "outputs": json.dumps(outputs, sort_keys=True),
             "built_at_utc": self._now().isoformat(timespec="seconds"), "run": self._run_label,
             "seconds": float(seconds), "not_reusable": "; ".join(dict.fromkeys(why_not)),
         }

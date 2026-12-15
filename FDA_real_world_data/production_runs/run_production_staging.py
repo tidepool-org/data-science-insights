@@ -151,6 +151,7 @@ import export_transition_cohort  # noqa: E402
 import export_transition_insulin_cohort  # noqa: E402
 import export_user_diagnosis_type  # noqa: E402
 import run_all_boxes  # noqa: E402
+import run_forecast  # noqa: E402
 import run_progress  # noqa: E402
 import run_reuse  # noqa: E402
 import run_all_coverages  # noqa: E402
@@ -204,6 +205,8 @@ def _end_table_step():
     few seconds are recorded as kept and not as the table's build time."""
     if _PROGRESS is None:
         return
+    if _REUSE is not None:
+        run_forecast.note(_PROGRESS, _REUSE)      # the builds this table held, for the next run's estimate
     if _REUSE is not None and _REUSE.all_kept_since_mark():
         _PROGRESS.mark_open_step_kept()
     _PROGRESS.end_step()
@@ -555,6 +558,9 @@ def run(spark, steps=None, boxes=None, coverages=None, reuse=None):
     else:
         print("[production staging] no earlier staging run is recorded, so the lines below give the time "
               "elapsed and no estimate of the time left")
+    # The same times, added over what this run will build and what it will keep (run_forecast.py).
+    run_forecast.announce(reuse, _PROGRESS, functions=staging_builds(), prefix="[production staging] ",
+                          belongs=lambda table: table.split(" | ")[0] in {name for name, _ in selected})
     with reuse.calling_through(staging_builds()):
         for i, (name, build) in enumerate(selected, 1):
             _end_table_step()         # the last step of the group before prints its time under its own heading
