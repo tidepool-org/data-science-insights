@@ -3,8 +3,9 @@
 One window per case, each criterion flipped on its own, plus a user with
 two windows whose rank-1 window fails and whose rank-2 window is the best,
 a window whose user is absent from the diagnosis lookup, a LADA-labelled
-JAEB member, and the issued-vintage version gate (a version of 0 passes as
-known). Every criterion column, the evidence columns, and every predicate
+JAEB member, the issued-vintage version gate (a version of 0 passes as
+known), and the two pump-settings sensitivity rules (the settings not read,
+and a settings record in effect required), each with its own best window. Every criterion column, the evidence columns, and every predicate
 are checked row by row.
 
 Run on Databricks.
@@ -97,6 +98,8 @@ segment_rows = [
     window("type2", 1),
     window("day_short", 1),                                    # passes the period rule, one day under the day floor
     window("implausible_day", 1),                              # a day whose readings are all implausible
+    window("violation_then_clean", 1),                         # a violating record in effect during this window only
+    window("violation_then_clean", 2, start=START_2),          # a record with no violation in effect: the best window
 ]
 endpoint_rows = (
     endpoints("clean") + endpoints("two_windows", seg2=MIN_CBG_COUNT - 1) + endpoints("two_windows", start=START_2)
@@ -105,6 +108,7 @@ endpoint_rows = (
     + endpoints("no_endpoints", seg1=None, seg2=None) + endpoints("thin_cgm", seg1=MIN_CBG_COUNT - 1)
     + endpoints("guardrail") + endpoints("dated_only") + endpoints("no_carbs") + endpoints("not_in_lookup") + endpoints("lada_jaeb")
     + endpoints("type2") + endpoints("day_short") + endpoints("implausible_day")
+    + endpoints("violation_then_clean") + endpoints("violation_then_clean", start=START_2)
 )
 guardrail_rows = [
     {"_userId": "dated_only", "segment_start": str(START), "violation_count": "2"},
@@ -124,7 +128,8 @@ diagnosis_rows = [
     {"_userId": u, "diagnosis_patients": "type1", "diagnosis_seagull": None, "is_jaeb": False, "is_lada": False,
      "diagnosis_type": "type1"}
     for u in ("clean", "two_windows", "old_version", "no_version_early", "no_version_late", "zero_version",
-              "young", "unknown_age", "no_endpoints", "thin_cgm", "guardrail", "dated_only", "no_carbs", "day_short", "implausible_day")
+              "young", "unknown_age", "no_endpoints", "thin_cgm", "guardrail", "dated_only", "no_carbs", "day_short", "implausible_day",
+              "violation_then_clean")
 ] + [
     {"_userId": "lada_jaeb", "diagnosis_patients": "LADA", "diagnosis_seagull": None, "is_jaeb": True,
      "is_lada": True, "diagnosis_type": "type1"},
@@ -149,7 +154,16 @@ try:
     # violating record written before the window and never replaced: the window-dated table holds
     # no violation for it, and the settings in effect do. "dated_only" is the reverse, a violation
     # in the window-dated table alone, which is carried and no longer applied.
-    setup_settings_in_effect_table(spark, SETTINGS_TABLE, [("guardrail", date(2023, 12, 1), date(9999, 12, 31), 2)])
+    # For the two pump-settings sensitivity rules: "clean" has a record in effect with no violation,
+    # and "violation_then_clean" has a violating record in effect during its first window only and a
+    # record with no violation from 2024-02-01, in effect during its second. Every other user has
+    # no settings record.
+    setup_settings_in_effect_table(spark, SETTINGS_TABLE, [
+        ("guardrail", date(2023, 12, 1), date(9999, 12, 31), 2),
+        ("clean", date(2023, 12, 1), date(9999, 12, 31), 0),
+        ("violation_then_clean", date(2023, 12, 1), date(2024, 1, 31), 1),
+        ("violation_then_clean", date(2024, 2, 1), date(9999, 12, 31), 0),
+    ])
     # The glucose table for the per-day coverage rule: a plausible reading every five minutes for
     # January through March 2024 for four users, then three edits. "day_short" loses the readings of
     # 2024-01-10 after the first 200 (one under the day floor of 201); "implausible_day" keeps a full
@@ -234,6 +248,34 @@ try:
     assert row("dated_only")["in_transition_cohort"], "the window-dated check is carried for comparison and not applied"
     assert row("clean")["no_guardrail_violation"] and row("clean")["no_guardrail_violation_in_effect"]
     print("PASS: settings in effect applied, window-dated check carried")
+
+    # --- the two pump-settings sensitivity rules, each with its own best window ---
+    no_criterion, record_required = "in_transition_cohort_no_settings_criterion", "in_transition_cohort_settings_record_required"
+    assert row("clean")["has_settings_record_in_effect"] and row("clean")["settings_records_in_effect"] == 1
+    assert row("clean")[no_criterion] and row("clean")[record_required], "a record with no violation is in all three cohorts"
+    assert row("guardrail")["has_settings_record_in_effect"] and row("guardrail")[no_criterion], \
+        "a window with a violation is in the cohort that does not read the settings"
+    assert not row("guardrail")[record_required], "a violation is refused whether or not a record is required"
+    assert not row("dated_only")["has_settings_record_in_effect"] and row("dated_only")["in_transition_cohort"]
+    assert row("dated_only")[no_criterion] and not row("dated_only")[record_required], \
+        "a window with no settings record is in the cohort and leaves when a record is required"
+    assert not row("thin_cgm")[no_criterion] and not row("old_version")[no_criterion] and not row("young")[no_criterion], \
+        "only the pump-settings criterion is dropped"
+    # violation_then_clean: window 1 holds the violation, window 2 a record with none
+    assert not row("violation_then_clean", 1)["in_transition_cohort"] and row("violation_then_clean", 2)["in_transition_cohort"]
+    assert row("violation_then_clean", 1)["is_best_window_no_settings_criterion"] and row("violation_then_clean", 1)[no_criterion], \
+        "with the settings not read, the user's best-ranked window is the window of the cohort"
+    assert not row("violation_then_clean", 2)[no_criterion], "one window per user under each rule"
+    assert row("violation_then_clean", 2)["is_best_window_settings_record_required"] and row("violation_then_clean", 2)[record_required]
+    assert not row("violation_then_clean", 1)[record_required]
+    assert not result.loc[~result["passes_window_criteria"].eq(True), "passes_window_criteria_settings_record_required"].eq(True).any(), \
+        "requiring a record adds to the criterion, it never admits a window the criterion refuses"
+    assert not result.loc[result["passes_window_criteria"].eq(True), "passes_window_criteria_no_settings_criterion"].ne(True).any(), \
+        "every window of the criterion passes when the settings are not read"
+    for rule in ("no_settings_criterion", "settings_record_required"):
+        admitted = result[result[f"in_transition_cohort_{rule}"].eq(True)]
+        assert admitted["_userId"].is_unique, f"{rule}: one window per user"
+    print("PASS: pump-settings sensitivity rules")
 
     # --- diagnosis groups ---
     assert row("clean")["diagnosis_group"] == "type1" and row("clean")["is_primary_diagnosis"]

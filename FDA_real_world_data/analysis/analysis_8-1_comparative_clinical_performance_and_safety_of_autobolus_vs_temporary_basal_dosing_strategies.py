@@ -21,6 +21,15 @@ Outputs:
 - Figure 8.1c: Time in Ranges Stacked Bar Comparison
 - By diagnosis group (MC, 2026-11-03; the appendix): Table 8.1a per series,
   the users per group, Figure 8.1a and Figure 8.1c with the series overlaid
+- table_8_1_settings_status.csv: the users of the cohort by what the pump
+  settings in effect during the window show (no settings record, settings
+  within the guardrails, a guardrail violation), by diagnosis group
+
+Sensitivity runs, each to its own folder beside this one: the per-day
+coverage rule (coverage_rule="daily"), and the two pump-settings rules
+(settings_rule="no_criterion", the windows admitted whatever their settings;
+settings_rule="record_required", only the windows with a settings record in
+effect; MC, 2026-12-10).
 =============================================================================
 """
 
@@ -42,7 +51,9 @@ from utils.constants import (
 from utils.figures import connect_band_boundaries, stacked_bar_with_callouts
 from utils.statistics import test_normality, compute_paired_statistics, hodges_lehmann_ci, format_p, paired_non_inferiority
 from utils.data_loading import (
-    DAILY_COVERAGE, DIAGNOSIS_GROUPS, PERIOD_COVERAGE, PRIMARY_DIAGNOSIS_GROUPS, load_transition_endpoints,
+    DAILY_COVERAGE, DIAGNOSIS_GROUPS, NO_SETTINGS_CRITERION, PERIOD_COVERAGE, PRIMARY_DIAGNOSIS_GROUPS,
+    SETTINGS_RECORD_REQUIRED, SETTINGS_STATUSES, SETTINGS_WITHIN_GUARDRAILS, load_transition_endpoints,
+    settings_status,
 )
 # The diagnosis series overlaid in the by-group outputs, the second series set
 # (type 1 beside LADA alone), and the users a series needs to be drawn and
@@ -76,7 +87,7 @@ ENDPOINTS = [
 # =============================================================================
 
 def load_data(spark, suffix: str = "", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
-              coverage_rule: str = PERIOD_COVERAGE) -> pd.DataFrame:
+              coverage_rule: str = PERIOD_COVERAGE, settings_rule: str = SETTINGS_WITHIN_GUARDRAILS) -> pd.DataFrame:
     """Load glycemic endpoints, apply standard filters, pivot to wide.
 
     suffix='_box070' reads the parallel 10-of-14 cohort tables. The default
@@ -84,9 +95,13 @@ def load_data(spark, suffix: str = "", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS
     by-group outputs. coverage_rule=DAILY_COVERAGE reads the cohort whose
     every day of the window holds the day floor of readings, in place of the
     cohort of the period rule (data_staging/export_transition_cohort.py).
+    settings_rule=NO_SETTINGS_CRITERION reads the cohort whose windows are
+    admitted whatever their pump settings, and SETTINGS_RECORD_REQUIRED the
+    cohort whose windows have a settings record in effect with no guardrail
+    violation, in place of the cohort of the pump-settings criterion.
     """
     return load_transition_endpoints(spark, suffix=suffix, diagnosis_groups=diagnosis_groups,
-                                     coverage_rule=coverage_rule)
+                                     coverage_rule=coverage_rule, settings_rule=settings_rule)
 
 
 
@@ -461,6 +476,29 @@ def create_table_8_1_diagnosis_groups(df_all: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+SETTINGS_STATUS_FILE = "table_8_1_settings_status.csv"
+PRIMARY_COHORT_COLUMN = "primary cohort"
+SETTINGS_STATUS_COLUMN = "Pump settings in effect during the window"
+ALL_WINDOWS_ROW = "All windows"
+
+
+def create_table_8_1_settings_status(df_all: pd.DataFrame) -> pd.DataFrame:
+    """Users of the cohort by what the pump settings in effect during the window show (no settings
+    record, settings within the guardrails, a guardrail violation): the primary cohort, each
+    diagnosis group, and every group. One window per user, so a row counts users."""
+    status = settings_status(df_all)
+    is_primary = df_all["diagnosis_group"].isin(PRIMARY_DIAGNOSIS_GROUPS)
+    rows = []
+    for name in SETTINGS_STATUSES + [ALL_WINDOWS_ROW]:
+        in_row = pd.Series(True, index=df_all.index) if name == ALL_WINDOWS_ROW else status == name
+        row = {SETTINGS_STATUS_COLUMN: name, PRIMARY_COHORT_COLUMN: int((in_row & is_primary).sum())}
+        for group in DIAGNOSIS_GROUPS:
+            row[group] = int((in_row & (df_all["diagnosis_group"] == group)).sum())
+        row["all"] = int(in_row.sum())
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def create_table_8_1a_by_diagnosis(df_all: pd.DataFrame, series=None):
     """Table 8.1a (parametric and nonparametric) once per diagnosis series.
 
@@ -713,33 +751,57 @@ def write_outputs(df: pd.DataFrame, df_all: pd.DataFrame, output_dir: str, cohor
 # period rule's folder, so the two runs can be compared file for file
 # (production_runs/compare_output_runs.py) and neither overwrites the other.
 DAILY_COVERAGE_FOLDER_SUFFIX = "_daily_coverage"
+# The output folder of a run under a pump-settings sensitivity rule, the same way, and the line
+# its figures carry.
+SETTINGS_RULE_FOLDER_SUFFIX = {
+    SETTINGS_WITHIN_GUARDRAILS: "",
+    NO_SETTINGS_CRITERION: "_no_settings_criterion",
+    SETTINGS_RECORD_REQUIRED: "_settings_record_required",
+}
+SETTINGS_RULE_COHORT_NOTE = {
+    NO_SETTINGS_CRITERION: "Windows admitted whatever their pump settings, not the production cohort",
+    SETTINGS_RECORD_REQUIRED: "Windows with a pump settings record in effect only, not the production cohort",
+}
 
 
-def run_analysis(spark, output_dir=None, suffix: str = "", coverage_rule: str = PERIOD_COVERAGE):
+def run_analysis(spark, output_dir=None, suffix: str = "", coverage_rule: str = PERIOD_COVERAGE,
+                 settings_rule: str = SETTINGS_WITHIN_GUARDRAILS):
     # suffix='_box080' runs on the parallel 0.80-box cohort and writes to a
     # parallel output dir so the production outputs aren't clobbered.
     if output_dir is None:
-        output_dir = OUTPUT_DIR + suffix + (DAILY_COVERAGE_FOLDER_SUFFIX if coverage_rule == DAILY_COVERAGE else "")
+        output_dir = (OUTPUT_DIR + suffix + (DAILY_COVERAGE_FOLDER_SUFFIX if coverage_rule == DAILY_COVERAGE else "")
+                      + SETTINGS_RULE_FOLDER_SUFFIX[settings_rule])
 
     print("=" * 60)
     print("Analysis 8.1: Performance and Safety of 40% PAF")
     print("=" * 60)
 
     print("\n1. Loading data (the primary groups, then every group for the appendix)...")
-    df = load_data(spark, suffix=suffix, coverage_rule=coverage_rule)
-    df_all = load_data(spark, suffix=suffix, diagnosis_groups=None, coverage_rule=coverage_rule)
+    df = load_data(spark, suffix=suffix, coverage_rule=coverage_rule, settings_rule=settings_rule)
+    df_all = load_data(spark, suffix=suffix, diagnosis_groups=None, coverage_rule=coverage_rule,
+                       settings_rule=settings_rule)
     # a suffixed build (a window-rule or classifier variant) and a run under
-    # the per-day coverage rule name themselves in a line at the bottom left
-    # of every figure; the production build's figures carry nothing
+    # the per-day coverage rule or a pump-settings sensitivity rule name
+    # themselves in a line at the bottom left of every figure; the production
+    # build's figures carry nothing
     notes = []
     if suffix:
         notes.append(f"Variant build {suffix}, not the production cohort")
     if coverage_rule == DAILY_COVERAGE:
         notes.append("Every day of the window at the day coverage floor, not the production cohort")
+    if settings_rule != SETTINGS_WITHIN_GUARDRAILS:
+        notes.append(SETTINGS_RULE_COHORT_NOTE[settings_rule])
     cohort_note = "; ".join(notes)
     # The analysis owns its output folder (STYLE.md §5).
     shutil.rmtree(output_dir, ignore_errors=True)
     results = write_outputs(df, df_all, output_dir, cohort_note)
+
+    # Written here and not in write_outputs: a cohort another script cut carries no settings columns.
+    print("\n9. Users by the pump settings in effect during the window...")
+    settings_table = create_table_8_1_settings_status(df_all)
+    settings_table.to_csv(f"{output_dir}/{SETTINGS_STATUS_FILE}", index=False)
+    print("\n" + settings_table.to_string(index=False))
+    results["settings_status"] = settings_table
 
     print("\n" + "=" * 60)
     print("Analysis 8.1 Complete!")
@@ -747,8 +809,9 @@ def run_analysis(spark, output_dir=None, suffix: str = "", coverage_rule: str = 
     return results
 
 
-def run_in_databricks(spark, suffix: str = "", coverage_rule: str = PERIOD_COVERAGE):
-    return run_analysis(spark, suffix=suffix, coverage_rule=coverage_rule)
+def run_in_databricks(spark, suffix: str = "", coverage_rule: str = PERIOD_COVERAGE,
+                      settings_rule: str = SETTINGS_WITHIN_GUARDRAILS):
+    return run_analysis(spark, suffix=suffix, coverage_rule=coverage_rule, settings_rule=settings_rule)
 
 if __name__ == "__main__":
     import argparse
@@ -758,5 +821,9 @@ if __name__ == "__main__":
                          help="source-table suffix, e.g. _box080 for the 0.80-box cohort")
     _parser.add_argument("--coverage_rule", default=PERIOD_COVERAGE, choices=[PERIOD_COVERAGE, DAILY_COVERAGE],
                          help="the transition window's coverage rule; 'daily' writes to its own output folder")
+    _parser.add_argument("--settings_rule", default=SETTINGS_WITHIN_GUARDRAILS,
+                         choices=[SETTINGS_WITHIN_GUARDRAILS, NO_SETTINGS_CRITERION, SETTINGS_RECORD_REQUIRED],
+                         help="the transition window's pump-settings rule; a sensitivity rule writes to its own output folder")
     _args, _ = _parser.parse_known_args()
-    run_in_databricks(spark, suffix=_args.suffix, coverage_rule=_args.coverage_rule)  # type: ignore[name-defined]
+    run_in_databricks(spark, suffix=_args.suffix, coverage_rule=_args.coverage_rule,  # type: ignore[name-defined]
+                      settings_rule=_args.settings_rule)

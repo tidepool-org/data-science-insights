@@ -116,6 +116,23 @@ def test_group_counts_list_every_group():
     print("PASS: the group table lists every group and the total")
 
 
+def test_settings_status_counts_users_by_group():
+    """The settings table of a run counts the cohort's users by what the pump settings in effect
+    show, for the primary cohort, each diagnosis group, and every group, with a total row."""
+    frame = cohort({"type1": 5, "type1 with LADA label": 1, "lada": 2})
+    #                        type1: none, none, within, violation, within | LADA label: none | lada: within, violation
+    frame["settings_records_in_effect"] = [0, 0, 2, 1, 1, 0, 3, 1]
+    frame["guardrail_violations_in_effect"] = [0, 0, 0, 4, 0, 0, 0, 1]
+    table = a81.create_table_8_1_settings_status(frame).set_index(a81.SETTINGS_STATUS_COLUMN)
+    assert list(table.index) == data_loading.SETTINGS_STATUSES + [a81.ALL_WINDOWS_ROW]
+    assert list(table.columns) == [a81.PRIMARY_COHORT_COLUMN] + list(data_loading.DIAGNOSIS_GROUPS) + ["all"]
+    assert table[a81.PRIMARY_COHORT_COLUMN].tolist() == [3, 2, 1, 6], "type 1 and type 1 with a LADA label"
+    assert table["type1"].tolist() == [2, 2, 1, 5] and table["lada"].tolist() == [0, 1, 1, 2]
+    assert table["type2"].tolist() == [0, 0, 0, 0], "a group with no user is listed"
+    assert table["all"].tolist() == [3, 3, 2, 8]
+    print("PASS: the settings table counts users by settings status and diagnosis group")
+
+
 def test_table_per_series_counts_its_users():
     parametric, nonparametric = a81.create_table_8_1a_by_diagnosis(cohort(FULL))
     by_series = {label: frame for label, frame in parametric.groupby("Series", sort=False)}
@@ -277,4 +294,5 @@ if __name__ == "__main__":
     test_write_by_diagnosis_outputs_names_every_file()
     test_python_group_twin_matches_the_sql_case()
     test_write_outputs_writes_the_whole_set_with_a_cohort_note()
+    test_settings_status_counts_users_by_group()
     print("test_analysis_8_1_by_diagnosis_group: all checks passed")

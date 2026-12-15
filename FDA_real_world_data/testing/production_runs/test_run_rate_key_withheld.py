@@ -174,17 +174,30 @@ def test_suffixed_8_1_run_names_the_build_on_its_figures():
     spec.loader.exec_module(a81)
     notes = []
     frame = pd.DataFrame({"diagnosis_group": ["type1"]})
-    restores = [patched(a81, "load_data", lambda spark, suffix="", diagnosis_groups=None, coverage_rule="period": frame),
-                patched(a81, "write_outputs", lambda df, df_all, output_dir, cohort_note="": notes.append(cohort_note))]
+
+    def write_outputs_stub(df, df_all, output_dir, cohort_note=""):
+        notes.append(cohort_note)
+        os.makedirs(output_dir, exist_ok=True)
+        return {}
+
+    restores = [patched(a81, "load_data", lambda spark, suffix="", diagnosis_groups=None, coverage_rule="period",
+                                                 settings_rule="within_guardrails": frame),
+                patched(a81, "write_outputs", write_outputs_stub),
+                # The frame above carries no settings columns; the table has its own test.
+                patched(a81, "create_table_8_1_settings_status", lambda df_all: pd.DataFrame())]
     try:
-        a81.run_analysis(object(), output_dir="unused", suffix="_rate_key_withheld")
-        a81.run_analysis(object(), output_dir="unused", suffix="")
-        a81.run_analysis(object(), output_dir="unused", suffix="", coverage_rule="daily")
+        with tempfile.TemporaryDirectory() as output_dir:
+            a81.run_analysis(object(), output_dir=output_dir, suffix="_rate_key_withheld")
+            a81.run_analysis(object(), output_dir=output_dir, suffix="")
+            a81.run_analysis(object(), output_dir=output_dir, suffix="", coverage_rule="daily")
+            a81.run_analysis(object(), output_dir=output_dir, suffix="", settings_rule="no_criterion")
+            a81.run_analysis(object(), output_dir=output_dir, suffix="", settings_rule="record_required")
     finally:
         for restore in restores:
             restore()
     assert "_rate_key_withheld" in notes[0] and notes[1] == "", notes
     assert "day coverage floor" in notes[2], "a run under the per-day coverage rule names itself too"
+    assert notes[3] and notes[4] and notes[3] != notes[4], "each pump-settings rule names itself on the figures"
     print("PASS: a suffixed 8-1 run names the build on its figures, the production run nothing")
 
 

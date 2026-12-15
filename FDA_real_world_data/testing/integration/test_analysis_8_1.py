@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.join(_here, "..", ".."))  # for `analysis.utils`
 sys.path.insert(0, os.path.join(_here, "..", "..", "analysis"))  # for `from utils...`
 
 from testing.integration import run_pipeline  # noqa: E402
+from utils import data_loading  # noqa: E402  (the module the analysis itself imports)
 
 # Analysis filenames have a hyphen in them; can't be imported by name.
 # Use importlib for the dashed module.
@@ -47,6 +48,14 @@ _spec.loader.exec_module(analysis_8_1)
 
 
 spark = run_pipeline.get_spark()
+
+
+def users_of_primary_cohort_with_no_settings_record(folder):
+    """The users of the primary cohort (the primary diagnosis groups) with no settings record in
+    effect, from the settings table an 8-1 run wrote to `folder`."""
+    table = pd.read_csv(os.path.join(folder, analysis_8_1.SETTINGS_STATUS_FILE))
+    by_status = table.set_index(analysis_8_1.SETTINGS_STATUS_COLUMN)[analysis_8_1.PRIMARY_COHORT_COLUMN]
+    return int(by_status[data_loading.SETTINGS_STATUS_NO_RECORD])
 
 
 def _row_for(df, user_id):
@@ -82,6 +91,44 @@ try:
         for dropped in ("int_user_04", "int_user_05", "int_user_06", "int_user_07"):
             assert dropped not in user_ids, f"{dropped} should be dropped; it's still in df"
         print("PASS: int_user_04 (version), _05 (cbg coverage), _06 (guardrail), _07 (age<6) dropped")
+
+        # ── The two pump-settings sensitivity runs (MC, 2026-12-10) ───────
+        # With the settings not read, the guardrail violator joins the cohort and no user
+        # leaves it; with a settings record required, the cohort can only lose users. Each
+        # run writes to its own folder, and every run counts its users by what the pump
+        # settings in effect show.
+        status_column, all_groups = analysis_8_1.SETTINGS_STATUS_COLUMN, "all"
+
+        def settings_counts(folder):
+            table = pd.read_csv(os.path.join(folder, analysis_8_1.SETTINGS_STATUS_FILE))
+            return table.set_index(status_column)[all_groups]
+
+        primary_counts = settings_counts(output_dir)
+        assert primary_counts[data_loading.SETTINGS_STATUS_VIOLATION] == 0, "the cohort of the criterion holds no violation"
+        assert primary_counts[analysis_8_1.ALL_WINDOWS_ROW] == len(result["df_all"])
+
+        no_criterion_dir = os.path.join(output_dir, "no_settings_criterion")
+        no_criterion = analysis_8_1.run_analysis(redirected, output_dir=no_criterion_dir,
+                                                 settings_rule=data_loading.NO_SETTINGS_CRITERION)
+        no_criterion_ids = set(no_criterion["df"]["_userId"])
+        assert "int_user_06" in no_criterion_ids and user_ids < no_criterion_ids, \
+            "the guardrail violator joins the cohort and no user leaves it"
+        for dropped in ("int_user_04", "int_user_05", "int_user_07"):
+            assert dropped not in no_criterion_ids, f"{dropped} fails another criterion and stays out"
+        assert settings_counts(no_criterion_dir)[data_loading.SETTINGS_STATUS_VIOLATION] >= 1
+
+        record_required_dir = os.path.join(output_dir, "settings_record_required")
+        record_required = analysis_8_1.run_analysis(redirected, output_dir=record_required_dir,
+                                                    settings_rule=data_loading.SETTINGS_RECORD_REQUIRED)
+        record_required_ids = set(record_required["df"]["_userId"])
+        assert record_required_ids <= user_ids and "int_user_06" not in record_required_ids
+        required_counts = settings_counts(record_required_dir)
+        assert required_counts[data_loading.SETTINGS_STATUS_NO_RECORD] == 0 and \
+            required_counts[data_loading.SETTINGS_STATUS_VIOLATION] == 0, "only windows with settings read and within the guardrails"
+        assert len(user_ids) - len(record_required_ids) <= users_of_primary_cohort_with_no_settings_record(output_dir), \
+            "only a user whose window has no settings record in effect can leave (one with another window that has a record stays)"
+        print(f"PASS: pump-settings sensitivity runs ({len(no_criterion_ids)} users with the settings not read, "
+              f"{len(record_required_ids)} with a settings record required)")
 
         # The preset archetypes (int_user_08, _09) carry full CBG since 2026-12-04, because
         # the preset analyses use the window this comparison analyzes (NMA decision D40).

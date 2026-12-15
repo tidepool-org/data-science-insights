@@ -76,6 +76,31 @@ for the per-day one (analysis/utils/data_loading.py, coverage_rule). A day is
 a UTC date, the plausible readings of the cleaned glucose table are counted,
 one per five-minute interval, and a day with no reading is a day not covered.
 
+The two pump-settings sensitivity rules (MC, 2026-12-10: "run a new
+sensitivity to include users with guardrail violations", then "Drop it, and
+add a strict run"). The criterion above admits a window when no settings
+record in effect has a violation, so a window with no settings record in
+effect passes without a setting having been read. Two more cohorts bracket
+it, each with its own best window per user:
+
+  has_settings_record_in_effect               at least one pump-settings record
+                                              in effect during the window
+  passes_window_criteria_no_settings_criterion
+                                              version, age, both periods'
+                                              endpoints and coverage; the pump
+                                              settings are not read
+  passes_window_criteria_settings_record_required
+                                              passes_window_criteria AND
+                                              has_settings_record_in_effect
+  is_best_window_<rule>                       the lowest segment_rank among the
+                                              user's windows that pass the rule
+  in_transition_cohort_<rule>                 passes the rule AND is the best
+                                              window under it
+
+for <rule> in no_settings_criterion and settings_record_required. Analysis 8-1
+is run a second and a third time on them (analysis/utils/data_loading.py,
+settings_rule); no other analysis reads them.
+
 The diagnosis group is a column, never a filter (MC, 2026-10-29): the type-1
 primary and the by-group appendix read the same table.
 
@@ -293,6 +318,7 @@ def run(
         COALESCE(ws.settings_records_in_effect, 0) AS settings_records_in_effect,
         COALESCE(ws.guardrail_violations_in_effect, 0) AS guardrail_violations_in_effect,
         COALESCE(ws.guardrail_violations_in_effect, 0) = 0 AS no_guardrail_violation_in_effect,
+        COALESCE(ws.settings_records_in_effect, 0) > 0 AS has_settings_record_in_effect,
         COALESCE(c.carb_entries_seg1, 0) AS carb_entries_seg1,
         COALESCE(c.carb_entries_seg2, 0) AS carb_entries_seg2,
         COALESCE(c.carb_entries_seg1, 0) > 0 AS has_carb_data_seg1,
@@ -323,7 +349,17 @@ def run(
           AND has_endpoints_seg1 AND has_endpoints_seg2
           AND passes_cgm_coverage_seg1 AND passes_cgm_coverage_seg2
           AND no_guardrail_violation_in_effect
-          AND passes_daily_cgm_coverage_seg1 AND passes_daily_cgm_coverage_seg2 AS passes_window_criteria_daily
+          AND passes_daily_cgm_coverage_seg1 AND passes_daily_cgm_coverage_seg2 AS passes_window_criteria_daily,
+        -- The two pump-settings sensitivity rules: the settings not read at
+        -- all, and a settings record in effect required.
+        passes_loop_version_gate AND passes_age_gate
+          AND has_endpoints_seg1 AND has_endpoints_seg2
+          AND passes_cgm_coverage_seg1 AND passes_cgm_coverage_seg2 AS passes_window_criteria_no_settings_criterion,
+        passes_loop_version_gate AND passes_age_gate
+          AND has_endpoints_seg1 AND has_endpoints_seg2
+          AND passes_cgm_coverage_seg1 AND passes_cgm_coverage_seg2
+          AND no_guardrail_violation_in_effect
+          AND has_settings_record_in_effect AS passes_window_criteria_settings_record_required
       FROM criteria
     ),
 
@@ -345,7 +381,20 @@ def run(
             PARTITION BY _userId, passes_window_criteria_daily
             ORDER BY segment_rank, tb_to_ab_seg1_start
           )
-        END AS passing_rank_daily
+        END AS passing_rank_daily,
+        -- The same choice under each pump-settings sensitivity rule.
+        CASE WHEN passes_window_criteria_no_settings_criterion THEN
+          ROW_NUMBER() OVER (
+            PARTITION BY _userId, passes_window_criteria_no_settings_criterion
+            ORDER BY segment_rank, tb_to_ab_seg1_start
+          )
+        END AS passing_rank_no_settings_criterion,
+        CASE WHEN passes_window_criteria_settings_record_required THEN
+          ROW_NUMBER() OVER (
+            PARTITION BY _userId, passes_window_criteria_settings_record_required
+            ORDER BY segment_rank, tb_to_ab_seg1_start
+          )
+        END AS passing_rank_settings_record_required
       FROM predicates
     )
 
@@ -381,6 +430,7 @@ def run(
       settings_records_in_effect,
       guardrail_violations_in_effect,
       no_guardrail_violation_in_effect,
+      has_settings_record_in_effect,
       carb_entries_seg1,
       carb_entries_seg2,
       has_carb_data_seg1,
@@ -394,7 +444,15 @@ def run(
       COALESCE(passing_rank_daily = 1, FALSE) AS is_best_window_daily,
       passes_window_criteria_daily AND COALESCE(passing_rank_daily = 1, FALSE) AS in_transition_cohort_daily,
       passes_window_criteria_daily AND COALESCE(passing_rank_daily = 1, FALSE)
-        AND has_carb_data_seg1 AND has_carb_data_seg2 AS in_carb_cohort_daily
+        AND has_carb_data_seg1 AND has_carb_data_seg2 AS in_carb_cohort_daily,
+      passes_window_criteria_no_settings_criterion,
+      COALESCE(passing_rank_no_settings_criterion = 1, FALSE) AS is_best_window_no_settings_criterion,
+      passes_window_criteria_no_settings_criterion
+        AND COALESCE(passing_rank_no_settings_criterion = 1, FALSE) AS in_transition_cohort_no_settings_criterion,
+      passes_window_criteria_settings_record_required,
+      COALESCE(passing_rank_settings_record_required = 1, FALSE) AS is_best_window_settings_record_required,
+      passes_window_criteria_settings_record_required
+        AND COALESCE(passing_rank_settings_record_required = 1, FALSE) AS in_transition_cohort_settings_record_required
     FROM ranked
     ;
     """)
