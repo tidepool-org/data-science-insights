@@ -10,11 +10,19 @@ The cohort tables of the three builds are small designed frames. Checked:
     primary is that build's mean difference less the primary's, computed here by hand
   - the day counts are those of the frame
   - a missing snapshot of a shifted build is refused by name
+  - a run writes the three tables and the two figures of every age group that has users, and
+    nothing for an age group that has none
+  - every marker and interval drawn is the value of the comparison table written beside the
+    figure; a classification and build with fewer users than the minimum is an open marker
+    with no interval
+  - a figure carries no title and no text inside a panel, its panels are labelled with their
+    endpoints, and its legend names each build, the zero line, and the open marker in plain words
 """
 
 import importlib.util
 import os
 import sys
+import tempfile
 
 import pandas as pd
 
@@ -25,7 +33,8 @@ sys.path.insert(0, os.path.normpath(os.path.join(_here, "..")))
 from offline_test_helpers import raises, run_tests  # noqa: E402
 
 from utils import statistics  # type: ignore # noqa: E402
-from utils.data_loading import NMA_ENDPOINTS  # type: ignore # noqa: E402
+from utils.data_loading import CLASSIFICATIONS, NMA_ENDPOINTS  # type: ignore # noqa: E402
+from utils.nma_plotting import GRIDS  # type: ignore # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
     "day_boundary", os.path.join(_ANALYSIS, "analysis_nma_11-6_day_boundary_sensitivity.py"))
@@ -62,10 +71,99 @@ FRAMES = {
 }
 CONTRASTS = day_boundary.load_paired_analysis().contrasts_table
 
+# The frames of the figure checks: the five adults, and two pediatric users (the first two adults'
+# days under other names), fewer than the users an interval is drawn for.
+PEDIATRIC_USERS = {"u1": "p1", "u2": "p2"}
+TABLE_FILES = ["table_11_6_day_boundary_comparison.csv", "table_11_6_day_boundary_days.csv",
+               "table_11_6_day_boundary_paired.csv"]
+FIGURE_FILES = ["figure_11_6_day_boundary_paired_differences_grid1_target_safety.png",
+                "figure_11_6_day_boundary_paired_differences_grid2_hyper_overall.png"]
+BUILD_LEGEND_ENTRIES = ["Day begins 00:00 UTC (primary analysis)", "Day begins 03:00 UTC", "Day begins 06:00 UTC"]
+DIFFERENCE_AXIS_LABEL = "Days without meal announcement\nminus comparator days\nMean (95% confidence interval)"
+
 
 def _paired():
     return pd.concat([day_boundary.paired_rows(day_boundary.select_days(FRAMES[hours], "adult"), hours, CONTRASTS)
                       for hours in day_boundary.BUILDS], ignore_index=True)
+
+
+def with_pediatric_users(frame):
+    """The frame with two pediatric users added: the days of the first two adults under other names."""
+    children = frame[frame["_userId"].isin(list(PEDIATRIC_USERS))].copy()
+    children["_userId"] = children["_userId"].map(PEDIATRIC_USERS)
+    children["is_pediatric"] = True
+    return pd.concat([frame, children], ignore_index=True)
+
+
+def describe_figure(figure):
+    """What a figure holds, read from its artists while it is open: per panel, the markers with an
+    interval and the open markers by x position, the horizontal lines, and every piece of text."""
+    panels = []
+    for ax in figure.axes:
+        with_interval = {}
+        for container in ax.containers:
+            marker_line, _, interval_lines = container.lines
+            (low_end, high_end), = interval_lines[0].get_segments()
+            with_interval[round(float(marker_line.get_xdata()[0]), 6)] = {
+                "mean": float(marker_line.get_ydata()[0]), "low": float(low_end[1]), "high": float(high_end[1]),
+                "marker": marker_line.get_marker()}
+        open_markers = {round(float(line.get_xdata()[0]), 6): {"mean": float(line.get_ydata()[0]), "marker": line.get_marker()}
+                        for line in ax.lines if len(line.get_xdata()) == 1 and line.get_markerfacecolor() == "none"}
+        panels.append({
+            "with_interval": with_interval, "open": open_markers,
+            "horizontal_lines": [float(line.get_ydata()[0]) for line in ax.lines if list(line.get_xdata()) == [0, 1]],
+            "panel_label": ax.get_title(), "y_label": ax.get_ylabel(), "x_label": ax.get_xlabel(),
+            "x_tick_labels": [tick.get_text() for tick in ax.get_xticklabels()],
+            "panel_texts": [text.get_text() for text in ax.texts],
+            "panel_legend": ax.get_legend(),
+        })
+    return {"panels": panels, "suptitle": figure._suptitle, "figure_texts": [text.get_text() for text in figure.texts],
+            "legend_entries": [entry.get_text() for legend in figure.legends for entry in legend.get_texts()]}
+
+
+_RUN = {}
+
+
+def run_on_designed_frames():
+    """One run of the analysis on the designed frames into a temporary folder, with the read of a
+    build replaced. Returns, by age group, the files written, the comparison table read back from
+    its file, and the description of each figure taken as it was drawn. Run once and kept."""
+    if _RUN:
+        return _RUN
+    frames = {hours: with_pediatric_users(frame) for hours, frame in FRAMES.items()}
+    read_build, write_figures = day_boundary.read_build, day_boundary.write_paired_difference_figures
+    drawn = {}
+
+    def write_and_describe(comparison, output_dir):
+        make_figures = day_boundary.make_paired_difference_figures
+
+        def make_and_describe(frame):
+            figures = make_figures(frame)
+            drawn[os.path.basename(output_dir)] = {name: describe_figure(figure) for name, figure in figures.items()}
+            return figures
+
+        day_boundary.make_paired_difference_figures = make_and_describe
+        try:
+            return write_figures(comparison, output_dir)
+        finally:
+            day_boundary.make_paired_difference_figures = make_figures
+
+    day_boundary.read_build = lambda day_shift_hours, spark=None: frames[day_shift_hours]
+    day_boundary.write_paired_difference_figures = write_and_describe
+    try:
+        with tempfile.TemporaryDirectory() as output_root:
+            day_boundary.run(output_root=output_root)
+            for cohort in sorted(os.listdir(output_root)):
+                folder = os.path.join(output_root, cohort)
+                _RUN[cohort] = {
+                    "files": sorted(os.listdir(folder)),
+                    "empty_files": [name for name in os.listdir(folder) if os.path.getsize(os.path.join(folder, name)) == 0],
+                    "comparison": pd.read_csv(os.path.join(folder, "table_11_6_day_boundary_comparison.csv")),
+                    "drawn": drawn[cohort],
+                }
+    finally:
+        day_boundary.read_build, day_boundary.write_paired_difference_figures = read_build, write_figures
+    return _RUN
 
 
 def test_builds_are_the_primary_then_each_shift():
@@ -114,6 +212,67 @@ def test_a_missing_shifted_snapshot_is_refused_by_name():
         day_boundary.nma_snapshot_csv = original
 
 
+def test_a_run_writes_the_tables_and_figures_of_each_age_group_with_users():
+    written = run_on_designed_frames()
+    assert sorted(written) == ["adult", "all", "pediatric"], "no user of unknown age, so nothing is written for that group"
+    for cohort, of_cohort in written.items():
+        assert of_cohort["files"] == sorted(TABLE_FILES + FIGURE_FILES), (cohort, of_cohort["files"])
+        assert of_cohort["empty_files"] == [], (cohort, of_cohort["empty_files"])
+        assert list(of_cohort["drawn"]) == FIGURE_FILES, (cohort, list(of_cohort["drawn"]))
+
+
+def test_the_values_drawn_are_those_of_the_comparison_table():
+    for cohort, of_cohort in run_on_designed_frames().items():
+        comparison = of_cohort["comparison"].set_index(["classification", "endpoint"])
+        for (_, grid_endpoints), figure in zip(GRIDS, of_cohort["drawn"].values()):
+            assert len(figure["panels"]) == len(grid_endpoints) == 4
+            for (endpoint, _), panel in zip(grid_endpoints, figure["panels"]):
+                expected_points = 0
+                for classification_number, (_, classification) in enumerate(CLASSIFICATIONS):
+                    row = comparison.loc[(classification, endpoint)]
+                    for day_shift_hours, marker in zip(day_boundary.BUILDS, day_boundary.BUILD_MARKERS):
+                        where = (cohort, endpoint, classification, day_shift_hours)
+                        x = round(day_boundary.marker_position(classification_number, day_shift_hours), 6)
+                        mean = row[f"diff_mean_shift_{day_shift_hours}h"]
+                        if row[f"n_pairs_shift_{day_shift_hours}h"] >= day_boundary.MIN_USERS_PER_SERIES:
+                            point = panel["with_interval"][x]
+                            assert abs(point["low"] - row[f"diff_ci_low_shift_{day_shift_hours}h"]) < 1e-9, where
+                            assert abs(point["high"] - row[f"diff_ci_hi_shift_{day_shift_hours}h"]) < 1e-9, where
+                            assert point["low"] < point["mean"] < point["high"], where
+                        else:
+                            assert x not in panel["with_interval"], where
+                            point = panel["open"][x]
+                        assert abs(point["mean"] - mean) < 1e-9 and point["marker"] == marker, where
+                        expected_points += 1
+                assert len(panel["with_interval"]) + len(panel["open"]) == expected_points == 9, (cohort, endpoint)
+    # the designed values, by hand: time in range, no carbohydrate and no bolus entry, the five adults
+    adult = run_on_designed_frames()["adult"]["drawn"][FIGURE_FILES[0]]["panels"][0]["with_interval"]
+    means = [adult[round(day_boundary.marker_position(0, hours), 6)]["mean"] for hours in day_boundary.BUILDS]
+    assert all(abs(mean - expected) < 1e-9 for mean, expected in zip(means, (6.0, 7.2, 5.6))), means
+    # the two pediatric users are open markers only; the adults and all ages have an interval everywhere
+    for cohort, of_cohort in run_on_designed_frames().items():
+        for figure in of_cohort["drawn"].values():
+            for panel in figure["panels"]:
+                assert (len(panel["open"]), len(panel["with_interval"])) == ((9, 0) if cohort == "pediatric" else (0, 9)), cohort
+
+
+def test_a_figure_carries_no_title_and_no_statistic():
+    classifications = [classification for _, classification in CLASSIFICATIONS]
+    for cohort, of_cohort in run_on_designed_frames().items():
+        expected_legend = BUILD_LEGEND_ENTRIES + ["Zero"] + (["Fewer than 5 users (no interval)"] if cohort == "pediatric" else [])
+        for (_, grid_endpoints), figure in zip(GRIDS, of_cohort["drawn"].values()):
+            assert figure["suptitle"] is None and figure["figure_texts"] == [], cohort
+            assert figure["legend_entries"] == expected_legend, (cohort, figure["legend_entries"])
+            # a panel is labelled with its endpoint and nothing else is written in it
+            assert [panel["panel_label"] for panel in figure["panels"]] == [label for _, label in grid_endpoints]
+            for number, panel in enumerate(figure["panels"]):
+                assert panel["panel_texts"] == [] and panel["panel_legend"] is None, (cohort, panel["panel_label"])
+                assert panel["horizontal_lines"] == [0.0], "the zero line is the one reference line"
+                assert panel["x_tick_labels"] == classifications
+                assert panel["y_label"] == (DIFFERENCE_AXIS_LABEL if number % 2 == 0 else "")
+                assert panel["x_label"] == ("Classification of the days\nwithout meal announcement" if number >= 2 else "")
+
+
 if __name__ == "__main__":
     run_tests([
         test_builds_are_the_primary_then_each_shift,
@@ -121,4 +280,7 @@ if __name__ == "__main__":
         test_comparison_sets_the_builds_side_by_side,
         test_day_counts,
         test_a_missing_shifted_snapshot_is_refused_by_name,
+        test_a_run_writes_the_tables_and_figures_of_each_age_group_with_users,
+        test_the_values_drawn_are_those_of_the_comparison_table,
+        test_a_figure_carries_no_title_and_no_statistic,
     ], "test_analysis_nma_11_6_day_boundary")

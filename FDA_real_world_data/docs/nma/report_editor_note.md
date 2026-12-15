@@ -323,12 +323,12 @@ this is all new. **§8.2 is unaffected.** AB = `autobolus_on`, TB = `temp_basal_
     across-user mean±SD + `n_users` + `n_days` (composite same-user-set gated → `n_users` equal across
     a day type's cells). The 3 nested NMA arms (CE=0/BE=0 ⊂ BE≤1 ⊂ BE≤∞), CE>0, and HMA (CE≥3/BE≥3).
   - `table_8_4b_strategy_interaction.csv` — **all 5 day types**, one per-day-type fit each:
-    `stratum_main_coef_low_minus_high`, `strategy_main_coef_tb_minus_ab`, `interaction_coef` (+ CI/p),
+    `stratum_main_coef_low_minus_high`, `strategy_main_coef_ab_minus_tb`, `interaction_coef_ab_minus_tb` (+ CI/p; D61),
     `converged`, `n_users`/`n_days`.
   - `figure_8_4a_grid{1,2}_*.png` — the summary figure: AB vs TB across Low/High strata (staggered
     95% CI bars; colour = day type, **alpha = strategy: AB darker / TB lighter**; no p-values).
 - **Part 2 — carb-entry-rate by strategy** ("are users more likely to log carbs on TB vs AB days?"):
-  `table_8_4c_carb_entry_by_strategy.csv` (within-user paired TB−AB: fraction of days with ≥1 carb
+  `table_8_4c_carb_entry_by_strategy.csv` (within-user paired AB−TB, D61: fraction of days with ≥1 carb
   entry + carb entries/day, Method A + supportive LMM) + `figure_8_4b_carb_entry_by_strategy.png`.
 - **Appendix §12.4** (alternative axes). _**Tables expanded to all 5 day types — 2026-06-08**; see the
   dated note below._

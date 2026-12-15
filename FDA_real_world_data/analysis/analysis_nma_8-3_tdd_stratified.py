@@ -51,10 +51,12 @@ Outputs (analysis/outputs/nma/analysis_8_3/<cohort>/) — primary (mean TDD refe
     figure_8_3a_grid{1,2}_*.png            per-user endpoints by stratum (CE=0 / CE>0 / CE>=3-BE>=3 Low&High),
                                            violin+box+dots, two 2×2 metric grids; colour = glycemic range
     figure_8_3f_grid{1,2}_*.png            OVERALL-ref rank-tercile per-user violins (9 groups: CE=0/CE>0/HMA × Low/Mid/High)
+    figure_8_3k_tercile_stacked_ranges.png OVERALL-ref: mean time in each glycemic range by tercile, one panel per day type (the first
+                                           figure of the tercile results: stacked ranges, then violins, then trends)
     figure_8_3g_grid{1,2}_*.png            OVERALL-ref: the 5 day types (3 CE=0 + CE>0 + HMA) by tercile, staggered vertical 95% CI bars, all 8 endpoints
     figure_8_3b_grid{1,2}_*.png            within-user Low−High delta histograms (CE=0 / CE>0 / CE>=3-BE>=3), two 2×2 grids
-    figure_8_3c_stacked_ranges.png         mean glycemic ranges — 10 stacked bars (5 day types × Low/High), labeled %s + dashed Low→High segment connectors
-    figure_8_3d_R_distribution.png         within-user R = tdd/mean_tdd distribution on CE=0 days
+    figure_8_3c_stacked_ranges.png         mean glycemic ranges by the binary split — one panel per day type (Low/High bars), 3×2 with the legend in the sixth place
+    figure_8_3d_R_distribution.png         within-user R = tdd/mean_tdd densities on CE=0/BE≤1 and CE>0 days
     figure_8_3e_tir_vs_tdd_percentile.png  scatter: per-day TIR vs within-user TDD percentile, coloured by the
                                            SAME 5 day types as fig 8.3g (TIR band ramp); per-day-type decile lines + overall.
                                            Horizontal TIR gridlines every 5% (P1).
@@ -138,7 +140,7 @@ from utils.data_loading import (  # noqa: E402
     prepare_nma_day_level,
     restrict_nma_comparator,
 )
-from utils.figures import connect_band_boundaries, mean_bands_by_user, stacked_bar_with_callouts  # noqa: E402
+from utils.figures import connect_band_boundaries, full_page_figsize, mean_bands_by_user, stacked_bar_with_callouts  # noqa: E402
 from utils.nma_plotting import (  # noqa: E402
     DAY_TYPE_ORDER,
     GRAY,
@@ -177,6 +179,9 @@ ROLL_WINDOW_DAYS = 30    # rolling TDD reference window (§7.5)
 ROLL_MIN_DAYS = 7        # min eligible days in the window for a usable rolling reference
 BOOTSTRAP_SEED = 20260520
 FIGURE_DPI = 300         # every figure is saved at this resolution with a tight bounding box (STYLE.md §4)
+# Half-width of the spread of the five day types' markers around each tercile in the trend panels
+# (Figures 8.3g and 12.3i). Narrowed from 0.30 (MC, 2026-12-08: "The stagger in this figure can be narrowed").
+TERCILE_MARKER_SPREAD = 0.16
 # fig 8.3e family: y-axis TIR reference gridlines (P1), the absolute-TDD x-axis variant figure_8_3i
 # (P2), and the density-panel / CI-ribbon overlays (P3). Hoisted per the "cutoffs at the top" rule.
 TIR_GRID_STEP = 5        # horizontal TIR gridline spacing (%) — read line values off the chart (P1)
@@ -216,49 +221,95 @@ def figure_8_3b_paired_delta(strata_by_cls, cmp_strata, hma_strata):
     return render_4x2_grid(panel, fig_stem="figure_8_3b")
 
 
-def figure_8_3c_stacked(strata_8_3a):
-    """Mean % time in glycemic ranges by TDD stratum, for all 5 day types (the 3 nested CE=0
-    classifications + CE>0 + CE>=3/BE>=3 HMA), each split Low/High → **10 stacked bars**. Mean-
-    reference (R = tdd/mean) binary strata, matching Table 8.3a / figure 8.3a (which `strata_8_3a`
-    carries, in SUPPLEMENT_ARMS order). A light separator divides each day type's Low|High pair.
-    Drawn through the shared stacked-bar drawer (utils.figures), with its dashed connectors across
-    each pair showing how every band shifts Low to High. No title in the image."""
-    groups = [(f"{label}\n{st}", df[df["tdd_stratum"] == st])
-              for label, df in strata_8_3a.items() for st in ("Low", "High")]
-    fig, ax = plt.subplots(figsize=(15, 7))
+# Figures 8.3d (the binary split, file figure_8_3c_stacked_ranges.png) and 8.3k (the terciles): one
+# panel for each day type, three rows of two at page proportions (utils.figures.full_page_figsize),
+# the legend in the place of the sixth panel, and no in-bar label above 250 mg/dL.
+STACKED_BY_DAY_TYPE_DRAWING_WIDTH_INCHES = 11
+STACKED_BY_DAY_TYPE_UNLABELED_BANDS = (">250",)
+
+
+def stacked_ranges_by_day_type(sections, order, xlabel):
+    """Mean % time in each glycemic range by TDD stratum, one panel for each day type in `sections`
+    (day type -> frame of days labeled by `tdd_stratum`), one stacked bar for each stratum in `order`.
+    Each band is the mean within user, then across users (equal user weight), drawn through the shared
+    stacked-bar drawer (utils.figures) with dashed connectors from one stratum to the next. Three rows
+    of two panels, the legend in the place of the sixth, each panel titled with its day type, and no
+    figure title (the caption carries it)."""
     width = 0.8
-    ns, tops = [], []
-    for gi, (_, frame) in enumerate(groups):
-        means, n_users = mean_bands_by_user(frame)
-        ns.append(n_users)
-        tops.append(stacked_bar_with_callouts(ax, gi, means, width, legend=(gi == 0)))
-    for j in range(0, len(groups), 2):  # each day type's Low|High pair
-        connect_band_boundaries(ax, j, j + 1, tops[j], tops[j + 1], width)
-    for sep in range(2, len(groups), 2):  # divide each day type's Low|High pair
-        ax.axvline(sep - 0.5, color="0.85", lw=1, zorder=0)
-    ax.set_xticks(range(len(groups)))
-    ax.set_xticklabels([f"{glabel}\n(n={nu})" for (glabel, _), nu in zip(groups, ns)], fontsize=9)
-    ax.set_ylim(0, 105); ax.set_ylabel("Mean time in range (%)")
-    ax.set_xlim(-0.6, len(groups) - 0.4)
-    handles, labels = ax.get_legend_handles_labels()
-    fig.legend(handles, labels, title="Glucose (mg/dL)", loc="lower center", ncol=len(labels),
-               fontsize=LEGEND_FS, bbox_to_anchor=(0.5, 0.0))
-    # no title in the image: the caption carries it, with the reference the strata are cut on
-    # (MC, 2026-12-08)
-    fig.tight_layout(rect=[0, 0.1, 1, 1])  # reserve bottom for the horizontal legend
+    fig, axes = plt.subplots(3, 2, figsize=full_page_figsize(STACKED_BY_DAY_TYPE_DRAWING_WIDTH_INCHES),
+                             sharey=True)
+    panels = axes.ravel()
+    assert len(sections) <= len(panels) - 1, "one panel is kept for the legend"
+    for panel_index, (ax, (day_type, frame)) in enumerate(zip(panels, sections.items())):
+        tops, user_counts = [], []
+        for position, stratum in enumerate(order):
+            means, n_users = mean_bands_by_user(frame[frame["tdd_stratum"] == stratum])
+            user_counts.append(n_users)
+            tops.append(stacked_bar_with_callouts(ax, position, means, width,
+                                                  legend=(panel_index == 0 and position == 0),
+                                                  unlabeled_bands=STACKED_BY_DAY_TYPE_UNLABELED_BANDS))
+        for position in range(len(order) - 1):
+            connect_band_boundaries(ax, position, position + 1, tops[position], tops[position + 1], width)
+        ax.set_xticks(range(len(order)))
+        ax.set_xticklabels([f"{stratum}\n(n={n_users})" for stratum, n_users in zip(order, user_counts)])
+        ax.set_xlabel(xlabel)
+        ax.set_xlim(-0.6, len(order) - 0.4)
+        ax.set_ylim(0, 105)
+        ax.set_title(day_type, fontsize=TITLE_FS)
+        if panel_index % axes.shape[1] == 0:
+            ax.set_ylabel("Mean time in range (%)")
+    # the panels after the last day type hold the one legend, or nothing
+    spare_panels = panels[len(sections):]
+    handles, labels = panels[0].get_legend_handles_labels()
+    for ax in spare_panels:
+        ax.set_axis_off()
+    spare_panels[0].legend(handles, labels, title="Glucose (mg/dL)", loc="center", fontsize=LEGEND_FS)
+    fig.tight_layout()
     return fig
 
 
-def figure_8_3d_r_dist(ce0_strata):
-    """Within-user R = tdd/mean_tdd distribution on the headline CE=0/BE≤1 days, with the R=1.0 cut.
-    No title in the image: the axis labels name the ratio and the days counted."""
+def figure_8_3c_stacked(strata_8_3a):
+    """Figure 8.3d of the report: mean % time in each glycemic range by the binary mean-reference TDD
+    stratum (R = tdd/mean; Low/High), one panel for each of the 5 day types, matching Table 8.3a and
+    figure 8.3a (which `strata_8_3a` carries, in SUPPLEMENT_ARMS order). Drawn in the layout of Figure
+    8.3k (MC, 2026-12-11, on compiled draft 25: "Rearrange figure to make bigger/more clear")."""
+    return stacked_ranges_by_day_type(strata_8_3a, ("Low", "High"), "TDD stratum (mean reference)")
+
+
+def figure_8_3k_tercile_stacked(sections, order=("Low", "Mid", "High")):
+    """Figure 8.3k: mean % time in each glycemic range by within-user TDD rank tercile, one panel for
+    each of the 5 day types (the 3 nested CE=0 classifications, CE>0, and CE>=3/BE>=3). `sections` is
+    _rank_sections(pdf, reference="overall", split="tercile"): the day types in SUPPLEMENT_ARMS order,
+    each a frame of days labeled Low/Mid/High and gated to the users with days in all three. It is the
+    first figure of the tercile results: stacked ranges come before the violins and the trends
+    (STYLE.md section 4; MC, 2026-12-08: "Can we not have a stacked bar for the terciles?"). Three rows
+    of two panels and no in-bar label above 250 mg/dL (MC, 2026-12-11, on compiled draft 25: "Didn't
+    think we would need an annotation for time above 250", "Also this can be 2,2,1 + legend")."""
+    return stacked_ranges_by_day_type(sections, order, "within-user TDD tercile")
+
+
+# Figure 8.3e of the report (file figure_8_3d_R_distribution.png): the ratio axis and its bins.
+R_DISTRIBUTION_CLIP = 3.0
+R_DISTRIBUTION_BINS = np.linspace(0.0, R_DISTRIBUTION_CLIP, 61)
+
+
+def figure_8_3d_r_dist(ce0_strata, comparator_strata):
+    """Within-user R = tdd/mean_tdd distribution on the headline CE=0/BE≤1 days and on the primary
+    comparator's CE>0 days, each normalized to a density on shared bins, with the R=1.0 cut. The
+    comparator was added at MC's request (2026-12-11, on compiled draft 25: "Can we add a (probably
+    normalized) distribution for the primary comparator?"). No title in the image: the axis labels
+    name the ratio, and the legend gives each day classification with its number of days."""
     fig, ax = plt.subplots(figsize=(9, 5))
-    r = ce0_strata["tdd_ratio"].clip(0, 3).dropna()
-    ax.hist(r, bins=60, color="#627cff", edgecolor="white", alpha=0.85)
+    no_announcement = ce0_strata["tdd_ratio"].dropna().clip(0, R_DISTRIBUTION_CLIP)
+    comparator = comparator_strata["tdd_ratio"].dropna().clip(0, R_DISTRIBUTION_CLIP)
+    ax.hist(no_announcement, bins=R_DISTRIBUTION_BINS, density=True, color="#627cff",
+            edgecolor="white", alpha=0.85, label=f"CE=0/BE≤1 (n={len(no_announcement):,} days)")
+    ax.hist(comparator, bins=R_DISTRIBUTION_BINS, density=True, histtype="step", color="#333333",
+            lw=2, label=f"{COMPARATOR_LABEL} (n={len(comparator):,} days)")
     ax.axvline(R_CUT, color="#E03830", ls="--", lw=2, label="R = 1.0 (Low | High)")
-    ax.set_xlabel("R = day TDD / user mean TDD (clipped at 3)")
-    ax.set_ylabel("CE=0/BE≤1 user-days")
-    ax.legend()
+    ax.set_xlabel(f"R = day TDD / user mean TDD (clipped at {R_DISTRIBUTION_CLIP:g})")
+    ax.set_ylabel("Density of user-days")
+    ax.legend(loc="upper right")
     # no title in the image: the caption carries it (MC, 2026-12-08)
     fig.tight_layout()
     return fig
@@ -475,7 +526,8 @@ def figure_8_3e_tir_vs_tdd_pct(pdf, *, tercile_bands=False, day_types=None, deli
     if show_age_breakdown:  # longer entries → legend outside the axes (right) so it doesn't cover dots
         ax.legend(handles=handles, fontsize=LEGEND_FS, loc="center left", bbox_to_anchor=(1.01, 0.5))
     else:
-        ax.legend(handles=handles, fontsize=LEGEND_FS)
+        # a fixed corner: with one dot per user-day, loc="best" searches every dot and warns that it is slow
+        ax.legend(handles=handles, fontsize=LEGEND_FS, loc="lower left")
     # no title in the image: the caption carries it, with the variant shown (MC, 2026-12-08)
 
     # Body-size conflation caveat for the absolute axis lives in the report caption + decisions.md
@@ -602,7 +654,7 @@ def _tercile_bars_panel(ax, endpoint, label, sections, order):
     x = np.arange(len(order))
     labels = DAY_TYPE_ORDER
     colors = day_type_colors(endpoint)
-    offs = np.linspace(-0.30, 0.30, len(labels))
+    offs = np.linspace(-TERCILE_MARKER_SPREAD, TERCILE_MARKER_SPREAD, len(labels))
     for lbl, off in zip(labels, offs):
         mu, lo, hi = _tercile_trend_stats(sections[lbl], endpoint, order)
         # fmt="-o": connect each day type's Low→Mid→High points (thin line) + marker + CI whisker.
@@ -766,7 +818,7 @@ def run(
                                                  fname_stem="figure_12_3c_rolling"),
         "8_3b": lambda: figure_8_3b_paired_delta(strata, cmp_strata, hma_strata),
         "8_3c": lambda: {"figure_8_3c_stacked_ranges.png": figure_8_3c_stacked(strata_8_3a)},
-        "8_3d": lambda: {"figure_8_3d_R_distribution.png": figure_8_3d_r_dist(strata["CE=0/BE<=1"])},
+        "8_3d": lambda: {"figure_8_3d_R_distribution.png": figure_8_3d_r_dist(strata["CE=0/BE<=1"], cmp_strata)},
         "8_3e": lambda: {"figure_8_3e_tir_vs_tdd_percentile.png": figure_8_3e_tir_vs_tdd_pct(pdf)},
         "8_3i": lambda: {"figure_8_3i_tir_vs_tdd_absolute.png":               # NEW: absolute-TDD x-axis (P2)
                          figure_8_3e_tir_vs_tdd_pct(pdf, x_axis="absolute_tdd",
@@ -786,6 +838,8 @@ def run(
         "8_3f": lambda: figure_8_3a_violin(*_tercile_arms("overall", ce0_flag=CLASSIFICATIONS[1][0]),  # overall-ref tercile violins (CE=0/BE<=1)
                                            fname_stem="figure_8_3f",
                                            strata=("Low", "Mid", "High"), ce0_label="CE=0/BE<=1"),
+        "8_3k": lambda: {"figure_8_3k_tercile_stacked_ranges.png":                       # 5 day types x 3 terciles, stacked ranges
+                         figure_8_3k_tercile_stacked(_rank_sections(pdf, reference="overall", split="tercile"))},
         "8_3g": lambda: figure_8_3g_rank_tercile_bars(pdf, reference="overall"),           # 5-day-type CI bars
         "12_3g": lambda: figure_8_3a_violin(*_tercile_arms("ce0", ce0_flag=CLASSIFICATIONS[1][0]),   # CE=0-ref tercile violins (CE=0/BE<=1)
                                             fname_stem="figure_12_3g_ce0",

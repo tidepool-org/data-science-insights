@@ -232,7 +232,7 @@ The report embeds/parses these by exact name and shape; a silent rename breaks t
 - **CSV columns the report reads:** `classification`/`arm`/`arm_strategy`, `endpoint`, `stratum`
   (Low/Mid/High), `reference` (overall|ce0), `split` (binary|tercile), `mean`/`sd`, `n_users`/`n_days`,
   the contrast columns `diff_*`/`*_ci_lo`/`*_ci_hi`/`wilcoxon_p`/`t_p`, and the §8.4 LMM columns
-  `strategy_main_coef_tb_minus_ab`, `stratum_main_coef_low_minus_high`, `interaction_coef`/`interaction_p`,
+  `strategy_main_coef_ab_minus_tb`, `stratum_main_coef_low_minus_high`, `interaction_coef_ab_minus_tb`/`interaction_p` (D61),
   `is_primary`, `converged`.
 - **Day-type encodings** (report maps these → rendered labels): `CE=0/BE=0`→"CE=0 / BE=0",
   `CE=0/BE<=1`→"CE=0 / BE≤1", `CE=0/BE<=inf`→"CE=0 / BE≤∞", `CE>0`→"CE>0", `CE>=3/BE>=3`→"CE≥3 / BE≥3".

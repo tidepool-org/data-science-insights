@@ -53,11 +53,12 @@ Outputs (analysis/outputs/nma/analysis_8_4/<cohort>/) — main §8.4:
     table_8_4b_strategy_interaction.csv      per day type × endpoint: stratum×strategy interaction LMM
                                              (binary), coef/CI/p + converged + n — the Method-B table,
                                              ALL 5 day types
-    table_8_4c_carb_entry_by_strategy.csv    Part 2: within-user TB−AB carb-logging (frac CE>0 days +
+    table_8_4c_carb_entry_by_strategy.csv    Part 2: within-user AB−TB carb-logging (frac CE>0 days +
                                              carb entries/day), paired + supportive LMM
     figure_8_4a_grid{1,2}_*.png              THE summary figure: AB vs TB across Low/High TDD strata,
                                              headline CE=0/BE≤1 + CE>0, all 8 endpoints (95% CI bars)
-    figure_8_4b_carb_entry_by_strategy.png   Part 2: per-user TB−AB carb-logging deltas
+    figure_8_4e_strategy_stacked_ranges.png  mean time in each glycemic range by TDD stratum and strategy, a panel per day type
+    figure_8_4b_carb_entry_by_strategy.png   Part 2: per-user AB−TB carb-logging deltas
   Appendix §12.4 breakout — TABLES cover ALL 5 day types (matching 8.4a/8.4b so §12.4 is all-5
   throughout, 2026-06-08); the §12.4 FIGURES stay the headline CE=0/BE≤1 vs CE>0 pair (a 5-day-type
   tercile figure is too busy — same rationale as the binary fig 8.4a):
@@ -125,6 +126,7 @@ from utils.strata import (  # noqa: E402
     _tercile_trend_stats,
     table_8_3a_per_user_by_stratum,
 )
+from utils.figures import connect_band_boundaries, mean_bands_by_user, stacked_bar_with_callouts  # noqa: E402
 from utils.nma_plotting import (  # noqa: E402
     DAY_TYPE_ORDER,
     GRIDS,
@@ -218,9 +220,9 @@ def _empty_interaction_rec(arm_label, col, ep_label, n_users, n_days):
         "arm": arm_label, "endpoint": col, "label": ep_label, "converged": False,
         "stratum_main_coef_low_minus_high": np.nan, "stratum_main_ci_lo": np.nan,
         "stratum_main_ci_hi": np.nan, "stratum_main_p": np.nan,
-        "strategy_main_coef_tb_minus_ab": np.nan, "strategy_main_ci_lo": np.nan,
+        "strategy_main_coef_ab_minus_tb": np.nan, "strategy_main_ci_lo": np.nan,
         "strategy_main_ci_hi": np.nan, "strategy_main_p": np.nan,
-        "interaction_coef": np.nan, "interaction_ci_lo": np.nan, "interaction_ci_hi": np.nan,
+        "interaction_coef_ab_minus_tb": np.nan, "interaction_ci_lo": np.nan, "interaction_ci_hi": np.nan,
         "interaction_p": np.nan, "n_users": n_users, "n_days": n_days,
     }
 
@@ -229,8 +231,11 @@ def fit_strategy_interaction(pdf, arms, nma_stats, *, reference, split):
     """Per day type × endpoint: the 2-way interaction LMM `outcome ~ tdd_stratum * delivery_strategy
     + (1|user)` (Method B). Reuses utils.statistics.lmm_day_strategy_interaction with
     day_type_col="tdd_stratum". Reference levels (alphabetical): stratum ref = High, strategy ref = AB,
-    so stratum_main = Low−High, strategy_main = TB−AB, and the INTERACTION = how the AB−TB gap shifts
-    Low vs High (the effect-modification headline). Binary (2×2) gives one clean interaction term;
+    so the fitted terms are stratum = Low−High (on autobolus days), strategy = TB−AB (in the High
+    stratum), and their product. The table reports the strategy effect as AB−TB and the interaction as
+    the AB−TB difference in the Low stratum minus that in the High stratum (the effect-modification
+    headline): each is the fitted term turned round by statistics.reversed_contrast, with the same
+    p-value (D61; MC, 2026-12-08: the autobolus analyses report autobolus minus temp basal). Binary (2×2) gives one clean interaction term;
     use split="binary" for the headline.
 
     Guards (mirror §8.2 fit_interaction_models / §8.3 table_8_3c_lmm): a fit is attempted only when
@@ -258,19 +263,23 @@ def fit_strategy_interaction(pdf, arms, nma_stats, *, reference, split):
                         res = nma_stats.lmm_day_strategy_interaction(
                             sl, outcome=col, day_type_col="tdd_stratum",
                             strategy_col=DELIVERY_STRATEGY_COLUMN, user_col="_userId")
+                    strategy_coef, strategy_ci_lo, strategy_ci_hi = nma_stats.reversed_contrast(
+                        res["main_strategy_coef"], *res["main_strategy_ci"])
+                    interaction_coef, interaction_ci_lo, interaction_ci_hi = nma_stats.reversed_contrast(
+                        res["interaction_coef"], *res["interaction_ci"])
                     rec.update({
                         "converged": True,
                         "stratum_main_coef_low_minus_high": res["main_day_coef"],
                         "stratum_main_ci_lo": res["main_day_ci"][0],
                         "stratum_main_ci_hi": res["main_day_ci"][1],
                         "stratum_main_p": res["main_day_p"],
-                        "strategy_main_coef_tb_minus_ab": res["main_strategy_coef"],
-                        "strategy_main_ci_lo": res["main_strategy_ci"][0],
-                        "strategy_main_ci_hi": res["main_strategy_ci"][1],
+                        "strategy_main_coef_ab_minus_tb": strategy_coef,
+                        "strategy_main_ci_lo": strategy_ci_lo,
+                        "strategy_main_ci_hi": strategy_ci_hi,
                         "strategy_main_p": res["main_strategy_p"],
-                        "interaction_coef": res["interaction_coef"],
-                        "interaction_ci_lo": res["interaction_ci"][0],
-                        "interaction_ci_hi": res["interaction_ci"][1],
+                        "interaction_coef_ab_minus_tb": interaction_coef,
+                        "interaction_ci_lo": interaction_ci_lo,
+                        "interaction_ci_hi": interaction_ci_hi,
                         "interaction_p": res["interaction_p"],
                         "n_users": res["n_users"], "n_days": res["n_days"],
                     })
@@ -288,7 +297,7 @@ def fit_strategy_interaction(pdf, arms, nma_stats, *, reference, split):
 
 def table_strategy_within_user(pdf, arms, nma_stats, *, reference, split):
     """Within-user AB−TB paired contrast WITHIN each fixed TDD stratum, per day type × endpoint ×
-    stratum (Wilcoxon + boot CI + paired-t; diff = TB − AB). Holds the TDD rank fixed so the strategy
+    stratum (Wilcoxon + boot CI + paired-t; diff = AB − TB). Holds the TDD rank fixed so the strategy
     contrast is not confounded by the (much larger) Low→High TDD gradient (D11). Only users with ≥1 TB
     and ≥1 AB day in that stratum contribute (self-gating via paired_within_user's dropna)."""
     order = _order(split)
@@ -301,12 +310,12 @@ def table_strategy_within_user(pdf, arms, nma_stats, *, reference, split):
                 tb = sub[sub[DELIVERY_STRATEGY_COLUMN] == "temp_basal_only"].groupby("_userId")[col].mean()
                 ab = sub[sub[DELIVERY_STRATEGY_COLUMN] == "autobolus_on"].groupby("_userId")[col].mean()
                 paired = pd.DataFrame({"tb": tb, "ab": ab}).dropna()
-                res = nma_stats.paired_within_user(paired["tb"], paired["ab"])  # diff = TB − AB
+                res = nma_stats.paired_within_user(paired["ab"], paired["tb"])  # diff = AB − TB
                 rows.append({
                     "arm": arm_label, "endpoint": col, "label": ep_label, "stratum": st,
                     "tb_mean": paired["tb"].mean() if len(paired) else np.nan,
                     "ab_mean": paired["ab"].mean() if len(paired) else np.nan,
-                    "diff_tb_minus_ab": res["mean_diff"],
+                    "diff_ab_minus_tb": res["mean_diff"],
                     "diff_ci_lo": res["mean_diff_ci_lo"], "diff_ci_hi": res["mean_diff_ci_hi"],
                     "median_diff": res["median_diff"],
                     "wilcoxon_p": res["wilcoxon_p"], "t_p": res["t_p"], "n_pairs": res["n_pairs"],
@@ -337,23 +346,23 @@ def _carb_per_user(pdf):
 
 
 def table_carb_entry_by_strategy(per_frac, per_rate, df_g, nma_stats):
-    """Part 2 table: within-user TB−AB carb-logging contrast for two metrics — fraction of days with
+    """Part 2 table: within-user AB−TB carb-logging contrast for two metrics — fraction of days with
     ≥1 carb entry, and carb entries/day. Method A (paired_within_user, equal-user-weight, diff = TB −
-    AB) primary; a supportive day-level LMM (`metric ~ delivery_strategy + (1|user)`; coef = TB − AB)
-    alongside. Positive ⇒ more carb logging on TB days. ⚠️ same-day entanglement — descriptive only."""
+    AB) primary; a supportive day-level LMM (`metric ~ delivery_strategy + (1|user)`; reported as AB − TB)
+    alongside. Negative ⇒ more carb logging on TB days. ⚠️ same-day entanglement — descriptive only."""
     rows = []
     for metric, outcome_col, tab in [("frac_days_ce_gt0", "ce_gt0", per_frac),
                                      ("carb_entries_per_day", CARB_COUNT_COL, per_rate)]:
         tb = tab["temp_basal_only"]
         ab = tab["autobolus_on"]
-        res = nma_stats.paired_within_user(tb, ab)  # diff = TB − AB
+        res = nma_stats.paired_within_user(ab, tb)  # diff = AB − TB
         rec = {
             "metric": metric, "tb_mean": float(tb.mean()), "ab_mean": float(ab.mean()),
-            "diff_tb_minus_ab": res["mean_diff"],
+            "diff_ab_minus_tb": res["mean_diff"],
             "diff_ci_lo": res["mean_diff_ci_lo"], "diff_ci_hi": res["mean_diff_ci_hi"],
             "median_diff": res["median_diff"],
             "wilcoxon_p": res["wilcoxon_p"], "t_p": res["t_p"], "n_pairs": res["n_pairs"],
-            "lmm_coef_tb_minus_ab": np.nan, "lmm_ci_lo": np.nan, "lmm_ci_hi": np.nan,
+            "lmm_coef_ab_minus_tb": np.nan, "lmm_ci_lo": np.nan, "lmm_ci_hi": np.nan,
             "lmm_p": np.nan, "lmm_converged": False,
         }
         if df_g[DELIVERY_STRATEGY_COLUMN].nunique() == 2 and df_g[outcome_col].nunique() >= 2:
@@ -361,9 +370,11 @@ def table_carb_entry_by_strategy(per_frac, per_rate, df_g, nma_stats):
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore")
                     lr = nma_stats.lmm_arm_contrast(df_g, outcome=outcome_col, arm_col=DELIVERY_STRATEGY_COLUMN)
-                # term = delivery_strategy[T.temp_basal_only] (ref = AB) → coef = TB − AB
-                rec.update({"lmm_coef_tb_minus_ab": lr["coef"], "lmm_ci_lo": lr["ci_lo"],
-                            "lmm_ci_hi": lr["ci_hi"], "lmm_p": lr["pvalue"], "lmm_converged": True})
+                # the fitted term is delivery_strategy[T.temp_basal_only] (reference = AB), TB − AB;
+                # the table reports it turned round, AB − TB (D61)
+                coef, ci_lo, ci_hi = nma_stats.reversed_contrast(lr["coef"], lr["ci_lo"], lr["ci_hi"])
+                rec.update({"lmm_coef_ab_minus_tb": coef, "lmm_ci_lo": ci_lo,
+                            "lmm_ci_hi": ci_hi, "lmm_p": lr["pvalue"], "lmm_converged": True})
             except Exception as e:  # noqa: BLE001
                 print(f"  §8.4 carb LMM failed for {metric}: {e}")
         rows.append(rec)
@@ -436,18 +447,60 @@ def figure_8_4a_strategy_bars(pdf, arms, *, reference="overall", split="binary",
                            decorate=_strategy_shade_legend)
 
 
+def figure_8_4e_strategy_stacked(pdf, arms, *, reference="overall", split="binary"):
+    """Figure 8.4e: mean % time in each glycemic range for every (TDD stratum, dosing strategy) cell,
+    one panel for each day type of `arms`. Reads the same gated frames as Figure 8.4a
+    (_arm_strategy_frame: days ranked within user, the two known strategies, and only the users with
+    days in every cell). Within a panel the temp basal bar stands beside the autobolus bar of the same
+    stratum, joined by dashed connectors, and a light line divides the strata. Each band is the mean
+    within user, then across users (equal user weight). Drawn through the shared stacked-bar drawer
+    (utils.figures). It is the first figure of the results: stacked ranges come before the trends
+    (STYLE.md section 4; MC, 2026-12-08). No title in the image; each panel is labeled with its day
+    type, and one legend under the panels keys the ranges."""
+    order = _order(split)
+    width = 0.8
+    fig, axes = plt.subplots(1, len(arms), figsize=(6.5 * len(arms), 6.5), sharey=True, squeeze=False)
+    for panel_index, (ax, (arm_flag, arm_label)) in enumerate(zip(axes.ravel(), arms)):
+        gated = _arm_strategy_frame(pdf, arm_flag, reference=reference, split=split)
+        tick_labels, position = [], 0
+        for stratum in order:
+            pair_tops = []
+            for strategy_name, strategy_short in DELIVERY_STRATEGIES:
+                cell = gated[(gated["tdd_stratum"] == stratum) & (gated[DELIVERY_STRATEGY_COLUMN] == strategy_name)]
+                means, n_users = mean_bands_by_user(cell)
+                pair_tops.append(stacked_bar_with_callouts(ax, position, means, width,
+                                                           legend=(panel_index == 0 and position == 0)))
+                tick_labels.append(f"{strategy_short}\n{stratum} TDD\n(n={n_users})")
+                position += 1
+            connect_band_boundaries(ax, position - 2, position - 1, pair_tops[0], pair_tops[1], width)
+        for boundary in range(len(DELIVERY_STRATEGIES), position, len(DELIVERY_STRATEGIES)):
+            ax.axvline(boundary - 0.5, color="0.85", lw=1, zorder=0)
+        ax.set_xticks(range(position))
+        ax.set_xticklabels(tick_labels)
+        ax.set_xlim(-0.6, position - 0.4)
+        ax.set_ylim(0, 105)
+        ax.set_title(arm_label, fontsize=TITLE_FS)
+        if panel_index == 0:
+            ax.set_ylabel("Mean time in range (%)")
+    handles, labels = axes.ravel()[0].get_legend_handles_labels()
+    fig.legend(handles, labels, title="Glucose (mg/dL)", loc="lower center", ncol=len(labels),
+               fontsize=LEGEND_FS, bbox_to_anchor=(0.5, 0.0))
+    fig.tight_layout(rect=[0, 0.12, 1, 1])  # room under the panels for the legend
+    return fig
+
+
 def figure_8_4b_carb(per_frac, per_rate):
-    """Part 2 figure: per-user within-user TB−AB carb-logging deltas, two panels (fraction of days
-    with ≥1 carb entry; carb entries/day). Solid line = mean Δ, dashed = 0. Positive ⇒ more carb
+    """Part 2 figure: per-user within-user AB−TB carb-logging deltas, two panels (fraction of days
+    with ≥1 carb entry; carb entries/day). Solid line = mean Δ, dashed = 0. Negative ⇒ more carb
     logging on TB days. The same-day entanglement caveat applies (carb logging is the behaviour that
     sets the strategy); it is stated in the report caption, not drawn on the figure."""
     fig, axes = plt.subplots(1, 2, figsize=(13, 5.2))
     specs = [("Fraction of days with ≥1 carb entry", per_frac, "frac days CE>0"),
              ("Carb entries per day", per_rate, "carb entries/day")]
     for ax, (title, tab, xlab) in zip(axes, specs):
-        delta = (tab["temp_basal_only"] - tab["autobolus_on"]).dropna().to_numpy()
-        overlay_hist_panel(ax, [(delta, "TB − AB", TIDEPOOL)],
-                           xlabel=f"per-user Δ {xlab} (TB − AB)", title=title)
+        delta = (tab["autobolus_on"] - tab["temp_basal_only"]).dropna().to_numpy()
+        overlay_hist_panel(ax, [(delta, "AB − TB", TIDEPOOL)],
+                           xlabel=f"per-user Δ {xlab} (AB − TB)", title=title)
     # no title in the image: the caption carries it, with the same-day entanglement caveat
     # (MC, 2026-12-08)
     fig.tight_layout()
@@ -534,6 +587,8 @@ def run(
     fig_builders = {
         "8_4a": lambda: figure_8_4a_strategy_bars(pdf, MAIN_ARMS, reference=PRIMARY_REFERENCE,
                                                   split="binary"),
+        "8_4e": lambda: {"figure_8_4e_strategy_stacked_ranges.png":
+                         figure_8_4e_strategy_stacked(pdf, MAIN_ARMS, reference=PRIMARY_REFERENCE, split="binary")},
         "8_4b": lambda: {"figure_8_4b_carb_entry_by_strategy.png":
                          figure_8_4b_carb(per_frac, per_rate)},
         "12_4a": lambda: figure_8_4a_strategy_bars(

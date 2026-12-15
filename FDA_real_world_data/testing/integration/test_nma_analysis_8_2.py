@@ -134,7 +134,7 @@ def _assert_recovers_interaction_design(spark, tables, raw_pdf, tmp_dir):
     assert bool(rb["converged"]), (
         "§8.2 broadest-arm interaction (Table 8.2b TIR) should converge — the HMA-TB days give the "
         "CE>0 × TB cell a 2nd distinct user")
-    assert pd.notna(rb["interaction_coef"]), "converged 8.2b row must carry a finite interaction_coef"
+    assert pd.notna(rb["interaction_coef_ab_minus_tb"]), "converged 8.2b row must carry a finite interaction_coef_ab_minus_tb"
     # NB: the aggregate LMM blends ALL fixture users, so its interaction is NOT the single archetype's
     # baked −15 (that per-user design is proven in check A) — convergence + a finite coef is the claim.
 

@@ -122,17 +122,19 @@ def test_table_8_2b_interaction_tir():
 
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        res = MixedLM.from_formula("tir ~ day_type * delivery_strategy", groups=d["_userId"], data=d).fit(reml=True, method="lbfgs")
+        res = MixedLM.from_formula("tir ~ day_type * C(delivery_strategy, Treatment(reference='temp_basal_only'))", groups=d["_userId"], data=d).fit(reml=True, method="lbfgs")
 
+    # temp basal is the reference strategy here, so the interaction term is the one the table
+    # reports: the autobolus minus temp basal difference (D61)
     inter = [t for t in res.fe_params.index if ":" in t][0]
-    recompute = float(res.fe_params[inter])   # ≈ -2.832
+    recompute = float(res.fe_params[inter])
 
     t = pd.read_csv(output_csv)
     published = float(
         t[
             (t["classification"] == "CE=0/BE<=inf")
             & (t["endpoint"] == "tir")
-        ]["interaction_coef"].iloc[0]
+        ]["interaction_coef_ab_minus_tb"].iloc[0]
     )
     if pd.isna(published):
         raise AssertionError("published interaction coef is NaN — regenerate analysis outputs with statsmodels available")

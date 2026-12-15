@@ -90,12 +90,12 @@ def _assert_strategy_outputs(spark, tables, raw_pdf, tmp_dir):
 
     # ── C. interaction LMM (8.4b): all 5 day types + the thin-cell guard never raises ─
     b = pd.read_csv(os.path.join(out_all, "table_8_4b_strategy_interaction.csv"))
-    for col in ("arm", "endpoint", "converged", "interaction_coef", "n_users", "n_days"):
+    for col in ("arm", "endpoint", "converged", "strategy_main_coef_ab_minus_tb", "interaction_coef_ab_minus_tb", "n_users", "n_days"):
         assert col in b.columns, f"table_8_4b missing column {col}"
     assert set(b["arm"]) == EXPECTED_ARMS, f"8.4b day types {set(b['arm'])} != {EXPECTED_ARMS}"
     assert set(b["converged"].astype(bool).unique()) <= {True, False}
     not_conv = b[~b["converged"].astype(bool)]
-    assert not_conv["interaction_coef"].isna().all(), "non-converged rows must have NaN interaction_coef (guard)"
+    assert not_conv["interaction_coef_ab_minus_tb"].isna().all(), "non-converged rows must have NaN interaction_coef_ab_minus_tb (guard)"
     assert (b["n_users"] >= 0).all() and (b["n_days"] >= 0).all(), "n_users/n_days surfaced for every row"
 
     # ── C2. the CE=0/BE≤1 interaction CONVERGES (strategy × TDD-stratum pair) ──
@@ -108,13 +108,13 @@ def _assert_strategy_outputs(spark, tables, raw_pdf, tmp_dir):
     assert bool(headline["converged"]), (
         "§8.4 CE=0/BE<=1 interaction (Table 8.4b TIR) should converge with the "
         "nma_user_known_strategy_stratum pair (≥2 users per stratum × strategy cell)")
-    assert pd.notna(headline["interaction_coef"]), "converged 8.4b row must carry a finite interaction_coef"
+    assert pd.notna(headline["interaction_coef_ab_minus_tb"]), "converged 8.4b row must carry a finite interaction_coef_ab_minus_tb"
     assert int(headline["n_users"]) >= 2, f"expected ≥2 gated users, got {headline['n_users']}"
 
     # ── D. carb-entry-rate (8.4c): both metrics present, ≥1 within-user TB/AB pair ─
     c = pd.read_csv(os.path.join(out_all, "table_8_4c_carb_entry_by_strategy.csv"))
     assert set(c["metric"]) == CARB_METRICS, f"8.4c metrics {set(c['metric'])} != {CARB_METRICS}"
-    assert "diff_tb_minus_ab" in c.columns, "8.4c missing diff_tb_minus_ab"
+    assert "diff_ab_minus_tb" in c.columns, "8.4c missing diff_ab_minus_tb"
     assert (c["n_pairs"] >= 1).all(), "Part 2 needs ≥1 within-user TB/AB pair (interaction archetype supplies it)"
 
     # ── E. all §8.4 artifacts written (cohort='all') ──────────────────────────
@@ -125,6 +125,7 @@ def _assert_strategy_outputs(spark, tables, raw_pdf, tmp_dir):
         assert os.path.exists(p) and os.path.getsize(p) > 0, f"missing/empty {csv}"
     assert os.path.exists(os.path.join(out_all, "figure_8_4a_4x2.png")), "missing fig 8.4a 4×2 (merged)"
     assert os.path.exists(os.path.join(out_all, "figure_8_4b_carb_entry_by_strategy.png"))
+    assert os.path.exists(os.path.join(out_all, "figure_8_4e_strategy_stacked_ranges.png")), "missing fig 8.4e (stacked ranges by stratum and strategy)"
     assert os.path.exists(os.path.join(out_all, "figure_12_4b_all5_4x2.png")), "missing fig 12.4b all-5 4×2 (merged)"
 
 

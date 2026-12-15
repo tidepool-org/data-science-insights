@@ -90,7 +90,7 @@ from utils.data_loading import (  # noqa: E402
     prepare_nma_day_level,
     restrict_nma_comparator,
 )
-from utils.figures import mean_bands_by_user, stacked_bar_with_callouts  # noqa: E402
+from utils.figures import BANDS, full_page_figsize, mean_bands_by_user, stacked_bar_with_callouts  # noqa: E402
 from utils.nma_plotting import (  # noqa: E402
     DAY_TYPE_ORDER,
     GRIDS,
@@ -230,9 +230,9 @@ def fit_interaction_models(frames, nma_stats, treatments=CLASSIFICATIONS, treatm
                 "converged": False,
                 "main_day_coef": np.nan, "main_day_ci_lo": np.nan, "main_day_ci_hi": np.nan,
                 "main_day_p": np.nan,
-                "main_strategy_coef": np.nan, "main_strategy_ci_lo": np.nan,
+                "main_strategy_coef_ab_minus_tb": np.nan, "main_strategy_ci_lo": np.nan,
                 "main_strategy_ci_hi": np.nan, "main_strategy_p": np.nan,
-                "interaction_coef": np.nan, "interaction_ci_lo": np.nan,
+                "interaction_coef_ab_minus_tb": np.nan, "interaction_ci_lo": np.nan,
                 "interaction_ci_hi": np.nan, "interaction_p": np.nan,
                 "n_users": int(sl["_userId"].nunique()), "n_days": int(len(sl)),
                 "marginal_cells": None,
@@ -244,19 +244,26 @@ def fit_interaction_models(frames, nma_stats, treatments=CLASSIFICATIONS, treatm
                         res = nma_stats.lmm_day_strategy_interaction(
                             sl, outcome=col, day_type_col=DAY_TYPE_COL,
                             strategy_col=DELIVERY_STRATEGY_COLUMN, user_col="_userId")
+                    # The model's reference strategy is autobolus, so its strategy term is TB − AB.
+                    # The table reports AB − TB, and the interaction as the day-type effect's
+                    # AB − TB difference: each fitted term turned round, same p-value (D61).
+                    strategy_coef, strategy_ci_lo, strategy_ci_hi = nma_stats.reversed_contrast(
+                        res["main_strategy_coef"], *res["main_strategy_ci"])
+                    interaction_coef, interaction_ci_lo, interaction_ci_hi = nma_stats.reversed_contrast(
+                        res["interaction_coef"], *res["interaction_ci"])
                     rec.update({
                         "converged": True,
                         "main_day_coef": res["main_day_coef"],
                         "main_day_ci_lo": res["main_day_ci"][0],
                         "main_day_ci_hi": res["main_day_ci"][1],
                         "main_day_p": res["main_day_p"],
-                        "main_strategy_coef": res["main_strategy_coef"],
-                        "main_strategy_ci_lo": res["main_strategy_ci"][0],
-                        "main_strategy_ci_hi": res["main_strategy_ci"][1],
+                        "main_strategy_coef_ab_minus_tb": strategy_coef,
+                        "main_strategy_ci_lo": strategy_ci_lo,
+                        "main_strategy_ci_hi": strategy_ci_hi,
                         "main_strategy_p": res["main_strategy_p"],
-                        "interaction_coef": res["interaction_coef"],
-                        "interaction_ci_lo": res["interaction_ci"][0],
-                        "interaction_ci_hi": res["interaction_ci"][1],
+                        "interaction_coef_ab_minus_tb": interaction_coef,
+                        "interaction_ci_lo": interaction_ci_lo,
+                        "interaction_ci_hi": interaction_ci_hi,
                         "interaction_p": res["interaction_p"],
                         "n_users": res["n_users"], "n_days": res["n_days"],
                         "marginal_cells": res["marginal_cells"],
@@ -271,20 +278,21 @@ def fit_interaction_models(frames, nma_stats, treatments=CLASSIFICATIONS, treatm
 
 def build_table_8_2b(records):
     """Table 8.2b: per (classification, endpoint), the main day-type effect (NMA−CE>0), main
-    strategy effect (TB−AB), and the day-type × strategy interaction, each with 95% CI + p.
+    strategy effect (AB−TB, on CE>0 days), and the day-type × strategy interaction (the day-type
+    effect on autobolus days minus that on temp basal days), each with 95% CI + p.
     Degenerate cells carry NaN coefs and converged=False."""
     keep = [
         "classification", "endpoint", "label", "converged",
         "main_day_coef", "main_day_ci_lo", "main_day_ci_hi", "main_day_p",
-        "main_strategy_coef", "main_strategy_ci_lo", "main_strategy_ci_hi", "main_strategy_p",
-        "interaction_coef", "interaction_ci_lo", "interaction_ci_hi", "interaction_p",
+        "main_strategy_coef_ab_minus_tb", "main_strategy_ci_lo", "main_strategy_ci_hi", "main_strategy_p",
+        "interaction_coef_ab_minus_tb", "interaction_ci_lo", "interaction_ci_hi", "interaction_p",
         "n_users", "n_days",
     ]
     df = pd.DataFrame([{k: r[k] for k in keep} for r in records])
     df["is_primary"] = df["endpoint"] == PRIMARY_ENDPOINT
     df["interaction_display"] = df.apply(
-        lambda x: f"{x['interaction_coef']:.2f} [{x['interaction_ci_lo']:.2f}, "
-                  f"{x['interaction_ci_hi']:.2f}]" if pd.notna(x["interaction_coef"]) else "N/A",
+        lambda x: f"{x['interaction_coef_ab_minus_tb']:.2f} [{x['interaction_ci_lo']:.2f}, "
+                  f"{x['interaction_ci_hi']:.2f}]" if pd.notna(x["interaction_coef_ab_minus_tb"]) else "N/A",
         axis=1)
     return df
 
@@ -446,13 +454,20 @@ def make_interaction_grids(records, hma_records):
     return render_4x2_grid(panel, fig_stem="figure_8_2c_interaction")
 
 
+# Figure 8.2d is drawn at page proportions, its three panels stacked (utils.figures.full_page_figsize).
+STACKED_BARS_DRAWING_WIDTH_INCHES = 13
+
+
 def make_figure_8_2d(display_frames):
     """Figure 8.2d: stacked bar of mean % time in each glycemic range per cell (strategy ×
     day_type {NMA, CE>0, HMA}), one subplot per classification. Per-user mean within cell, then
     averaged across users (equal weighting, as in §8.1). HMA (CE>=3/BE>=3 ⊂ CE>0) does not vary by
-    classification, so its two cells repeat across subplots — shown for parallel comparison."""
-    fig, axes = plt.subplots(1, len(CLASSIFICATIONS),
-                             figsize=(7.5 * len(CLASSIFICATIONS), 7), squeeze=False, sharey=True)
+    classification, so its two cells repeat across subplots — shown for parallel comparison.
+    The classifications are stacked one above the other at page proportions, with the legend under
+    the last panel (MC, 2026-12-11, on compiled draft 25: "Make these vertically stacked")."""
+    fig, axes = plt.subplots(len(CLASSIFICATIONS), 1, figsize=full_page_figsize(STACKED_BARS_DRAWING_WIDTH_INCHES),
+                             squeeze=False, sharex=True)
+    axes = axes[:, 0][None, :]          # one row of axes objects, as the loop below reads them
     day_type_labels = [d for d, _ in DISPLAY_CELLS]
     width = 0.8
 
@@ -474,9 +489,16 @@ def make_figure_8_2d(display_frames):
         for xi, u in enumerate(user_ns):
             ax.text(xi, 101, f"users={u}", ha="center", va="bottom", fontsize=11)
 
-    axes[0][0].set_ylabel("Mean time in range (%)")
-    axes[0][-1].legend(title="Glucose (mg/dL)", bbox_to_anchor=(1.01, 1), loc="upper left",
-                       fontsize=LEGEND_FS)
+    for ax in axes[0]:
+        ax.set_ylabel("Mean time in range (%)")
+        ax.tick_params(axis="x", labelbottom=True)    # each panel keeps its bar labels
+    for ax in axes[0][1:]:
+        if ax.get_legend() is not None:
+            ax.get_legend().remove()
+    axes[0][-1].legend(*axes[0][0].get_legend_handles_labels(), title="Glucose (mg/dL)", loc="upper center",
+                       bbox_to_anchor=(0.5, -0.18), ncol=len(BANDS), fontsize=LEGEND_FS)
+    if axes[0][0].get_legend() is not None and len(axes[0]) > 1:
+        axes[0][0].get_legend().remove()
     # no title in the image: the caption carries it (MC, 2026-12-08)
     fig.tight_layout()
     return fig

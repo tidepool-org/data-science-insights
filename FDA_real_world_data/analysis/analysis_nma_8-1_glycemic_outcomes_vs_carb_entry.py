@@ -99,7 +99,10 @@ from utils.data_loading import (  # noqa: E402
     restrict_nma_comparator,
     windowed_matched_means,
 )
-from utils.figures import disjoint_bands, mean_bands_by_user, stacked_bar_with_callouts  # noqa: E402
+from utils.figures import (  # noqa: E402
+    BANDS, LOW_BAND_CALLOUT_DX_WIDE_BARS, disjoint_bands, full_page_figsize, mean_bands_by_user,
+    stacked_bar_with_callouts,
+)
 from utils.nma_plotting import (  # noqa: E402
     DAY_TYPE_ORDER,
     GRAY,
@@ -118,6 +121,8 @@ from utils.nma_plotting import (  # noqa: E402
 # range-coloured bars / Δ-histograms / panel labels. Shared across §8.1–§8.3 via utils.nma_plotting.
 VIOLIN_ALPHA = 0.72   # uniform fill alpha (the distinct day-type colours, not alpha, separate arms)
 FIGURE_DPI = 300      # every figure is saved at this resolution with a tight bounding box (STYLE.md §4)
+# The width the stacked bars are drawn at; the height follows from the page (utils.figures.full_page_figsize).
+STACKED_BAR_DRAWING_WIDTH_INCHES = 10.5
 
 # Behavioral metrics for Table 8.1c (CE>0 days). PLN-1008 §7.5 lists meal boluses,
 # manual/correction boluses, announced carbs, and TDD. There is no dedicated meal-bolus
@@ -448,16 +453,26 @@ def create_nma_day_frequency(pdf):
     each NMA-like day type in the cohort. Per nested classification: users contributing >=1
     such day (n, % of the cohort's eligible users), total user-days, and the per-user
     day-count distribution among contributors (mean ± SD, median [IQR], max), and the same two
-    summaries of each contributor's percent of days: the user's days of the classification as a
-    percent of all the user's eligible days. Descriptive; uses only the three NMA classification
-    flags, which the CE>0 comparator restriction does not touch, so it is order-independent
-    within run()."""
+    summaries of each user's percent of days: the user's days of the classification as a percent
+    of all the user's eligible days. The percent is averaged over every user of the age group with
+    at least one day with or without a carbohydrate entry, which is every user in the frame, and a
+    user with no day of the classification counts as zero (MC, 2026-12-11: "Zero for a user with no
+    day. Must have at least a carb or NMA day in the data set"), so the mean reads "on average,
+    users did not announce meals on x% of days". Descriptive; reads the three NMA classification
+    flags, which the CE>0 comparator restriction does not touch, and the unrestricted carbohydrate
+    entry count, so it is order-independent within run()."""
+    carb_entry_days = pd.to_numeric(pdf["carb_entry_count"], errors="coerce").fillna(0) > 0
+    users_with_a_day = set(pdf.loc[carb_entry_days | (pdf["in_ce0_be_inf"] == True), "_userId"])  # noqa: E712
+    if users_with_a_day != set(pdf["_userId"]):
+        raise ValueError("create_nma_day_frequency: a user has a day that is neither a carbohydrate "
+                         "entry day nor a day without one; the percent-of-days denominator is unclear")
     n_cohort = int(pdf["_userId"].nunique())
     eligible_days_per_user = pdf.groupby("_userId").size()
     rows = []
     for flag, label in CLASSIFICATIONS:
         per_user = pdf[pdf[flag] == True].groupby("_userId").size()  # noqa: E712  days/user, contributors
-        percent_of_days = 100.0 * per_user / eligible_days_per_user.loc[per_user.index]
+        days_of_every_user = per_user.reindex(eligible_days_per_user.index, fill_value=0)
+        percent_of_days = 100.0 * days_of_every_user / eligible_days_per_user
         n_contrib = int(len(per_user))
         pct = f"{100.0 * n_contrib / n_cohort:.1f}%" if n_cohort else "n/a"
         mean_sd, med_iqr = summarize_per_user(per_user)
@@ -469,8 +484,8 @@ def create_nma_day_frequency(pdf):
             "Days/user (contributors), mean ± SD": mean_sd,
             "Days/user, median [IQR]": med_iqr,
             "Days/user, max": int(per_user.max()) if n_contrib else 0,
-            "Percent of days/user (contributors), mean ± SD": percent_mean_sd,
-            "Percent of days/user, median [IQR]": percent_med_iqr,
+            "Percent of days/user (all users), mean ± SD": percent_mean_sd,
+            "Percent of days/user (all users), median [IQR]": percent_med_iqr,
         })
     return pd.DataFrame(rows)
 
@@ -494,11 +509,11 @@ def make_stacked_bar(pdf):
     in the image."""
     width = 0.8
     arm_labels, user_ns, day_ns = [], [], []
-    fig, ax = plt.subplots(figsize=(10.5, 7))
+    fig, ax = plt.subplots(figsize=full_page_figsize(STACKED_BAR_DRAWING_WIDTH_INCHES))
     for xi, (flag, arm_label) in enumerate(SUPPLEMENT_ARMS):
         sub = pdf[pdf[flag] == True]  # noqa: E712
         means, n_users = mean_bands_by_user(sub)
-        stacked_bar_with_callouts(ax, xi, means, width, legend=(xi == 0))
+        stacked_bar_with_callouts(ax, xi, means, width, legend=(xi == 0), callout_dx=LOW_BAND_CALLOUT_DX_WIDE_BARS)
         arm_labels.append(arm_label)
         user_ns.append(n_users)
         day_ns.append(len(sub))
@@ -507,7 +522,8 @@ def make_stacked_bar(pdf):
     ax.set_xticklabels(arm_labels)
     ax.set_ylabel("Mean time in range (%)")
     ax.set_ylim(0, 108)
-    ax.legend(title="Glucose (mg/dL)", bbox_to_anchor=(1.01, 1), loc="upper left")
+    # the legend sits under the axes in one row, so the bars have the width of the page
+    ax.legend(title="Glucose (mg/dL)", loc="upper center", bbox_to_anchor=(0.5, -0.05), ncol=len(BANDS))
     for xi, (u, dd) in enumerate(zip(user_ns, day_ns)):
         ax.text(xi, 101, f"users={u}\ndays={dd}", ha="center", va="bottom", fontsize=11)
 
@@ -751,16 +767,17 @@ def make_windowed_stacked_bar(pdf):
 
     width = 0.8
     arm_labels, user_ns = [], []
-    fig, ax = plt.subplots(figsize=(10.5, 7))
+    fig, ax = plt.subplots(figsize=full_page_figsize(STACKED_BAR_DRAWING_WIDTH_INCHES))
     for xi, (_flag, arm_label) in enumerate(SUPPLEMENT_ARMS):
         per_user = disjoint_bands(ranges_for(arm_label))       # each row a user, so the mean is equal-user
         means = {band: (float(per_user[band].mean()) if len(per_user) else 0.0) for band in per_user.columns}
-        stacked_bar_with_callouts(ax, xi, means, width, legend=(xi == 0))
+        stacked_bar_with_callouts(ax, xi, means, width, legend=(xi == 0), callout_dx=LOW_BAND_CALLOUT_DX_WIDE_BARS)
         arm_labels.append(arm_label)
         user_ns.append(len(per_user))
     ax.set_xticks(range(len(SUPPLEMENT_ARMS))); ax.set_xticklabels(arm_labels)
     ax.set_ylabel("Mean time in range (%)"); ax.set_ylim(0, 108)
-    ax.legend(title="Glucose (mg/dL)", bbox_to_anchor=(1.01, 1), loc="upper left")
+    # the legend sits under the axes in one row, so the bars have the width of the page
+    ax.legend(title="Glucose (mg/dL)", loc="upper center", bbox_to_anchor=(0.5, -0.05), ncol=len(BANDS))
     for xi, u in enumerate(user_ns):
         ax.text(xi, 101, f"users={u}", ha="center", va="bottom", fontsize=11)
     # no title in the image: the caption carries it, with the width of the matching window
