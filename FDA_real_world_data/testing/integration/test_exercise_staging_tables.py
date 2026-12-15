@@ -235,8 +235,8 @@ group_session(24, exposure_group=PREMEAL_ONLY, has_premeal_override=True, has_pr
 
 # int_user_56, the reference setting's edges: "Exercise" 13:52-14:52, Cycling 14:02-14:42, so
 # the preset is in effect for the whole session, 10 minutes after it began.
-for day_index, needs, low, high in ((2, 15, 120.0, 140.0), (4, 35, 130.0, 150.0), (6, 14, 130.0, 140.0),
-                                    (8, 36, 130.0, 140.0)):
+for day_index, needs, low, high in ((2, 30, 120.0, 140.0), (4, 50, 130.0, 150.0), (6, 29, 130.0, 140.0),
+                                    (8, 51, 130.0, 140.0)):
     session("int_user_56", day_index, 14, 2, 40, 1, "cycling", SHORT,
             previous_session_end=at(day_index - 2, 14, 42) if day_index > 2 else None,
             **at_start(EXERCISE_LIKE, needs, low, high, 1.0, 10.0, 1.0))

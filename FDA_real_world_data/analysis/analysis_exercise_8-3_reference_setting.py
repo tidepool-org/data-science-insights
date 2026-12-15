@@ -1,12 +1,11 @@
-"""Analysis 3 of the exercise presets plan (draft 1, 2026-12-07, §8.3): presets near the
+"""Analysis 3 of the exercise presets plan (draft 1, 2026-12-07, §8.3): presets at the
 reference setting.
 
-The glycemic outcomes of sessions that began with a preset near the reference setting (§7.9:
-insulin needs from 15 to 35%, an own target from 120-140 to 130-150 mg/dL, every bound
-inclusive), compared within users with sessions with no override and with sessions with a preset
+The glycemic outcomes of sessions that began with a preset at the reference setting (§7.9 as MC
+set it on 2026-12-10: insulin needs from 30 to 50%, both bounds inclusive, whatever the preset's
+target), compared within users with sessions with no override and with sessions with a preset
 at other settings, by the paired comparison of Analysis 2; the outcomes by insulin needs band and
-by target band; the comparisons again with the margins halved; and the supporting model with the
-insulin needs band in place of the group.
+by target band; and the supporting model with the insulin needs band in place of the group.
 
 Inputs, each through analysis/utils/data_loading.py:
   dev.fda_510k_rwd.exercise_sessions                     the sessions of the population
@@ -72,8 +71,8 @@ FIGURE_DPI = 300                                   # STYLE.md §4
 USER_COLUMN = "_userId"
 
 # Table 8.3b: sessions at the reference setting against the same user's sessions with no
-# override, and against the same user's sessions with a preset at other settings (§7.9's fourth
-# group: neither the insulin needs nor the target within the margins).
+# override, and against the same user's sessions with a preset at other settings (§7.9: insulin
+# needs outside the reference setting).
 COMPARISONS = [(SETTING_AT_REFERENCE, EXERCISE_GROUP_NONE), (SETTING_AT_REFERENCE, SETTING_OTHER)]
 # Figures 8.3a and 8.3b: the two endpoints drawn, each in its glycemic-range colour or the brand
 # accent (STYLE.md §4), in the session window.
@@ -88,8 +87,7 @@ WRITTEN_FILES = [
     "table_8_3b_parametric.csv", "table_8_3b_nonparametric.csv",
     "table_8_3c_by_insulin_needs_band.csv",
     "table_8_3d_by_target_band.csv",
-    "table_8_3e_parametric.csv", "table_8_3e_nonparametric.csv",
-    "table_8_3f_models.csv",
+    "table_8_3e_models.csv",
     "figure_8_3a_by_insulin_needs_band.csv", "figure_8_3a_by_insulin_needs_band.png",
     "figure_8_3b_by_target_band.csv", "figure_8_3b_by_target_band.png",
 ]
@@ -121,11 +119,10 @@ def table_8_3a(population: pd.DataFrame) -> pd.DataFrame:
     return withhold_small_subgroups(table, STATISTIC_COLUMNS)
 
 
-def setting_comparisons(windows: pd.DataFrame, narrow: bool) -> Tuple[pd.DataFrame, pd.DataFrame]:
-    """Table 8.3b (`narrow` False) or 8.3e (`narrow` True): each comparison of COMPARISONS in each
-    window, by the paired comparison of §8.2, the setting groups classified with the margins of
-    §7.9 or with half of them."""
-    classified = with_setting_groups(windows, narrow=narrow)
+def setting_comparisons(windows: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
+    """Table 8.3b: each comparison of COMPARISONS in each window, by the paired comparison of
+    §8.2, on the setting groups of §7.9."""
+    classified = with_setting_groups(windows)
     parametric, nonparametric = [], []
     for first, second in COMPARISONS:
         for window in EXERCISE_WINDOWS:
@@ -148,8 +145,8 @@ def by_band(windows: pd.DataFrame, band_column: str, bands) -> pd.DataFrame:
                       for window in EXERCISE_WINDOWS], ignore_index=True)
 
 
-def table_8_3f(windows: pd.DataFrame) -> pd.DataFrame:
-    """Table 8.3f: the supporting model of §8.2 on the sessions with a preset at the start and with
+def table_8_3e(windows: pd.DataFrame) -> pd.DataFrame:
+    """Table 8.3e: the supporting model of §8.2 on the sessions with a preset at the start and with
     no override, the insulin needs band in place of the group, no override the reference level."""
     classified = with_setting_groups(windows)
     return pd.concat([labelled(fit_session_models(classified[classified[EXERCISE_WINDOW_COLUMN] == window],
@@ -227,13 +224,12 @@ def analyze(sessions_all_groups: pd.DataFrame, windows_all_groups: pd.DataFrame)
     windows = add_session_values(windows_all_groups[windows_all_groups["diagnosis_group"].isin(PRIMARY_DIAGNOSIS_GROUPS)])
     print(f"  {len(population)} session(s) and {len(windows)} analyzed window(s) of type 1 users")
 
-    print("\n2. Tables 8.3a to 8.3f...")
+    print("\n2. Tables 8.3a to 8.3e...")
     tables = {"table_8_3a_sessions_by_setting": table_8_3a(population)}
-    tables["table_8_3b_parametric"], tables["table_8_3b_nonparametric"] = setting_comparisons(windows, narrow=False)
+    tables["table_8_3b_parametric"], tables["table_8_3b_nonparametric"] = setting_comparisons(windows)
     tables["table_8_3c_by_insulin_needs_band"] = by_band(windows, NEEDS_BAND_COLUMN, NEEDS_BANDS)
     tables["table_8_3d_by_target_band"] = by_band(windows, TARGET_BAND_COLUMN, TARGET_BANDS)
-    tables["table_8_3e_parametric"], tables["table_8_3e_nonparametric"] = setting_comparisons(windows, narrow=True)
-    tables["table_8_3f_models"] = table_8_3f(windows)
+    tables["table_8_3e_models"] = table_8_3e(windows)
 
     print("\n3. The data of Figures 8.3a and 8.3b...")
     tables["figure_8_3a_by_insulin_needs_band"] = band_figure_data(windows, NEEDS_BAND_COLUMN, NEEDS_BANDS)
@@ -267,7 +263,7 @@ def produce_outputs(sessions_all_groups: pd.DataFrame, windows_all_groups: pd.Da
 def run_analysis(spark, output_dir: str = None) -> Dict[str, pd.DataFrame]:
     output_dir = output_dir or OUTPUT_DIR
     print("=" * 60)
-    print("Exercise presets, Analysis 3: presets near the reference setting")
+    print("Exercise presets, Analysis 3: presets at the reference setting")
     print("=" * 60)
 
     # Read: the sessions of the population and their covered and analyzed windows, every

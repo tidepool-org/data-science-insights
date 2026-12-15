@@ -253,25 +253,14 @@ def test_the_duration_sql_renders_every_unit_and_reads_each_form():
     assert _evaluate(c.exercise_duration_seconds_sql, "not json") is None
 
 
-def test_the_reference_bounds_are_the_reference_and_its_margins():
-    needs, needs_margin = c.EXERCISE_REFERENCE_NEEDS_PERCENT, c.EXERCISE_REFERENCE_NEEDS_MARGIN_PERCENT
-    low, high, margin = (c.EXERCISE_REFERENCE_TARGET_LOW_MGDL, c.EXERCISE_REFERENCE_TARGET_HIGH_MGDL,
-                         c.EXERCISE_REFERENCE_TARGET_MARGIN_MGDL)
-    assert (c.EXERCISE_REFERENCE_NEEDS_LOW_PERCENT, c.EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT) == (needs - needs_margin, needs + needs_margin)
-    assert (c.EXERCISE_REFERENCE_TARGET_LOW_MINIMUM_MGDL, c.EXERCISE_REFERENCE_TARGET_LOW_MAXIMUM_MGDL) == (low - margin, low + margin)
-    assert (c.EXERCISE_REFERENCE_TARGET_HIGH_MINIMUM_MGDL, c.EXERCISE_REFERENCE_TARGET_HIGH_MAXIMUM_MGDL) == (high - margin, high + margin)
-    narrow_needs, narrow_target = c.EXERCISE_REFERENCE_NARROW_NEEDS_MARGIN_PERCENT, c.EXERCISE_REFERENCE_NARROW_TARGET_MARGIN_MGDL
-    assert (c.EXERCISE_REFERENCE_NARROW_NEEDS_LOW_PERCENT, c.EXERCISE_REFERENCE_NARROW_NEEDS_HIGH_PERCENT) == (
-        needs - narrow_needs, needs + narrow_needs)
-    assert (c.EXERCISE_REFERENCE_NARROW_TARGET_LOW_MINIMUM_MGDL, c.EXERCISE_REFERENCE_NARROW_TARGET_LOW_MAXIMUM_MGDL) == (
-        low - narrow_target, low + narrow_target)
-    assert (c.EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MINIMUM_MGDL, c.EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MAXIMUM_MGDL) == (
-        high - narrow_target, high + narrow_target)
-    # the plan's numbers (§7.9): 15-35%, 120-140 and 130-150 mg/dL; halved, 20-30%, 125-135 and 135-145
-    assert (needs - needs_margin, needs + needs_margin, low - margin, low + margin, high - margin, high + margin) == (
-        15, 35, 120, 140, 130, 150)
-    assert (needs - narrow_needs, needs + narrow_needs, low - narrow_target, low + narrow_target,
-            high - narrow_target, high + narrow_target) == (20, 30, 125, 135, 135, 145)
+def test_the_reference_setting_is_a_range_of_insulin_needs():
+    """The plan's numbers (§7.9 as MC set it on 2026-12-10): insulin needs of 30 to 50%, and no
+    constant of a reference target or of a margin is left."""
+    assert (c.EXERCISE_REFERENCE_NEEDS_LOW_PERCENT, c.EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT) == (30, 50)
+    assert c.EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT < c.EXERCISE_NEEDS_BAND_THIRD_UPPER_PERCENT < c.EXERCISE_NEEDS_UNCHANGED_PERCENT
+    left_over = [name for name in dir(c) if name.startswith("EXERCISE_REFERENCE_")
+                 and name not in ("EXERCISE_REFERENCE_NEEDS_LOW_PERCENT", "EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT")]
+    assert left_over == [], left_over
 
 
 def test_the_builders_render_with_the_tables_they_are_given():
@@ -400,7 +389,7 @@ if __name__ == "__main__":
         test_the_activity_type_and_the_sql_agree,
         test_the_activity_sql_renders_every_workout_type_of_the_list,
         test_the_duration_sql_renders_every_unit_and_reads_each_form,
-        test_the_reference_bounds_are_the_reference_and_its_margins,
+        test_the_reference_setting_is_a_range_of_insulin_needs,
         test_the_builders_render_with_the_tables_they_are_given,
         test_the_records_kept_and_the_session_type_end_with_a_fixed_order,
         test_no_share_of_a_session_divides_by_a_session_of_no_length,

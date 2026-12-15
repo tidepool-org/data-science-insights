@@ -22,23 +22,11 @@ from .data_loading import (
     EXERCISE_ACTIVITY_ORDER,
     EXERCISE_GROUP_AT_START,
     EXERCISE_GROUP_NONE,
-    EXERCISE_NEEDS_BAND_FIRST_UPPER_PERCENT,
-    EXERCISE_NEEDS_BAND_SECOND_UPPER_PERCENT,
     EXERCISE_NEEDS_BAND_THIRD_UPPER_PERCENT,
     EXERCISE_NEEDS_UNCHANGED_PERCENT,
     EXERCISE_PAIR_MINIMUM_SESSIONS,
-    EXERCISE_REFERENCE_NARROW_NEEDS_HIGH_PERCENT,
-    EXERCISE_REFERENCE_NARROW_NEEDS_LOW_PERCENT,
-    EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MAXIMUM_MGDL,
-    EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MINIMUM_MGDL,
-    EXERCISE_REFERENCE_NARROW_TARGET_LOW_MAXIMUM_MGDL,
-    EXERCISE_REFERENCE_NARROW_TARGET_LOW_MINIMUM_MGDL,
     EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT,
     EXERCISE_REFERENCE_NEEDS_LOW_PERCENT,
-    EXERCISE_REFERENCE_TARGET_HIGH_MAXIMUM_MGDL,
-    EXERCISE_REFERENCE_TARGET_HIGH_MINIMUM_MGDL,
-    EXERCISE_REFERENCE_TARGET_LOW_MAXIMUM_MGDL,
-    EXERCISE_REFERENCE_TARGET_LOW_MINIMUM_MGDL,
     EXERCISE_SESSION_KEY,
     EXERCISE_TARGET_BAND_FIRST_MGDL,
     EXERCISE_TARGET_BAND_SECOND_MGDL,
@@ -107,10 +95,8 @@ SESSIONS_ROW = ("sessions", "Sessions per user")
 
 # §7.9: the setting groups of the sessions with a preset at the start.
 SETTING_AT_REFERENCE = "at the reference setting"
-SETTING_NEEDS_ONLY = "insulin needs only"
-SETTING_TARGET_ONLY = "target only"
 SETTING_OTHER = "other settings"
-SETTING_GROUPS = (SETTING_AT_REFERENCE, SETTING_NEEDS_ONLY, SETTING_TARGET_ONLY, SETTING_OTHER)
+SETTING_GROUPS = (SETTING_AT_REFERENCE, SETTING_OTHER)
 # §7.9: a session with a pre-meal override in effect at some time in its session window is in no
 # setting group and no band, because while a pre-meal override runs Loop uses the pre-meal range as
 # the target in place of the preset's (Loop, LoopCore/LoopSettings.swift,
@@ -118,22 +104,15 @@ SETTING_GROUPS = (SETTING_AT_REFERENCE, SETTING_NEEDS_ONLY, SETTING_TARGET_ONLY,
 SETTING_PREMEAL_IN_SESSION = "pre-meal override during the session"
 PREMEAL_IN_SESSION_COLUMN = "has_premeal_in_session"
 
-# §7.9: the bounds of the reference setting, inclusive, and of the narrower sensitivity analysis.
-ReferenceBounds = namedtuple("ReferenceBounds", ["needs_low", "needs_high", "target_low_minimum",
-                                                 "target_low_maximum", "target_high_minimum", "target_high_maximum"])
-REFERENCE_BOUNDS = ReferenceBounds(
-    EXERCISE_REFERENCE_NEEDS_LOW_PERCENT, EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT,
-    EXERCISE_REFERENCE_TARGET_LOW_MINIMUM_MGDL, EXERCISE_REFERENCE_TARGET_LOW_MAXIMUM_MGDL,
-    EXERCISE_REFERENCE_TARGET_HIGH_MINIMUM_MGDL, EXERCISE_REFERENCE_TARGET_HIGH_MAXIMUM_MGDL)
-NARROW_REFERENCE_BOUNDS = ReferenceBounds(
-    EXERCISE_REFERENCE_NARROW_NEEDS_LOW_PERCENT, EXERCISE_REFERENCE_NARROW_NEEDS_HIGH_PERCENT,
-    EXERCISE_REFERENCE_NARROW_TARGET_LOW_MINIMUM_MGDL, EXERCISE_REFERENCE_NARROW_TARGET_LOW_MAXIMUM_MGDL,
-    EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MINIMUM_MGDL, EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MAXIMUM_MGDL)
+# §7.9: the bounds of the reference setting, insulin needs in whole percents, both inclusive.
+ReferenceBounds = namedtuple("ReferenceBounds", ["needs_low", "needs_high"])
+REFERENCE_BOUNDS = ReferenceBounds(EXERCISE_REFERENCE_NEEDS_LOW_PERCENT, EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT)
 
-# §7.9: the insulin needs bands, whole percents, labelled from the constants.
-NEEDS_BAND_FIRST = f"{EXERCISE_NEEDS_BAND_FIRST_UPPER_PERCENT}% or less"
-NEEDS_BAND_SECOND = f"above {EXERCISE_NEEDS_BAND_FIRST_UPPER_PERCENT}% to {EXERCISE_NEEDS_BAND_SECOND_UPPER_PERCENT}%"
-NEEDS_BAND_THIRD = f"above {EXERCISE_NEEDS_BAND_SECOND_UPPER_PERCENT}% to {EXERCISE_NEEDS_BAND_THIRD_UPPER_PERCENT}%"
+# §7.9: the insulin needs bands, whole percents, labelled from the constants. The second band is
+# the reference setting.
+NEEDS_BAND_FIRST = f"below {EXERCISE_REFERENCE_NEEDS_LOW_PERCENT}%"
+NEEDS_BAND_SECOND = f"{EXERCISE_REFERENCE_NEEDS_LOW_PERCENT}% to {EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT}%"
+NEEDS_BAND_THIRD = f"above {EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT}% to {EXERCISE_NEEDS_BAND_THIRD_UPPER_PERCENT}%"
 NEEDS_BAND_FOURTH = f"above {EXERCISE_NEEDS_BAND_THIRD_UPPER_PERCENT}% to below {EXERCISE_NEEDS_UNCHANGED_PERCENT}%"
 NEEDS_BAND_UNCHANGED = f"{EXERCISE_NEEDS_UNCHANGED_PERCENT}%"
 NEEDS_BAND_ABOVE = f"above {EXERCISE_NEEDS_UNCHANGED_PERCENT}%"
@@ -425,34 +404,25 @@ def _own_target(has_own_target, target_low, target_high):
     return has_target, low, high
 
 
-def reference_setting_group(needs_percent, has_own_target, target_low, target_high, narrow=False):
-    """§7.9: the setting group of each preset, from its insulin needs (whole percent) and its own
-    target (mg/dL): at the reference setting (needs and both target bounds within the margins),
-    insulin needs only (needs within, the target not or none), target only (the target within,
-    the needs not), or other settings (neither). Every bound is inclusive. A preset with no own
-    target is never at the reference setting. `narrow` halves the margins (the sensitivity
-    analysis of §8.3). A row with no insulin needs (no preset) has no group."""
-    bounds = NARROW_REFERENCE_BOUNDS if narrow else REFERENCE_BOUNDS
+def reference_setting_group(needs_percent):
+    """§7.9: the setting group of each preset, from its insulin needs (whole percent): at the
+    reference setting (needs within its two bounds, both inclusive) or other settings. The
+    preset's target takes no part. A row with no insulin needs (no preset) has no group."""
     needs = pd.to_numeric(pd.Series(needs_percent), errors="coerce")
-    has_target, low, high = _own_target(has_own_target, pd.Series(target_low, index=needs.index),
-                                        pd.Series(target_high, index=needs.index))
-    needs_within = needs.between(bounds.needs_low, bounds.needs_high, inclusive="both")
-    target_within = (has_target & low.between(bounds.target_low_minimum, bounds.target_low_maximum, inclusive="both")
-                     & high.between(bounds.target_high_minimum, bounds.target_high_maximum, inclusive="both"))
+    needs_within = needs.between(REFERENCE_BOUNDS.needs_low, REFERENCE_BOUNDS.needs_high, inclusive="both")
     group = pd.Series(SETTING_OTHER, index=needs.index, dtype=object)
-    group[needs_within & ~target_within] = SETTING_NEEDS_ONLY
-    group[target_within & ~needs_within] = SETTING_TARGET_ONLY
-    group[needs_within & target_within] = SETTING_AT_REFERENCE
+    group[needs_within] = SETTING_AT_REFERENCE
     group[needs.isna()] = None
     return group
 
 
 def insulin_needs_band(needs_percent):
-    """§7.9: the insulin needs band: at or below 35%, above that to 55%, above that to 75%, above
-    that and below 100%, exactly 100%, and above 100%. No band for a missing value."""
+    """§7.9: the insulin needs band: below the reference setting, the reference setting (both
+    bounds inclusive), above it to 75%, above that and below 100%, exactly 100%, and above 100%.
+    No band for a missing value."""
     needs = pd.to_numeric(pd.Series(needs_percent), errors="coerce")
-    conditions = [needs <= EXERCISE_NEEDS_BAND_FIRST_UPPER_PERCENT,
-                  needs <= EXERCISE_NEEDS_BAND_SECOND_UPPER_PERCENT,
+    conditions = [needs < EXERCISE_REFERENCE_NEEDS_LOW_PERCENT,
+                  needs <= EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT,
                   needs <= EXERCISE_NEEDS_BAND_THIRD_UPPER_PERCENT,
                   needs < EXERCISE_NEEDS_UNCHANGED_PERCENT,
                   needs == EXERCISE_NEEDS_UNCHANGED_PERCENT,
@@ -478,7 +448,7 @@ def target_midpoint_band(has_own_target, target_low, target_high):
     return pd.Series(band, index=low_series.index, dtype=object)
 
 
-def with_setting_groups(frame, narrow=False):
+def with_setting_groups(frame):
     """A copy of a sessions or windows frame with the setting group (§7.9), the insulin needs
     band, and the target band of the preset in effect at the start, for the sessions with a
     preset at the start and no pre-meal override in the session window; those with one take
@@ -490,7 +460,7 @@ def with_setting_groups(frame, narrow=False):
     no_override = out["exposure_group"] == EXERCISE_GROUP_NONE
     needs, has_target, low, high = (out[c] for c in AT_START_PRESET_COLUMNS)
     derived = {
-        SETTING_GROUP_COLUMN: reference_setting_group(needs, has_target, low, high, narrow=narrow),
+        SETTING_GROUP_COLUMN: reference_setting_group(needs),
         NEEDS_BAND_COLUMN: insulin_needs_band(needs),
         TARGET_BAND_COLUMN: target_midpoint_band(has_target, low, high),
     }
@@ -523,7 +493,7 @@ def attach_window_coverage(sessions, every_window):
 
 
 # ---------------------------------------------------------------------------
-# The supporting mixed-effects models (Tables 8.2g and 8.3f)
+# The supporting mixed-effects models (Tables 8.2g and 8.3e)
 # ---------------------------------------------------------------------------
 
 def fit_session_models(windows, group_column, reference_level, compared_levels, endpoints):

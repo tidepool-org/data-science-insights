@@ -1900,14 +1900,15 @@ def _archetype_exercise_groups(user_id="int_user_55"):
 
 
 # int_user_56's presets at the start, one per day: (day, basal rate scale factor,
-# target low and high in mg/dL, written in mmol/L). Needs 15% and 35% are the
-# reference setting's edges and in; 14% and 36% are out. The targets 120-140 and
-# 130-150 are the edges of the lower and the upper bound.
+# target low and high in mg/dL, written in mmol/L). Needs 30% and 50% are the
+# reference setting's edges and in; 29% and 51% are out. The reference setting
+# does not read the target (MC, 2026-12-10); the targets differ so that the
+# staged bounds are still checked.
 EXERCISE_REFERENCE_EDGE_PRESETS = (
-    (2, 0.15, 120.0, 140.0),
-    (4, 0.35, 130.0, 150.0),
-    (6, 0.14, 130.0, 140.0),
-    (8, 0.36, 130.0, 140.0),
+    (2, 0.30, 120.0, 140.0),
+    (4, 0.50, 130.0, 150.0),
+    (6, 0.29, 130.0, 140.0),
+    (8, 0.51, 130.0, 140.0),
 )
 
 

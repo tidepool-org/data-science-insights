@@ -73,11 +73,13 @@ TOLERANCE = 1e-9
 GROUP_CYCLE = [AT_START, AT_START, AT_START, NO_OVERRIDE, NO_OVERRIDE, NO_OVERRIDE, STARTED_DURING, ENDED_BEFORE,
                PREMEAL_ONLY]
 KINDS = [EXERCISE_LIKE, OTHER_NAME, CUSTOM]
-# The presets at the start: at the reference setting, at other settings, insulin needs only, and target only.
-REFERENCE_PRESET = {"needs": 25, "has_target": True, "target_low": 130.0, "target_high": 140.0}
+# The presets at the start. The reference setting is insulin needs of 30 to 50%, whatever the target:
+# one preset inside it with an own target, one at its lower edge with none, and two outside it.
+REFERENCE_PRESET = {"needs": 40, "has_target": True, "target_low": 130.0, "target_high": 140.0}
 OTHER_PRESET = {"needs": 70, "has_target": True, "target_low": 150.0, "target_high": 170.0}
-NEEDS_ONLY_PRESET = {"needs": 30, "has_target": False}
-TARGET_ONLY_PRESET = {"needs": 100, "has_target": True, "target_low": 120.0, "target_high": 130.0}
+REFERENCE_PRESET_WITHOUT_TARGET = {"needs": 30, "has_target": False}
+UNCHANGED_NEEDS_PRESET = {"needs": 100, "has_target": True, "target_low": 120.0, "target_high": 130.0}
+REFERENCE_NEEDS_OF_THE_WORLD = (REFERENCE_PRESET["needs"], REFERENCE_PRESET_WITHOUT_TARGET["needs"])
 # Every preset started during is in effect for this share of its session; every preset that ended
 # before the start started this many minutes before it.
 SHARE_IN_EFFECT_DURING = 0.4
@@ -101,7 +103,7 @@ def build_world(users_by_group, seed=SEED):
             for index, group in enumerate(GROUP_CYCLE):
                 preset = {}
                 if group == AT_START:
-                    preset = (REFERENCE_PRESET, OTHER_PRESET, NEEDS_ONLY_PRESET if number % 2 else TARGET_ONLY_PRESET)[index]
+                    preset = (REFERENCE_PRESET, OTHER_PRESET, REFERENCE_PRESET_WITHOUT_TARGET if number % 2 else UNCHANGED_NEEDS_PRESET)[index]
                 elif group in (STARTED_DURING, ENDED_BEFORE):
                     preset = OTHER_PRESET
                 ending = None if index == 4 else float(generator.uniform(80, 200))
@@ -326,10 +328,15 @@ def test_the_three_analyses_end_to_end():
                          & (table_3b["window"] == dl.EXERCISE_WINDOW_SESSION)].set_index("endpoint")
         assert first.loc["users", "n_pairs"] == users
         assert abs(first.loc["tbr", "difference_mean"] - difference) < TOLERANCE
-        # the narrow margins leave fewer presets at the reference setting in this world (needs 25 stays)
+        # Table 8.3a: the sessions at the reference setting are those whose preset has insulin needs
+        # of 40 (with a target) or 30 (with none); the other sessions with a preset are at other settings.
         table_3a = outputs["8_3"]["table_8_3a_sessions_by_setting"].set_index("group")
-        assert table_3a.loc[ex.SETTING_AT_REFERENCE, "n_sessions"] == len(primary[
-            (primary["exposure_group"] == AT_START) & (primary["at_start_insulin_needs_percent"] == 25)])
+        at_start = primary[primary["exposure_group"] == AT_START]
+        in_range = at_start["at_start_insulin_needs_percent"].isin(REFERENCE_NEEDS_OF_THE_WORLD)
+        assert 0 < int(in_range.sum()) < len(at_start)
+        assert table_3a.loc[ex.SETTING_AT_REFERENCE, "n_sessions"] == int(in_range.sum())
+        assert table_3a.loc[ex.SETTING_OTHER, "n_sessions"] == int((~in_range).sum())
+        assert list(table_3a.index) == [ex.SETTING_AT_REFERENCE, ex.SETTING_OTHER, ex.SETTING_PREMEAL_IN_SESSION, NO_OVERRIDE]
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 

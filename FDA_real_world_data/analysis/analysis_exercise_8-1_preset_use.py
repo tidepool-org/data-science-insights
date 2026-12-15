@@ -77,11 +77,9 @@ from utils.data_loading import (
 )
 from utils.diagnosis_series import DIAGNOSIS_SERIES, MIN_USERS_PER_SERIES, tables_by_diagnosis_series
 from utils.exercise import (
-    NEEDS_BAND_FIRST,
+    NEEDS_BAND_SECOND,
     NEEDS_BANDS,
     SMALL_SUBGROUP_MINIMUM_USERS,
-    TARGET_BAND_SECOND,
-    TARGET_BAND_THIRD,
     TARGET_BANDS,
     attach_window_coverage,
     insulin_needs_band,
@@ -442,9 +440,9 @@ def figure_8_1a_counts(population: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-# The band pairs that hold the reference setting (§7.9): insulin needs of 15 to 35% fall in the
-# first needs band, and a target from 120-130 to 140-150 mg/dL has a midpoint from 125 to 145.
-REFERENCE_CELLS = [(NEEDS_BAND_FIRST, TARGET_BAND_SECOND), (NEEDS_BAND_FIRST, TARGET_BAND_THIRD)]
+# The band pairs that hold the reference setting (§7.9): the second insulin needs band is the
+# reference setting, whatever the preset's target, so every target band of it is outlined.
+REFERENCE_CELLS = [(NEEDS_BAND_SECOND, target_band) for target_band in TARGET_BANDS]
 
 
 def figure_8_1a(counts: pd.DataFrame, path: str) -> None:
