@@ -729,6 +729,15 @@ def lmm_arm_contrast(
     }
 
 
+def reversed_contrast(coef: float, ci_lo: float, ci_hi: float) -> Tuple[float, float, float]:
+    """A contrast and its interval taken the other way round (B minus A from A minus B): the
+    estimate changes sign and the interval's ends change sign and places. The p-value is the same.
+    The PLN-1008 strategy models are fit with autobolus as the reference level, so their strategy
+    coefficient is temp basal minus autobolus; the tables report autobolus minus temp basal, as the
+    autobolus analyses do (docs/nma/decisions.md D61). Returns (coef, ci_lo, ci_hi)."""
+    return -coef, -ci_hi, -ci_lo
+
+
 def lmm_day_strategy_interaction(
     day_level: pd.DataFrame,
     outcome: str,

@@ -27,7 +27,8 @@ def _window(user, rank, start, **flags):
         "has_endpoints_seg1": True, "has_endpoints_seg2": True,
         "passes_cgm_coverage_seg1": True, "passes_cgm_coverage_seg2": True,
         "passes_daily_cgm_coverage_seg1": True, "passes_daily_cgm_coverage_seg2": True,
-        "no_guardrail_violation_in_effect": True, "has_carb_data_seg1": True, "has_carb_data_seg2": True,
+        "no_guardrail_violation_in_effect": True, "has_settings_record_in_effect": True,
+        "has_carb_data_seg1": True, "has_carb_data_seg2": True,
     }
     row.update(flags)
     return row
@@ -57,6 +58,54 @@ def test_daily_coverage_rule_reselects_the_best_window():
     assert daily["_userId"].tolist() == ["a", "c"] and daily["segment_rank"].tolist() == [2, 1]
     assert dl.COVERAGE_RULE_PREDICATE_SUFFIX == {dl.PERIOD_COVERAGE: "", dl.DAILY_COVERAGE: "_daily"}
     print("PASS: the per-day coverage rule re-selects the best window")
+
+
+def test_settings_rules_bracket_the_cohort_and_reselect_the_best_window():
+    """With the pump settings not read, a window with a guardrail violation is admitted and a user's
+    best-ranked window is the window of the cohort; with a settings record required, a window with
+    no record leaves and the user falls back to the next window that has one. The cohort of the
+    criterion does not move."""
+    violation = {"no_guardrail_violation_in_effect": False}
+    no_record = {"has_settings_record_in_effect": False}
+    frame = pd.DataFrame([
+        _window("a", 1, "2024-01-01", **violation),             # best-ranked, a violation in effect
+        _window("a", 2, "2024-02-01"),                          # the window of the criterion
+        _window("b", 1, "2024-01-01", **violation),             # only window, a violation in effect
+        _window("c", 1, "2024-01-01", **no_record),             # passes the criterion with no settings read
+        _window("c", 2, "2024-02-01"),                          # the next window, with a record
+        _window("d", 1, "2024-01-01", **no_record),             # only window, no settings read
+        _window("e", 1, "2024-01-01", passes_age_gate=False),   # fails another criterion under every rule
+    ])
+    frame["settings_records_in_effect"] = [1, 1, 1, 0, 1, 0, 1]
+    frame["guardrail_violations_in_effect"] = [2, 0, 1, 0, 0, 0, 0]
+    got = dl.transition_predicates(frame)
+    assert got["in_transition_cohort"].tolist() == [False, True, False, True, False, True, False]
+    assert got["passes_window_criteria_no_settings_criterion"].tolist() == [True, True, True, True, True, True, False]
+    assert got["in_transition_cohort_no_settings_criterion"].tolist() == [True, False, True, True, False, True, False]
+    assert got["passes_window_criteria_settings_record_required"].tolist() == [False, True, False, False, True, False, False]
+    assert got["in_transition_cohort_settings_record_required"].tolist() == [False, True, False, False, True, False, False]
+    staged = pd.concat([frame, got], axis=1)
+    staged["diagnosis_group"] = "type1"
+    for rule, users, ranks in [
+        (dl.SETTINGS_WITHIN_GUARDRAILS, ["a", "c", "d"], [2, 1, 1]),
+        (dl.NO_SETTINGS_CRITERION, ["a", "b", "c", "d"], [1, 1, 1, 1]),
+        (dl.SETTINGS_RECORD_REQUIRED, ["a", "c"], [2, 2]),
+    ]:
+        cohort = dl.prepare_transition_cohort(
+            staged, predicate="in_transition_cohort" + dl.SETTINGS_RULE_PREDICATE_SUFFIX[rule])
+        assert cohort["_userId"].tolist() == users and cohort["segment_rank"].tolist() == ranks, rule
+    assert dl.settings_status(frame).tolist() == [
+        dl.SETTINGS_STATUS_VIOLATION, dl.SETTINGS_STATUS_WITHIN_GUARDRAILS, dl.SETTINGS_STATUS_VIOLATION,
+        dl.SETTINGS_STATUS_NO_RECORD, dl.SETTINGS_STATUS_WITHIN_GUARDRAILS, dl.SETTINGS_STATUS_NO_RECORD,
+        dl.SETTINGS_STATUS_WITHIN_GUARDRAILS]
+    # one rule is changed at a time: the loader refuses the per-day rule with a settings rule
+    try:
+        dl.load_transition_endpoints(None, coverage_rule=dl.DAILY_COVERAGE, settings_rule=dl.NO_SETTINGS_CRITERION)
+    except AssertionError as error:
+        assert "one changed rule at a time" in str(error)
+    else:
+        raise AssertionError("two changed rules were accepted")
+    print("PASS: the pump-settings rules bracket the cohort and re-select the best window")
 
 
 def test_transition_predicates_and_best_window():
@@ -313,6 +362,7 @@ def test_prepare_transition_cohort_selects_rows_and_groups():
 if __name__ == "__main__":
     test_transition_predicates_and_best_window()
     test_daily_coverage_rule_reselects_the_best_window()
+    test_settings_rules_bracket_the_cohort_and_reselect_the_best_window()
     test_prepare_transition_cohort_selects_rows_and_groups()
     test_activation_predicates()
     test_outcome_window_coverage_is_a_criterion_of_the_paired_outcomes()

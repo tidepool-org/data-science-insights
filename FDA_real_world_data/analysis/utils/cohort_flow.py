@@ -145,7 +145,7 @@ def transition_stages(primary_gate=False):
     stages = [
         Stage("Valid TB→AB transition segment",
               "At least the build's threshold of the 14 days of each period of the right kind "
-              "(temp-basal days, then autobolus days; 12 for the primary build); staging age "
+              "(temp basal days, then autobolus days; 12 for the primary build); staging age "
               "gate (> 6 y at segment start or DOB unknown)",
               every_row),
         Stage("Glycemic endpoints computed",
@@ -172,7 +172,7 @@ def transition_stages(primary_gate=False):
               "(NMA decision D54; the issued table checked the records dated within it)",
               lambda f: f["no_guardrail_violation_in_effect"]),
         Stage("Paired TB/AB halves",
-              "Both the temp-basal and autobolus 14-day periods pass all per-period filters",
+              "Both the temp basal and autobolus 14-day periods pass all per-period filters",
               lambda f: f["has_endpoints_seg1"] & f["passes_cgm_coverage_seg1"]
               & f["has_endpoints_seg2"] & f["passes_cgm_coverage_seg2"]),
         Stage("Final transition cohort",
@@ -195,7 +195,7 @@ def carbohydrate_stages():
 def activation_stages(ab_segment="seg2"):
     """The preset-activation population (8-2, 8-3, 8-4, IR-1), counted in
     activations; `ab_segment` picks which autobolus period pairs with the
-    temp-basal period for the paired-outcome stages."""
+    temp basal period for the paired-outcome stages."""
     assert ab_segment in ("seg2", "seg3"), ab_segment
     return [
         Stage("Preset activations in the analyzed windows",
@@ -206,7 +206,7 @@ def activation_stages(ab_segment="seg2"):
               "(Loop version, age, glucose coverage of both periods, pump settings)",
               lambda f: f["window_in_transition_cohort"]),
         Stage("Activation in the compared periods",
-              f"The activation falls in the temp-basal period or the {ab_segment} autobolus period",
+              f"The activation falls in the temp basal period or the {ab_segment} autobolus period",
               lambda f: f["is_in_period_seg1"] | f[f"is_in_period_{ab_segment}"]),
         Stage("Starting glucose in range",
               "A plausible CGM reading within 30 minutes before activation between 70 and 180 mg/dL",
@@ -216,7 +216,7 @@ def activation_stages(ab_segment="seg2"):
               lambda f: f["passes_outcome_window_coverage"]),
         Stage("Preset valid by name in both periods",
               f"At least two activations of the preset name with glucose coverage of the outcome window "
-              f"in the temp-basal period and in the {ab_segment} autobolus period",
+              f"in the temp basal period and in the {ab_segment} autobolus period",
               lambda f: f[f"is_valid_name_only_{ab_segment}"]),
     ]
 

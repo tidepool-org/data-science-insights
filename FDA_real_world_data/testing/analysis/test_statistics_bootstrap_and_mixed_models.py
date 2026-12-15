@@ -186,6 +186,29 @@ def test_lmm_day_strategy_interaction_recovers_truth():
     assert len(result["marginal_cells"]) == 4
 
 
+def test_reversed_contrast_equals_a_fit_with_the_other_reference_strategy():
+    """The strategy term and the interaction of the model fit with autobolus as the reference,
+    turned round by reversed_contrast, are the terms of the same model fit with temp basal as the
+    reference: estimate, both ends of the interval, and p-value (D61)."""
+    from utils.statistics import reversed_contrast
+    df = _make_interaction_dataset(true_interaction=3.0, seed=20260520)
+    df["day_type"] = df["day_type"].astype(str)
+    autobolus_reference = df.assign(delivery_strategy=df["delivery_strategy"].astype(str).map(
+        {"AB": "autobolus_on", "TB": "temp_basal_only"}))
+    temp_basal_reference = df.assign(delivery_strategy=df["delivery_strategy"].astype(str).map(
+        {"AB": "2_autobolus", "TB": "1_temp_basal"}))
+    fitted = lmm_day_strategy_interaction(autobolus_reference, outcome="y")
+    refit = lmm_day_strategy_interaction(temp_basal_reference, outcome="y")
+    # the fitted strategy term is temp basal minus autobolus: with the truth built in, negative
+    assert fitted["main_strategy_coef"] < 0 < refit["main_strategy_coef"]
+    for term in ("main_strategy", "interaction"):
+        turned = reversed_contrast(fitted[term + "_coef"], *fitted[term + "_ci"])
+        direct = (refit[term + "_coef"], *refit[term + "_ci"])
+        assert all(abs(a - b) < 1e-4 for a, b in zip(turned, direct)), (term, turned, direct)
+        assert abs(fitted[term + "_p"] - refit[term + "_p"]) < 1e-6, term
+    assert reversed_contrast(-2.0, -3.0, -1.0) == (2.0, 1.0, 3.0)
+
+
 def test_lmm_day_strategy_interaction_marginal_cells_returned():
     df = _make_interaction_dataset(true_interaction=3.0, seed=20260520)
     result = lmm_day_strategy_interaction(df, outcome="y")
@@ -284,6 +307,7 @@ if __name__ == "__main__":
         test_paired_within_user_significant_when_consistent_diff,
         test_lmm_arm_contrast_recovers_truth,
         test_lmm_day_strategy_interaction_recovers_truth,
+        test_reversed_contrast_equals_a_fit_with_the_other_reference_strategy,
         test_lmm_day_strategy_interaction_marginal_cells_returned,
         test_lmm_tdd_stratum_recovers_low_minus_high_contrast,
         test_lmm_tdd_stratum_reference_is_high,

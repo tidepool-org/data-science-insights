@@ -14,7 +14,7 @@ Stages, cumulative, in user-days and users:
   Age gate                                 passes_age_gate
   User with ≥ 10 days                      user_eligible (counted over the days that pass the criteria above)
   Analysis cohort                          in_analysis_cohort (equals the stage above)
-  In a delivery-strategy contrast          in_strategy_contrast (§8.2 and §8.4 only)
+  In a dosing-strategy contrast            in_strategy_contrast (§8.2 and §8.4 only)
 
 Written to outputs/nma/analysis_7_1/:
   table_7_1_cohort_flow.csv                 users by stage and diagnosis group (all, primary, each group)
@@ -92,8 +92,8 @@ def stages(flow):
         flow.Stage("Analysis cohort",
                    "in_analysis_cohort: every criterion above (the rows every §8 analysis starts from)",
                    lambda f: as_bool(f["in_analysis_cohort"])),
-        flow.Stage("In a delivery-strategy contrast",
-                   "A delivery strategy on the day (autobolus or temporary basal); §8.2 and §8.4",
+        flow.Stage("In a dosing-strategy contrast",
+                   "A dosing strategy on the day (autobolus or temp basal); §8.2 and §8.4",
                    lambda f: as_bool(f["in_strategy_contrast"])),
     ]
 

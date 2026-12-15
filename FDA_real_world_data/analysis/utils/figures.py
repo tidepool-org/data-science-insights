@@ -35,8 +35,30 @@ BAND_LABELS = ["<54 mg/dL\n(Very Low)", "54-70 mg/dL\n(Low)", "70-180 mg/dL\n(In
 LOW_BANDS = ("<54", "54-70")
 LOW_BAND_LEADER = 6.0       # leader length in percent-of-time units
 LOW_BAND_CALLOUT_DX = 0.16  # the callouts' offsets from the bar's centre, at a bar width of 0.5
+# The same offset for a figure of few, wide bars, where the default leaves the two callouts far apart
+# (MC, 2026-12-08, on the five-arm figure of the meal announcement analysis 1: "bring the annotations a little closer together").
+LOW_BAND_CALLOUT_DX_WIDE_BARS = 0.11
 IN_BAR_LABEL_MIN = 4.0      # a band shorter than this gets no in-bar label
 CONNECTOR_TOP_LIMIT = 99.0  # a boundary at or above this is the top of the stack
+
+# A figure that fills a page of the report (MC, 2026-12-09: "scale the figures so they ideally take
+# up a single page with their captions"). The report tools draw every picture as wide as the text
+# and no taller than the text less the room of a caption (tools/report/postprocess_docx.py), so a
+# figure of these proportions takes up the page with its caption.
+PAGE_TEXT_WIDTH_INCHES = 6.5      # a portrait Letter page between one-inch margins
+PAGE_FIGURE_HEIGHT_INCHES = 8.0   # the nine inches of text height less one inch for the caption
+
+# The line joining the two values of one pair in the paired figures of the preset analyses (8-2, 8-3,
+# 8-4), a few dozen pairs each. Drawn above the boxes so the boxes do not fade it. MC, 2026-12-14, on
+# the former gray at opacity 0.3 and width 0.5: "not dark enough. Hard to see".
+PAIRED_LINE_STYLE = {"color": "#4D4D4D", "alpha": 0.5, "lw": 0.8, "ms": 3, "zorder": 3}
+
+
+def full_page_figsize(width_inches: float) -> Tuple[float, float]:
+    """The figsize of a figure that fills a portrait page with its caption:
+    `width_inches` wide (the drawing width, which sets how large the text reads
+    once the picture is scaled to the page) and as tall as the page allows."""
+    return width_inches, width_inches * PAGE_FIGURE_HEIGHT_INCHES / PAGE_TEXT_WIDTH_INCHES
 
 # The cumulative endpoints of an endpoints table that the five bands are cut
 # from: time below 54, below 70, in range, above 180, above 250, in percent.
@@ -73,23 +95,28 @@ def percent(value: float) -> str:
     return f"{value:.{STACKED_BAR_PCT_DECIMALS}f}%"
 
 
-def stacked_bar_with_callouts(ax, x: float, means: Dict[str, float], width: float, legend: bool) -> List[float]:
+def stacked_bar_with_callouts(ax, x: float, means: Dict[str, float], width: float, legend: bool,
+                              callout_dx: float = LOW_BAND_CALLOUT_DX, unlabeled_bands: Tuple[str, ...] = ()) -> List[float]:
     """One stacked bar of the five bands at x, in-bar labels on the bands
     tall enough to hold one, and the two low-band callouts. `means` maps
-    each band to its percent of time. Returns the band boundaries
-    (cumulative tops) for connect_band_boundaries."""
+    each band to its percent of time. `callout_dx` is the callouts' offset
+    from the bar's centre at a bar width of 0.5 (LOW_BAND_CALLOUT_DX, or
+    LOW_BAND_CALLOUT_DX_WIDE_BARS where the bars are few and wide). A band in
+    `unlabeled_bands` gets no in-bar label (MC, 2026-12-11, on the tercile
+    stacked bars: no label for time above 250 mg/dL). Returns the band
+    boundaries (cumulative tops) for connect_band_boundaries."""
     bottom, tops = 0.0, []
     for band, band_label in zip(BANDS, BAND_LABELS):
         v = max(0.0, means[band])
         ax.bar(x, v, width, bottom=bottom, color=COLORS_STACKED_BAR[band],
                label=band_label if legend else "_nolegend_", edgecolor="white", lw=0.5)
-        if v >= IN_BAR_LABEL_MIN and band not in LOW_BANDS:
+        if v >= IN_BAR_LABEL_MIN and band not in LOW_BANDS and band not in unlabeled_bands:
             ax.text(x, bottom + v / 2, percent(v), ha="center", va="center", fontsize=FONT["annotation"])
         bottom += v
         tops.append(bottom)
     below_54 = max(0.0, means["<54"])
     below_70 = below_54 + max(0.0, means["54-70"])
-    dx = LOW_BAND_CALLOUT_DX * width / 0.5
+    dx = callout_dx * width / 0.5
     for offset, anchor, text in ((-dx, below_70, percent(below_70)), (dx, below_54, percent(below_54))):
         ax.annotate(text, xy=(x + offset, anchor), xytext=(x + offset, anchor + LOW_BAND_LEADER),
                     ha="center", va="bottom", fontsize=FONT["annotation"], color="black",

@@ -93,6 +93,29 @@ TRANSITION_COHORT_TABLE = "transition_cohort{suffix}"
 PERIOD_COVERAGE = "period"
 DAILY_COVERAGE = "daily"
 COVERAGE_RULE_PREDICATE_SUFFIX = {PERIOD_COVERAGE: "", DAILY_COVERAGE: "_daily"}
+# The three pump-settings rules of a transition window (data_staging/
+# export_transition_cohort.py). "within_guardrails" is the rule of every
+# analysis: no settings record in effect during the window has a guardrail
+# violation, and a window with no settings record in effect passes.
+# "no_criterion" does not read the settings, so it admits the windows with a
+# violation. "record_required" adds that a settings record is in effect, so it
+# leaves out the windows whose settings were never read. The cohort table
+# carries the predicates of all three, each with its own best window per user
+# (MC, 2026-12-10).
+SETTINGS_WITHIN_GUARDRAILS = "within_guardrails"
+NO_SETTINGS_CRITERION = "no_criterion"
+SETTINGS_RECORD_REQUIRED = "record_required"
+SETTINGS_RULE_PREDICATE_SUFFIX = {
+    SETTINGS_WITHIN_GUARDRAILS: "",
+    NO_SETTINGS_CRITERION: "_no_settings_criterion",
+    SETTINGS_RECORD_REQUIRED: "_settings_record_required",
+}
+# What a window's settings in effect show, for the count every run of the
+# comparison reports beside its results.
+SETTINGS_STATUS_NO_RECORD = "No settings record in effect"
+SETTINGS_STATUS_WITHIN_GUARDRAILS = "Settings in effect within the guardrails"
+SETTINGS_STATUS_VIOLATION = "Settings in effect with a guardrail violation"
+SETTINGS_STATUSES = [SETTINGS_STATUS_NO_RECORD, SETTINGS_STATUS_WITHIN_GUARDRAILS, SETTINGS_STATUS_VIOLATION]
 ACTIVATION_COHORT_TABLE = "transition_activation_cohort{suffix}"
 STABLE_COHORT_TABLE = "stable_cohort"
 DURABILITY_COHORT_TABLE = "autobolus_durability{suffix}"
@@ -182,15 +205,18 @@ def _admit(frame, assert_predicates, predicate, diagnosis_groups, label, unit):
 
 def transition_predicates(frame):
     """Re-derive the transition cohort table's predicates from its criteria."""
-    version, age, ep1, ep2, cov1, cov2, day1, day2, clean, carb1, carb2 = _flags(
+    version, age, ep1, ep2, cov1, cov2, day1, day2, clean, has_record, carb1, carb2 = _flags(
         frame, "passes_loop_version_gate", "passes_age_gate", "has_endpoints_seg1",
         "has_endpoints_seg2", "passes_cgm_coverage_seg1", "passes_cgm_coverage_seg2",
         "passes_daily_cgm_coverage_seg1", "passes_daily_cgm_coverage_seg2",
-        "no_guardrail_violation_in_effect", "has_carb_data_seg1", "has_carb_data_seg2",
+        "no_guardrail_violation_in_effect", "has_settings_record_in_effect",
+        "has_carb_data_seg1", "has_carb_data_seg2",
     )
     rank = pd.to_numeric(frame["segment_rank"], errors="coerce")
-    passes_window = version & age & ep1 & ep2 & cov1 & cov2 & clean
+    passes_without_settings = version & age & ep1 & ep2 & cov1 & cov2
+    passes_window = passes_without_settings & clean
     passes_window_daily = passes_window & day1 & day2
+    passes_window_record_required = passes_window & has_record
 
     def best_among(passing):
         # The best window per user among those passing: the lowest rank, the
@@ -202,6 +228,8 @@ def transition_predicates(frame):
 
     is_best = best_among(passes_window)
     is_best_daily = best_among(passes_window_daily)
+    is_best_without_settings = best_among(passes_without_settings)
+    is_best_record_required = best_among(passes_window_record_required)
     return pd.DataFrame({
         "passes_window_criteria": passes_window,
         "is_best_window": is_best,
@@ -211,7 +239,24 @@ def transition_predicates(frame):
         "is_best_window_daily": is_best_daily,
         "in_transition_cohort_daily": passes_window_daily & is_best_daily,
         "in_carb_cohort_daily": passes_window_daily & is_best_daily & carb1 & carb2,
+        "passes_window_criteria_no_settings_criterion": passes_without_settings,
+        "is_best_window_no_settings_criterion": is_best_without_settings,
+        "in_transition_cohort_no_settings_criterion": passes_without_settings & is_best_without_settings,
+        "passes_window_criteria_settings_record_required": passes_window_record_required,
+        "is_best_window_settings_record_required": is_best_record_required,
+        "in_transition_cohort_settings_record_required": passes_window_record_required & is_best_record_required,
     })
+
+
+def settings_status(frame):
+    """What each window's pump settings in effect show: no record, records with no guardrail
+    violation, or a record with one. Reads the cohort table's evidence columns."""
+    records = pd.to_numeric(frame["settings_records_in_effect"], errors="coerce").fillna(0)
+    violations = pd.to_numeric(frame["guardrail_violations_in_effect"], errors="coerce").fillna(0)
+    status = pd.Series(SETTINGS_STATUS_WITHIN_GUARDRAILS, index=frame.index)
+    status[records == 0] = SETTINGS_STATUS_NO_RECORD
+    status[violations > 0] = SETTINGS_STATUS_VIOLATION
+    return status
 
 
 def assert_transition_predicates(frame, label="transition cohort"):
@@ -301,7 +346,7 @@ def prepare_transition_cohort(frame, predicate="in_transition_cohort", diagnosis
 
 
 def load_transition_endpoints(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOSIS_GROUPS,
-                              coverage_rule=PERIOD_COVERAGE):
+                              coverage_rule=PERIOD_COVERAGE, settings_rule=SETTINGS_WITHIN_GUARDRAILS):
     """Glycemic endpoints of the transition cohort, one row per user, the two
     periods side by side (`_seg1` and `_seg2` suffixes), with the window's
     rank, demographics, and diagnosis group from the cohort table.
@@ -310,9 +355,17 @@ def load_transition_endpoints(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOS
     diagnosis groups asked for (the primary cohort by default, None for every
     group). `coverage_rule` DAILY_COVERAGE reads `in_transition_cohort_daily`
     in its place: the windows whose every day holds the day floor, each user's
-    best among those.
+    best among those. `settings_rule` NO_SETTINGS_CRITERION or
+    SETTINGS_RECORD_REQUIRED reads the cohort of that pump-settings rule in its
+    place. One rule is changed at a time: the cohort table carries no cohort
+    of the per-day rule under another settings rule.
     """
-    predicate = "in_transition_cohort" + COVERAGE_RULE_PREDICATE_SUFFIX[coverage_rule]
+    assert coverage_rule == PERIOD_COVERAGE or settings_rule == SETTINGS_WITHIN_GUARDRAILS, (
+        f"coverage_rule {coverage_rule!r} with settings_rule {settings_rule!r}: "
+        f"the cohort table carries one changed rule at a time"
+    )
+    predicate = ("in_transition_cohort" + COVERAGE_RULE_PREDICATE_SUFFIX[coverage_rule]
+                 + SETTINGS_RULE_PREDICATE_SUFFIX[settings_rule])
     cohort = load_transition_cohort(spark, suffix=suffix, diagnosis_groups=diagnosis_groups,
                                     predicate=predicate)
     endpoints_table = f"{CATALOG}.glycemic_endpoints_transition{suffix}"
@@ -338,6 +391,8 @@ def load_transition_endpoints(spark, suffix="", diagnosis_groups=PRIMARY_DIAGNOS
         "has_carb_data_seg1", "has_carb_data_seg2", "in_carb_cohort",
         "days_covered_seg1", "days_covered_seg2",
         "in_transition_cohort", "in_transition_cohort_daily",
+        "settings_records_in_effect", "guardrail_violations_in_effect", "has_settings_record_in_effect",
+        "in_transition_cohort_no_settings_criterion", "in_transition_cohort_settings_record_required",
     ]
     wide = wide.merge(cohort[window_columns], on=SEGMENT_KEY, how="inner")
     assert wide["_userId"].is_unique, "the transition cohort is not one window per user"
@@ -1550,23 +1605,11 @@ from cohort_constants import (  # noqa: E402,F401  (re-exported for the exercise
     EXERCISE_NAME_CLASS_CUSTOM,
     EXERCISE_NAME_CLASS_EXERCISE,
     EXERCISE_NAME_CLASS_OTHER,
-    EXERCISE_NEEDS_BAND_FIRST_UPPER_PERCENT,
-    EXERCISE_NEEDS_BAND_SECOND_UPPER_PERCENT,
     EXERCISE_NEEDS_BAND_THIRD_UPPER_PERCENT,
     EXERCISE_NEEDS_UNCHANGED_PERCENT,
     EXERCISE_PAIR_MINIMUM_SESSIONS,
-    EXERCISE_REFERENCE_NARROW_NEEDS_HIGH_PERCENT,
-    EXERCISE_REFERENCE_NARROW_NEEDS_LOW_PERCENT,
-    EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MAXIMUM_MGDL,
-    EXERCISE_REFERENCE_NARROW_TARGET_HIGH_MINIMUM_MGDL,
-    EXERCISE_REFERENCE_NARROW_TARGET_LOW_MAXIMUM_MGDL,
-    EXERCISE_REFERENCE_NARROW_TARGET_LOW_MINIMUM_MGDL,
     EXERCISE_REFERENCE_NEEDS_HIGH_PERCENT,
     EXERCISE_REFERENCE_NEEDS_LOW_PERCENT,
-    EXERCISE_REFERENCE_TARGET_HIGH_MAXIMUM_MGDL,
-    EXERCISE_REFERENCE_TARGET_HIGH_MINIMUM_MGDL,
-    EXERCISE_REFERENCE_TARGET_LOW_MAXIMUM_MGDL,
-    EXERCISE_REFERENCE_TARGET_LOW_MINIMUM_MGDL,
     EXERCISE_TARGET_BAND_FIRST_MGDL,
     EXERCISE_TARGET_BAND_SECOND_MGDL,
     EXERCISE_TARGET_BAND_THIRD_MGDL,

@@ -94,7 +94,7 @@ COVERAGE_SUFFIXES = ("", "_cov070", "_cov090", "_allversions")
 UPSTREAM_STAGES = (
     ("BDDP sample", "Users in the BDDP research sample"),
     ("Loop automated dosing observed",
-     "≥1 day with a Loop-attributed automated bolus or temp-basal (loop_recommendations)"),
+     "≥1 day with a Loop-attributed automated bolus or temporary basal rate (loop_recommendations)"),
     ("Candidate 28-day window",
      "≥1 window with both 14-day periods observed, starting on/after the user's first observed day"),
 )
