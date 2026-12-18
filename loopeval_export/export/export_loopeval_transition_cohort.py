@@ -5,7 +5,8 @@ directory per replayable user, named by the salted alias, holding the file set
 LoopEval's JSONFileDataSource reads (glucose.json, doses.json, carbs.json,
 therapy.json) plus the ETL's sidecars (decision_times.csv, disruptions.csv,
 stale_cgm.csv, cgm_quality.csv, dose_doubt.csv, carb_revisions.json where a
-window has edited carb entries, _export_manifest.json); beside them
+window has edited carb entries, low_response_trigger.json since data
+version 40, _export_manifest.json); beside them
 cohort_windows.csv (alias,
 tier, window dates, insulin preset, export status and counts), run_summary.csv
 (aggregates), run_manifest.json (provenance), and a zip of the run.
@@ -22,17 +23,20 @@ the ETL addresses by path rebuilt, payload.deliveredUnits wrapped in place). A
 decode-coverage hard check runs the ETL's own expressions over the bridge and
 halts if any field decodes on fewer rows than carry it.
 
-Cohort: the §8-1 analysis cohort of the 0.80-box production build, from the
-views copied VERBATIM from FDA_real_world_data/exploratory/
-rfai_insulin_type_by_age.sql (hard check: the user set equals what
-utils.data_loading.load_transition_endpoints returns). Tiers (MC, 2026-09-24,
-rule refined 2026-09-25): the settings must cover the export start — a
-plural-schedule record at most EXTENDED_TIER_MAX_STALENESS_DAYS before it —
-because the ETL never backfills schedules; core also has records inside the
-window, extended does not; the rest are excluded and reported by alias. Insulin
-type per user from the RFAI both-route window label (rfai_transition_labelled),
-mapped to LoopEval presets; 'multiple' / 'unknown' fall back to the ETL's own
-read.
+Cohort (MC, 2026-12-15, "the loosened cohort"): from the staged §8-1 cohort
+table (COHORT_TABLE), each user's best window passing every window criterion
+but the Loop version gate (APPLY_LOOP_VERSION_GATE), type 1 only by the FDA
+analyses' definition (PRIMARY_DIAGNOSIS_ONLY: the staged is_primary_diagnosis,
+type 1 with or without a LADA label; MC, 2026-12-15) (hard check: with the gate
+applied and every diagnosis group the view reproduces the staged cohort window
+for window; the staged cohort applies diagnosis in the loaders, not the table). Tiers (MC, 2026-09-24, rule refined 2026-09-25, limit widened to a
+year 2026-12-15): the settings must cover the export start — a plural-schedule
+record at most EXTENDED_TIER_MAX_STALENESS_DAYS before it — because the ETL
+never backfills schedules; core also has records inside the window, extended
+does not; the rest are excluded and reported by alias. Insulin type per user
+from the RFAI both-route window label (the RFAI by-age file's brand views,
+renamed, over the cohort window's days), mapped to LoopEval presets;
+'multiple' / 'unknown' fall back to the ETL's own read.
 
 Privacy: raw _userId stays on Databricks. Directory names, CSV rows, manifests,
 and log lines carry the salted alias (same salt as the RFAI project); the ETL's
@@ -57,6 +61,7 @@ import io
 import json
 import os
 import re
+import secrets
 import shutil
 import sys
 import tempfile
@@ -90,13 +95,18 @@ LOOPEVAL_PACKAGE_PARENTS = (
     "/Workspace/Users/mark.connolly@tidepool.org/loopeval",
     "/Volumes/dev/fda_510k_rwd/loopeval_export",
 )
-LOOPEVAL_COMMIT = "7400f4f"          # github.com/loopkitdev/LoopEval main, 2026-10-13 (data version 32)
-LOOPEVAL_DATA_VERSION = 32           # etl.DATA_VERSION the run is pinned to (halts otherwise); 19 at a651fd9 until 2026-10-14
+LOOPEVAL_COMMIT = "fe21bf58"         # github.com/loopkitdev/LoopEval main, 2026-12-15 (data version 40)
+LOOPEVAL_DATA_VERSION = 40           # etl.DATA_VERSION the run is pinned to (halts otherwise); 32 at 7400f4f until 2026-12-15
+# Since data version 40 the ETL ends each export by fitting the person's
+# low-defense trigger for the replay body (low_response_trigger.py, which
+# writes low_response_trigger.json beside the export); these package modules
+# run with it and are hashed in the provenance.
+LOOPEVAL_TRIGGER_MODULES = ("low_response_trigger", "glucose", "iob")
 
 # Tables.
 SOURCE_TABLE = "dev.default.bddp_sample_all_2"          # the donated extract (decision 1, settled 2026-09-24)
 FDA_CATALOG = "dev.fda_510k_rwd"
-ENDPOINTS_TABLE = f"{FDA_CATALOG}.glycemic_endpoints_transition"
+COHORT_TABLE = f"{FDA_CATALOG}.transition_cohort"       # the staged §8-1 cohort table, one row per window with every criterion
 STAGE_TABLE = f"{FDA_CATALOG}.loopeval_stage_rows"      # every cohort user's rows, as extracted (dropped at the end)
 BRIDGE_TABLE = f"{FDA_CATALOG}.loopeval_bridge_rows"    # tier users' rows, re-encoded canonical (dropped at the end)
 
@@ -110,17 +120,26 @@ EXPORT_LEAD_DAYS = 2
 EXPORT_TRAIL_DAYS = 1
 ETL_LOOKBACK_DAYS = 7
 
-# Tiers (MC, 2026-09-24: "core + 30 day").
-EXTENDED_TIER_MAX_STALENESS_DAYS = 30
+# Cohort (MC, 2026-12-15): the Loop version gate is not applied and every
+# other window criterion is kept. Type 1 only (MC, 2026-12-15, "~100 T1
+# users"), by the staged is_primary_diagnosis: the FDA analyses' type-1 group,
+# type 1 with or without a LADA label. False exports every diagnosis group.
+APPLY_LOOP_VERSION_GATE = False
+PRIMARY_DIAGNOSIS_ONLY = True
+
+# Tiers (MC, 2026-09-24: "core + 30 day"; widened to a year on 2026-12-15,
+# the replay's aim being the change in endpoints rather than a record-exact
+# reproduction).
+EXTENDED_TIER_MAX_STALENESS_DAYS = 365
 TIERS_TO_EXPORT = ("core", "extended")
 # Trial first: the Run button exports only the first TRIAL_LIMIT tier users (by
 # alias). Set to None for the full tier set once the trial run reads clean.
-TRIAL_LIMIT = None                   # 2026-10-14: the data-version-32 trial (15:12Z, three users) verified clean; full set next
+TRIAL_LIMIT = None                   # 2026-12-15: the data-version-40 trial (export_transition_20261215T173514) read clean
 # Repair run: export only these aliases (comma-separated) into a new run folder,
 # to replace their directories in an earlier bundle. Empty = the whole tier set.
 REPAIR_ALIASES = ""
 
-# RFAI window label (rfai_transition_labelled.insulin_type) -> LoopEval preset
+# RFAI window label (lex_transition_labelled.insulin_type) -> LoopEval preset
 # (ExponentialInsulinModelPreset). Labels not listed ('multiple', 'unknown')
 # leave the choice to the ETL's own read of insulinFormulation.
 BRAND_TO_PRESET = {
@@ -147,14 +166,26 @@ TEAM_ID_MASK = (r"\bcom\.[A-Za-z0-9]{10}\.", "com.<team>.")
 IDENTIFIER_PATTERNS = {
     "email address": r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
     "app bundle identifier with a developer team id": r"\bcom\.[A-Za-z0-9]{10}\.[A-Za-z0-9.\-]+",
+    "time zone name": r"\b(Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|Pacific|US|Canada|Mexico|Brazil|Chile)/[A-Za-z_]+",
 }
 FILES_TO_MASK = ("cgm_quality.csv",)
+# Time zone names (a city, so a location) the ETL writes into therapy.json since
+# data version 33 / 34. A Loop replay reads neither (the schedules are absolute
+# times; the zone sets the simulator's clock only for the OpenAPS adapter), and
+# the bundles before data version 33 had neither, so both are removed after the
+# ETL writes the file (2026-12-15). The numeric utcOffsetTimeline stays: the
+# low-response curve reads it for day and night.
+TIME_ZONE_NAME_FIELDS = ("scheduleTimeZoneIdentifier", "timeZoneTimeline")
 
 # Per-export verification: file floors in bytes (LoopEval's export_full.py
 # pattern, sized for a 31-day window) and the CGM reconciliation band.
 FILE_FLOORS = {"glucose.json": 20_000, "doses.json": 5_000, "therapy.json": 300, "carbs.json": 2}
 CGM_RATIO_LOW, CGM_RATIO_HIGH = 0.95, 1.5
 WORKERS = 4                          # concurrent exports (the ETL runs ~17 queries per user)
+# The ETL's own per-user printout is dropped (MC, 2026-12-15: "a lot of the output
+# on the ETL is useless"); the run log shows one progress line per user, and a
+# failed user's reason. False prints the ETL's lines, scrubbed, as before.
+QUIET_ETL = True
 
 # The columns the ETL's SQL references on its table; the bridge exposes every
 # one of them (the offline test checks the bridge SELECT against this list).
@@ -170,102 +201,94 @@ ETL_COLUMNS = [
     # the requested bolus and insulin on board that restore unrecorded manual
     # boluses. The last two are numbers the ETL addresses by path (wrapped).
     "deviceId", "warnings", "food", "originalFood", "requestedBolus", "insulinOnBoard",
+    # Read since data versions 33-40 (re-pin of 2026-12-15): the uploader's UTC
+    # offset on CGM rows and dosing decisions (v35), the pump settings' insulin
+    # model, which sets Loop's default rapid-acting curve (v36), and the set
+    # duration of an override that ended early (v40, a number wrapped like
+    # duration).
+    "timezoneOffset", "insulinModel", "expectedDuration",
 ]
 
 # =============================================================================
 # SQL
 # =============================================================================
-# The cohort and brand views, copied VERBATIM from
-# FDA_real_world_data/exploratory/rfai_insulin_type_by_age.sql (the offline test
-# fails on drift). Eight CREATE OR REPLACE TEMP VIEW statements.
-RFAI_SHARED_VIEWS_SQL = """
--- --- Universe: confirmed type-1 Loop users -----------------------------------
-CREATE OR REPLACE TEMP VIEW rfai_t1_users AS
-SELECT DISTINCT r._userId
-FROM dev.fda_510k_rwd.loop_recommendations r
-JOIN dev.fda_510k_rwd.user_diagnosis_type d ON r._userId = d._userId
-WHERE d.diagnosis_type = 'type1';
-
-
--- --- Transition cohort (§8-1 analysis cohort, 0.80 box) -----------------------
-CREATE OR REPLACE TEMP VIEW rfai_transition_cohort AS
-WITH allowed AS (                      -- cohort gate (COHORT_WHERE) + type-1
-  SELECT s._userId,
-         CAST(s.tb_to_ab_seg1_start AS DATE) AS tb_to_ab_seg1_start,
-         CAST(s.tb_to_ab_seg1_end   AS DATE) AS tb_to_ab_seg1_end,
-         CAST(s.tb_to_ab_seg2_start AS DATE) AS tb_to_ab_seg2_start,
-         CAST(s.tb_to_ab_seg2_end   AS DATE) AS tb_to_ab_seg2_end,
-         s.segment_rank, s.gender, s.tb_to_ab_age_years, s.tb_to_ab_years_lwd
-  FROM dev.fda_510k_rwd.valid_transition_segments s
-  WHERE ((s.tb_to_ab_max_loop_version_int IS NOT NULL
-          AND s.tb_to_ab_max_loop_version_int < 3004000)
-      OR (s.tb_to_ab_max_loop_version_int IS NULL
-          AND s.tb_to_ab_seg2_end < DATE '2024-07-13'))
-    AND (s.tb_to_ab_age_years >= 6 OR s.tb_to_ab_age_years IS NULL)
-    AND s._userId IN (SELECT _userId FROM rfai_t1_users)
-),
-bad_segments AS (                      -- any pump-settings guardrail violation
-  SELECT _userId, CAST(segment_start AS DATE) AS tb_to_ab_seg1_start
-  FROM dev.fda_510k_rwd.valid_transition_guardrails
-  GROUP BY _userId, CAST(segment_start AS DATE)
-  HAVING SUM(COALESCE(TRY_CAST(violation_count AS DOUBLE), 0)) > 0
-),
-covered AS (                           -- both fortnights >= 70% CGM
-  SELECT e._userId, CAST(e.tb_to_ab_seg1_start AS DATE) AS tb_to_ab_seg1_start
-  FROM dev.fda_510k_rwd.glycemic_endpoints_transition e
-  JOIN allowed a
-    ON e._userId = a._userId AND CAST(e.tb_to_ab_seg1_start AS DATE) = a.tb_to_ab_seg1_start
-  LEFT ANTI JOIN bad_segments b
-    ON e._userId = b._userId AND CAST(e.tb_to_ab_seg1_start AS DATE) = b.tb_to_ab_seg1_start
-  WHERE TRY_CAST(e.cbg_count AS DOUBLE) >= 2822
-    AND e.segment IN ('tb_to_ab_seg1', 'tb_to_ab_seg2')
-  GROUP BY e._userId, CAST(e.tb_to_ab_seg1_start AS DATE)
-  HAVING COUNT(DISTINCT e.segment) = 2
-),
-ranked AS (                            -- best surviving segment per user
-  SELECT a.*, ROW_NUMBER() OVER (PARTITION BY a._userId ORDER BY a.segment_rank) AS rn
-  FROM allowed a
-  JOIN covered c ON a._userId = c._userId AND a.tb_to_ab_seg1_start = c.tb_to_ab_seg1_start
+# The cohort (MC, 2026-12-15: "build the loosened cohort"): every user of the
+# staged transition cohort table whose best window passes every window
+# criterion but the Loop version gate, all diagnosis groups. The criteria are
+# the staged table's own columns (age gate, glucose endpoints and 70% CGM
+# coverage in both periods, no pump-settings guardrail violation in effect),
+# and the best window is the one export_transition_cohort.py chooses: the
+# lowest segment rank, a tie to the earliest start. The version gate column is
+# empty, not false, on windows with no version on record that end on or after
+# 2024-07-13, so it is read as COALESCE(..., FALSE) when the gate is applied.
+# With the gate applied this view must reproduce the staged cohort window for
+# window (build_cohort's hard check). Until 2026-12-15 the export copied the
+# RFAI by-age file's cohort views verbatim; those read day-table columns the
+# November rebuild removed, and the version gate, so they no longer serve.
+def cohort_view_sql(view_name, apply_version_gate, primary_diagnosis_only=False):
+    """The cohort view: one row per user, the best window passing the export's rule."""
+    version_gate = "\n      AND COALESCE(passes_loop_version_gate, FALSE)" if apply_version_gate else ""
+    version_gate += "\n      AND COALESCE(is_primary_diagnosis, FALSE)" if primary_diagnosis_only else ""
+    return f"""
+CREATE OR REPLACE TEMP VIEW {view_name} AS
+WITH passing AS (
+  SELECT *,
+         ROW_NUMBER() OVER (PARTITION BY _userId ORDER BY segment_rank, tb_to_ab_seg1_start) AS passing_rank
+  FROM {COHORT_TABLE}
+  WHERE passes_age_gate
+    AND has_endpoints_seg1 AND has_endpoints_seg2
+    AND passes_cgm_coverage_seg1 AND passes_cgm_coverage_seg2
+    AND no_guardrail_violation_in_effect{version_gate}
 )
-SELECT _userId, tb_to_ab_seg1_start, tb_to_ab_seg1_end, tb_to_ab_seg2_start, tb_to_ab_seg2_end,
-       gender, tb_to_ab_age_years, tb_to_ab_years_lwd
-FROM ranked
-WHERE rn = 1;
+SELECT _userId,
+       CAST(tb_to_ab_seg1_start AS DATE)               AS tb_to_ab_seg1_start,
+       CAST(tb_to_ab_seg1_end AS DATE)                 AS tb_to_ab_seg1_end,
+       CAST(tb_to_ab_seg2_start AS DATE)               AS tb_to_ab_seg2_start,
+       CAST(tb_to_ab_seg2_end AS DATE)                 AS tb_to_ab_seg2_end,
+       segment_rank, gender, tb_to_ab_age_years, tb_to_ab_years_lwd, diagnosis_group,
+       tb_to_ab_max_loop_version_int                   AS loop_version_int,
+       COALESCE(passes_loop_version_gate, FALSE)       AS passes_loop_version_gate,
+       TRY_CAST(cbg_count_seg1 AS DOUBLE) + TRY_CAST(cbg_count_seg2 AS DOUBLE) AS pipeline_cbg_count
+FROM passing
+WHERE passing_rank = 1
+"""
 
 
--- --- Eligible dosing days: autobolus (IR-1002 universe) + temp-basal ----------
--- ab_day_cohort has one row per (type-1 user, observed day) with the gate flags
--- but not the temp-basal counts; those come from loop_recommendations.
-CREATE OR REPLACE TEMP VIEW rfai_dosing_days AS
-SELECT a._userId,
-       CAST(a.day AS DATE) AS day,
-       CASE WHEN a.is_ab_day THEN 'autobolus' ELSE 'temp_basal' END AS dosing_mode
-FROM dev.fda_510k_rwd.ab_day_cohort a
-JOIN dev.fda_510k_rwd.loop_recommendations r
-  ON r._userId = a._userId AND CAST(r.day AS DATE) = CAST(a.day AS DATE)
-WHERE a.is_version_eligible
-  AND a.is_age_eligible
-  AND (a.is_ab_day
-       OR COALESCE(r.dd_temp_basal_count, 0) > 0
-       OR COALESCE(r.hk_temp_basal_count, 0) > 0);
+COHORT_VIEW_SQL = cohort_view_sql("lex_transition_cohort", APPLY_LOOP_VERSION_GATE, PRIMARY_DIAGNOSIS_ONLY)
 
--- The autobolus rows of that view ARE the eligible AB days (is_eligible_ab_day
--- = is_ab_day AND is_version_eligible AND is_age_eligible); result 0 checks it.
-CREATE OR REPLACE TEMP VIEW rfai_ab_days AS
-SELECT _userId, day FROM rfai_dosing_days WHERE dosing_mode = 'autobolus';
+# The hard check: the view with the version gate applied against the staged
+# cohort, window for window (both counts must be 0).
+COHORT_CHECK_SQL = f"""
+WITH staged AS (
+  SELECT _userId, CAST(tb_to_ab_seg1_start AS DATE) AS tb_to_ab_seg1_start
+  FROM {COHORT_TABLE}
+  WHERE in_transition_cohort
+),
+rebuilt AS (
+  SELECT _userId, tb_to_ab_seg1_start FROM lex_transition_cohort_gated
+)
+SELECT (SELECT COUNT(*) FROM (SELECT * FROM staged EXCEPT SELECT * FROM rebuilt))  AS windows_only_in_the_staged_cohort,
+       (SELECT COUNT(*) FROM (SELECT * FROM rebuilt EXCEPT SELECT * FROM staged))  AS windows_only_in_the_rebuilt_view
+"""
 
-
--- --- Every (user, day) the counts need, so the raw dose scan is a join -------
-CREATE OR REPLACE TEMP VIEW rfai_relevant_days AS
-SELECT _userId, day FROM rfai_dosing_days
-UNION
+# Every day of every cohort window, for the brand views.
+COHORT_DAYS_SQL = """
+CREATE OR REPLACE TEMP VIEW lex_cohort_days AS
 SELECT c._userId,
        explode(sequence(c.tb_to_ab_seg1_start, c.tb_to_ab_seg2_end, INTERVAL 1 DAY)) AS day
-FROM rfai_transition_cohort c;
+FROM lex_transition_cohort c
+"""
 
-
+# Insulin brand per user-day and per user: the RFAI by-age file's two brand
+# views (FDA_real_world_data/exploratory/rfai_insulin_type_by_age.sql) with
+# their names and inputs renamed by BRAND_VIEW_RENAMES and nothing else (the
+# offline test rebuilds this text from that file). The brand is read over the
+# cohort window's days only.
+BRAND_VIEW_RENAMES = (("rfai_dose_brand_by_day", "lex_dose_brand_by_day"), ("rfai_relevant_days", "lex_cohort_days"),
+                      ("rfai_transition_labelled", "lex_transition_labelled"), ("rfai_transition_cohort", "lex_transition_cohort"))
+BRAND_VIEWS_SQL = """
 -- --- Brand per user-day, straight from the raw dose rows ----------------------
-CREATE OR REPLACE TEMP VIEW rfai_dose_brand_by_day AS
+CREATE OR REPLACE TEMP VIEW lex_dose_brand_by_day AS
 WITH dose_rows AS (
   SELECT b._userId,
          CAST(TRY_CAST(b.time_string AS TIMESTAMP) AS DATE) AS day,
@@ -273,7 +296,7 @@ WITH dose_rows AS (
          get_json_object(b.insulinFormulation, '$.simple.brand')                          AS brand_plugin_raw,    -- S1
          get_json_object(b.payload, '$["com.loopkit.InsulinKit.MetadataKeyInsulinType"]') AS brand_healthkit_raw  -- S3
   FROM dev.default.bddp_sample_all_2 b
-  JOIN rfai_relevant_days r
+  JOIN lex_cohort_days r
     ON r._userId = b._userId
    AND r.day = CAST(TRY_CAST(b.time_string AS TIMESTAMP) AS DATE)
   WHERE b.type IN ('bolus', 'basal')
@@ -323,9 +346,8 @@ FROM modal m
 JOIN day_level d ON d._userId = m._userId AND d.day = m.day
 JOIN per_route r ON r._userId = m._userId AND r.day = m.day;
 
-
 -- --- Transition users: window label + age band -------------------------------
-CREATE OR REPLACE TEMP VIEW rfai_transition_labelled AS
+CREATE OR REPLACE TEMP VIEW lex_transition_labelled AS
 SELECT c._userId, c.gender, c.tb_to_ab_age_years, c.tb_to_ab_years_lwd,
        CASE WHEN COUNT(DISTINCT d.brand) = 0 THEN 'unknown'
             WHEN COUNT(DISTINCT d.brand) > 1 THEN 'multiple'
@@ -336,35 +358,11 @@ SELECT c._userId, c.gender, c.tb_to_ab_age_years, c.tb_to_ab_years_lwd,
             WHEN c.tb_to_ab_age_years < 12    THEN '6-11'
             WHEN c.tb_to_ab_age_years < 18    THEN '12-17'
             ELSE                                   '18+' END AS age_band
-FROM rfai_transition_cohort c
-LEFT JOIN rfai_dose_brand_by_day d
+FROM lex_transition_cohort c
+LEFT JOIN lex_dose_brand_by_day d
   ON d._userId = c._userId AND d.day BETWEEN c.tb_to_ab_seg1_start AND c.tb_to_ab_seg2_end
 GROUP BY c._userId, c.gender, c.tb_to_ab_age_years, c.tb_to_ab_years_lwd,
          c.tb_to_ab_seg1_start, c.tb_to_ab_seg2_end;
-
-
--- --- Eligible dosing days: mode + day label + age band on the day -------------
-CREATE OR REPLACE TEMP VIEW rfai_dosing_days_labelled AS
-WITH dob AS (
-  -- dob is a STRING and at least one value is written in Arabic-Indic digits
-  -- (e.g. '٢٠١٦-٠٤-٢٥'); transliterate to ASCII digits, then cast tolerantly.
-  SELECT userid,
-         MIN(TRY_CAST(TRANSLATE(dob, '٠١٢٣٤٥٦٧٨٩', '0123456789') AS DATE)) AS dob
-  FROM dev.default.bddp_user_dates
-  GROUP BY userid
-)
-SELECT a._userId, a.day, a.dosing_mode,
-       COALESCE(d.brand, 'unknown')                   AS insulin_type,
-       COALESCE(d.n_brands, 0)                        AS n_brands,
-       CASE WHEN u.dob IS NULL                                  THEN 'age unknown'
-            WHEN FLOOR(DATEDIFF(a.day, u.dob) / 365.25) < 12    THEN '6-11'
-            WHEN FLOOR(DATEDIFF(a.day, u.dob) / 365.25) < 18    THEN '12-17'
-            ELSE                                                     '18+' END AS age_band
-FROM rfai_dosing_days a
-LEFT JOIN rfai_dose_brand_by_day d ON d._userId = a._userId AND d.day = a.day
-LEFT JOIN dob u                    ON u.userid = a._userId;
-
-
 """
 
 # One export window per cohort user (prefix lex_: LoopEval export).
@@ -372,10 +370,11 @@ WINDOWS_SQL = f"""
 CREATE OR REPLACE TEMP VIEW lex_cohort_windows AS
 SELECT c._userId,
        c.tb_to_ab_seg1_start, c.tb_to_ab_seg1_end, c.tb_to_ab_seg2_start, c.tb_to_ab_seg2_end,
+       c.diagnosis_group, c.loop_version_int, c.passes_loop_version_gate, c.pipeline_cbg_count,
        DATE_SUB(c.tb_to_ab_seg1_start, {EXPORT_LEAD_DAYS})                      AS export_start,
        DATE_ADD(c.tb_to_ab_seg2_end,   {EXPORT_TRAIL_DAYS})                     AS export_end,
        DATE_SUB(c.tb_to_ab_seg1_start, {EXPORT_LEAD_DAYS + ETL_LOOKBACK_DAYS})  AS scan_start
-FROM rfai_transition_cohort c
+FROM lex_transition_cohort c
 """
 
 # Tolerant parse of a relaxed-or-canonical $date column to epoch milliseconds.
@@ -403,6 +402,7 @@ FROM (
          b.overridePreset, b.insulinSensitivityScaleFactor, b.basalRateScaleFactor,
          b.carbRatioScaleFactor, b.bgTarget,
          b.deviceId, b.warnings, b.food, b.originalFood, b.requestedBolus, b.insulinOnBoard,
+         b.timezoneOffset, b.insulinModel, b.expectedDuration,
          b.units, b.basalSchedules, b.insulinSensitivities, b.insulinSensitivity,
          b.carbRatios, b.carbRatio, b.bgTargets, b.bgSafetyLimit, b.bolus, b.basal, b.activeSchedule,
          w.tb_to_ab_seg1_start, w.tb_to_ab_seg2_end, w.export_start, w.export_end, w.scan_start
@@ -491,6 +491,7 @@ inactive AS (
   GROUP BY _userId
 )
 SELECT w._userId,
+       w.diagnosis_group, w.loop_version_int, w.passes_loop_version_gate,
        CAST(w.tb_to_ab_seg1_start AS STRING) AS tb_to_ab_seg1_start,
        CAST(w.tb_to_ab_seg1_end AS STRING)   AS tb_to_ab_seg1_end,
        CAST(w.tb_to_ab_seg2_start AS STRING) AS tb_to_ab_seg2_start,
@@ -564,7 +565,7 @@ def _wrap_ms(ms_expr):
 # and the decode check both read this view, so the check compares like rows.
 _SETTINGS_WINDOW = "PARTITION BY s._userId, s.type ORDER BY s.t_ms, s._id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW"
 SETTINGS_CARRIED_COLUMNS = ("basalSchedules", "insulinSensitivities", "carbRatios", "bgTargets",
-                            "bgSafetyLimit", "timezone", "units", "bolus", "basal")
+                            "bgSafetyLimit", "timezone", "units", "bolus", "basal", "insulinModel")
 
 
 def _carried(column):
@@ -629,6 +630,8 @@ FROM (
          s.recommendedBolus, s.recommendedBasal, s.bgForecast, s.errors, s.`status`,
          s.overridePreset, s.insulinSensitivityScaleFactor, s.basalRateScaleFactor, s.carbRatioScaleFactor, s.bgTarget,
          s.deviceId, s.warnings, s.food, s.originalFood, s.requestedBolus, s.insulinOnBoard,
+         s.timezoneOffset, s.expectedDuration,
+         {_carried('insulinModel')}          AS insulinModel,
          {_carried('timezone')}              AS timezone,
          {_carried('units')}                 AS units,
          {_complete_schedules(_carried('basalSchedules'), 'rate')}                AS basalSchedules,
@@ -655,6 +658,44 @@ WHERE NOT (type = 'pumpSettings'
 # mangling a regexp_replace, and the decode check catches a missed token anyway.
 _DELIVERED_UNITS = "get_json_object(s.payload, '$.deliveredUnits')"
 
+# A bolus's delivery time in milliseconds, payload.duration (read since data
+# version 33 as the dose's end), is wrapped in place the same way, on bolus
+# rows only and only when it is a plain number (a value already wrapped is
+# left alone). The ETL reads payload.duration nowhere else.
+_BOLUS_DURATION = "get_json_object(s.payload, '$.duration')"
+
+
+def _payload_with_bolus_duration_wrapped(payload_expression):
+    """The payload with a bolus's plain-number duration wrapped as $numberDouble, by exact string replacement."""
+    compact = f"""concat('"duration":', {_BOLUS_DURATION})"""
+    spaced = f"""concat('"duration": ', {_BOLUS_DURATION})"""
+    wrapped = f"""concat('"duration":{{"$numberDouble":"', {_BOLUS_DURATION}, '"}}')"""
+    return (f"CASE WHEN s.type = 'bolus' AND TRY_CAST({_BOLUS_DURATION} AS DOUBLE) IS NOT NULL "
+            f"THEN replace(replace({payload_expression}, {compact}, {wrapped}), {spaced}, {wrapped}) "
+            f"ELSE {payload_expression} END")
+
+
+# The forecast's first point, the only part of bgForecast the ETL reads: its
+# value (plain numbers decode) and, since data version 33, its time as
+# $date.$numberLong (when the reading the forecast starts from reached Loop).
+# The bridge rewrites bgForecast as that one point with the time wrapped; a
+# null or empty forecast passes through unchanged.
+_FORECAST_TIME = "get_json_object(s.bgForecast, '$[0].time')"
+_FORECAST_REBUILT = (
+    "CASE WHEN get_json_object(s.bgForecast, '$[0]') IS NULL THEN s.bgForecast "
+    "ELSE to_json(array(named_struct("
+    f"'time', named_struct('$date', named_struct('$numberLong', CAST({_ms_expr(_FORECAST_TIME, _FORECAST_TIME)} AS STRING))), "
+    "'value', named_struct('$numberDouble', get_json_object(s.bgForecast, '$[0].value'))))) END")
+
+
+_PAYLOAD_DELIVERED_UNITS_WRAPPED = (
+    f"""CASE WHEN {_DELIVERED_UNITS} IS NULL THEN s.payload
+            ELSE replace(replace(s.payload,
+                         concat('"deliveredUnits":', {_DELIVERED_UNITS}),
+                         concat('"deliveredUnits":{{"$numberDouble":"', {_DELIVERED_UNITS}, '"}}')),
+                         concat('"deliveredUnits": ', {_DELIVERED_UNITS}),
+                         concat('"deliveredUnits":{{"$numberDouble":"', {_DELIVERED_UNITS}, '"}}')) END""")
+
 
 # The bridge: the carried view's rows re-encoded into the canonical form the ETL
 # decodes. Column by column (see the module docstring): numbers wrapped, times
@@ -672,17 +713,13 @@ SELECT s._userId, s.type, s.subType,
             ELSE to_json(named_struct('$numberInt', CAST(CAST(TRY_CAST(s.duration AS DOUBLE) AS BIGINT) AS STRING))) END
                                                                                         AS duration,
        s.suppressed, s.deliveryType, s.origin,
-       CASE WHEN {_DELIVERED_UNITS} IS NULL THEN s.payload
-            ELSE replace(replace(s.payload,
-                         concat('"deliveredUnits":', {_DELIVERED_UNITS}),
-                         concat('"deliveredUnits":{{"$numberDouble":"', {_DELIVERED_UNITS}, '"}}')),
-                         concat('"deliveredUnits": ', {_DELIVERED_UNITS}),
-                         concat('"deliveredUnits":{{"$numberDouble":"', {_DELIVERED_UNITS}, '"}}')) END
+       {_payload_with_bolus_duration_wrapped(_PAYLOAD_DELIVERED_UNITS_WRAPPED)}
                                                                                         AS payload,
        s.nutrition, s.insulinFormulation,
        {_wrap_ms(_ms_expr('s.createdTime'))}                                             AS createdTime,
        {_wrap_ms(_ms_expr('s.modifiedTime'))}                                            AS modifiedTime,
-       s.reason, s.bgForecast,
+       s.reason,
+       {_FORECAST_REBUILT}                                                               AS bgForecast,
        CASE WHEN s.recommendedBolus IS NULL THEN NULL
             ELSE to_json(named_struct('amount',
                    named_struct('$numberDouble', get_json_object(s.recommendedBolus, '$.amount')))) END
@@ -702,6 +739,10 @@ SELECT s._userId, s.type, s.subType,
                                       'high', named_struct('$numberDouble', get_json_object(s.bgTarget, '$.high')))) END
                                                                                         AS bgTarget,
        s.deviceId, s.warnings, s.food, s.originalFood,
+       s.timezoneOffset, s.insulinModel,
+       CASE WHEN s.expectedDuration IS NULL THEN NULL
+            ELSE to_json(named_struct('$numberInt', CAST(CAST(TRY_CAST(s.expectedDuration AS DOUBLE) AS BIGINT) AS STRING))) END
+                                                                                        AS expectedDuration,
        CASE WHEN s.requestedBolus IS NULL THEN NULL
             ELSE to_json(named_struct('amount',
                    named_struct('$numberDouble', get_json_object(s.requestedBolus, '$.amount')))) END
@@ -794,19 +835,38 @@ DECODE_CHECKS = [
     ("pumpSettings", "bolus.amountMaximum.value",
      "get_json_object(bolus,'$.amountMaximum.value') IS NOT NULL",
      "COALESCE(CAST(get_json_object(bolus,'$.amountMaximum.value.$numberDouble') AS DOUBLE), CAST(get_json_object(bolus,'$.amountMaximum.value.$numberInt') AS DOUBLE)) IS NOT NULL"),
+    # Read since data versions 33-40 (re-pin of 2026-12-15).
+    ("bolus", "payload.duration",
+     "get_json_object(payload,'$.duration') IS NOT NULL",
+     "COALESCE(CAST(get_json_object(CAST(payload AS STRING),'$.duration.$numberDouble') AS DOUBLE), CAST(get_json_object(CAST(payload AS STRING),'$.duration.$numberInt') AS DOUBLE)) IS NOT NULL"),
+    ("dosingDecision", "bgForecast[0].time",
+     "get_json_object(bgForecast,'$[0].time') IS NOT NULL",
+     "CAST(get_json_object(bgForecast,'$[0].time.$date.$numberLong') AS BIGINT) IS NOT NULL"),
+    ("dosingDecision", "bgForecast[0].value",
+     "get_json_object(bgForecast,'$[0].value') IS NOT NULL",
+     "COALESCE(CAST(get_json_object(bgForecast,'$[0].value.$numberDouble') AS DOUBLE), CAST(get_json_object(bgForecast,'$[0].value.$numberInt') AS DOUBLE), CAST(get_json_object(bgForecast,'$[0].value') AS DOUBLE)) IS NOT NULL"),
+    ("cbg", "timezoneOffset",
+     "timezoneOffset IS NOT NULL",
+     "COALESCE(TRY_CAST(get_json_object(timezoneOffset,'$.$numberInt') AS DOUBLE), TRY_CAST(get_json_object(timezoneOffset,'$.$numberDouble') AS DOUBLE), TRY_CAST(timezoneOffset AS DOUBLE)) IS NOT NULL"),
+    ("dosingDecision", "timezoneOffset",
+     "timezoneOffset IS NOT NULL",
+     "COALESCE(TRY_CAST(get_json_object(timezoneOffset,'$.$numberInt') AS DOUBLE), TRY_CAST(get_json_object(timezoneOffset,'$.$numberDouble') AS DOUBLE), TRY_CAST(timezoneOffset AS DOUBLE)) IS NOT NULL"),
+    ("deviceEvent", "expectedDuration",
+     "expectedDuration IS NOT NULL",
+     "CAST(get_json_object(expectedDuration,'$.$numberInt') AS BIGINT) IS NOT NULL"),
+    ("pumpSettings", "insulinModel.modelType",
+     "get_json_object(insulinModel,'$.modelType') IS NOT NULL",
+     "get_json_object(CAST(insulinModel AS STRING),'$.modelType') IS NOT NULL"),
     ("pumpSettings", "basal.rateMaximum.value",
      "get_json_object(basal,'$.rateMaximum.value') IS NOT NULL",
      "COALESCE(CAST(get_json_object(basal,'$.rateMaximum.value.$numberDouble') AS DOUBLE), CAST(get_json_object(basal,'$.rateMaximum.value.$numberInt') AS DOUBLE)) IS NOT NULL"),
 ]
 
-# Pipeline CGM count per user over seg1 + seg2, for the reconciliation.
-PIPELINE_CBG_SQL = f"""
-SELECT e._userId, SUM(TRY_CAST(e.cbg_count AS DOUBLE)) AS pipeline_cbg_count
-FROM {ENDPOINTS_TABLE} e
-JOIN lex_cohort_windows w
-  ON w._userId = e._userId AND CAST(e.tb_to_ab_seg1_start AS DATE) = w.tb_to_ab_seg1_start
-WHERE e.segment IN ('tb_to_ab_seg1', 'tb_to_ab_seg2')
-GROUP BY e._userId
+# Pipeline CGM count per user over seg1 + seg2, for the reconciliation: the
+# staged cohort table's two period counts, carried by the cohort view.
+PIPELINE_CBG_SQL = """
+SELECT _userId, pipeline_cbg_count
+FROM lex_cohort_windows
 """
 
 
@@ -879,6 +939,30 @@ class Scrubber(io.TextIOBase):
 
     def flush(self):
         return self.target.flush()
+
+
+def remove_time_zone_names(therapy_path, fields=TIME_ZONE_NAME_FIELDS):
+    """Drop the time zone name fields from a therapy.json; returns the fields removed."""
+    therapy = json.load(open(therapy_path, encoding="utf-8"))
+    removed = [field for field in fields if therapy.pop(field, None) is not None]
+    if removed:
+        with open(therapy_path, "w", encoding="utf-8") as handle:
+            json.dump(therapy, handle)
+    return removed
+
+
+class _Discard(io.TextIOBase):
+    """A stdout that drops everything (the ETL's printout when QUIET_ETL)."""
+
+    def write(self, text):
+        return len(text)
+
+
+def progress_line(done, total, failed, elapsed_seconds):
+    """'x/y users done' with the failures so far and the time left at the mean pace."""
+    remaining_minutes = elapsed_seconds / done * (total - done) / 60 if done else float("nan")
+    failures = f", {failed} failed" if failed else ""
+    return f"   {done}/{total} users done{failures}; about {remaining_minutes:.0f} min to go"
 
 
 def rewrite_manifest(path, extra):
@@ -1042,8 +1126,14 @@ def _install_loopeval(spark):
     stub.query = query
     sys.modules["loopeval_analysis.tidepool.conn"] = stub
     for name in ("loopeval_analysis.tidepool", "loopeval_analysis.tidepool.etl", "loopeval_analysis.tidepool.provenance",
-                 "loopeval_analysis.tidepool.batch", "loopeval_analysis.tidepool.cgm_streams"):
+                 "loopeval_analysis.tidepool.batch", "loopeval_analysis.tidepool.cgm_streams",
+                 *(f"loopeval_analysis.{module}" for module in LOOPEVAL_TRIGGER_MODULES)):
         sys.modules.pop(name, None)      # a re-run in the same session re-imports the files
+    # Since data version 36 the ETL's manifest fingerprint is keyed with a secret
+    # salt it reads from LOOPEVAL_UID_SALT or else creates as a file in the home
+    # folder. The export drops that fingerprint (rewrite_manifest), so a salt
+    # made for this process alone serves and no file is written on the cluster.
+    os.environ.setdefault("LOOPEVAL_UID_SALT", secrets.token_hex(32))
     import loopeval_analysis.tidepool.etl as etl  # noqa: E402
     if int(getattr(etl, "DATA_VERSION", -1)) != LOOPEVAL_DATA_VERSION:
         raise RuntimeError(f"LoopEval etl.DATA_VERSION is {getattr(etl, 'DATA_VERSION', None)}, pinned {LOOPEVAL_DATA_VERSION}: re-plan before exporting")
@@ -1056,6 +1146,8 @@ def _install_loopeval(spark):
         "loopeval_provenance_sha256": sha256_of_file(os.path.join(parent, "loopeval_analysis", "tidepool", "provenance.py")),
         "loopeval_batch_sha256": sha256_of_file(os.path.join(parent, "loopeval_analysis", "tidepool", "batch.py")),
         "loopeval_cgm_streams_sha256": sha256_of_file(os.path.join(parent, "loopeval_analysis", "tidepool", "cgm_streams.py")),
+        **{f"loopeval_{module}_sha256": sha256_of_file(os.path.join(parent, "loopeval_analysis", f"{module}.py"))
+           for module in LOOPEVAL_TRIGGER_MODULES},
     }
     return etl, provenance
 
@@ -1072,18 +1164,26 @@ def _output_root(spark):
 
 
 def build_cohort(spark):
-    """Steps 1-2: the verbatim cohort views, the windows, the hard check, the stage table, the flags."""
-    print("1. cohort views (verbatim from rfai_insulin_type_by_age.sql) + windows")
-    for statement in _sql_statements(RFAI_SHARED_VIEWS_SQL):
+    """Steps 1-2: the cohort view and its hard check, the brand views, the windows, the stage table, the flags."""
+    gate = "applied" if APPLY_LOOP_VERSION_GATE else "not applied"
+    groups = "type 1 (is_primary_diagnosis)" if PRIMARY_DIAGNOSIS_ONLY else "every diagnosis group"
+    print(f"1. cohort from {COHORT_TABLE} (Loop version gate {gate}, {groups}) + brand views + windows")
+    spark.sql(cohort_view_sql("lex_transition_cohort_gated", apply_version_gate=True))
+    check = spark.sql(COHORT_CHECK_SQL).toPandas().iloc[0]
+    if int(check.windows_only_in_the_staged_cohort) or int(check.windows_only_in_the_rebuilt_view):
+        raise AssertionError(f"the cohort view with the version gate does not reproduce the staged cohort: "
+                             f"{int(check.windows_only_in_the_staged_cohort)} window(s) only staged, "
+                             f"{int(check.windows_only_in_the_rebuilt_view)} only in the view")
+    print("   hard check passed: with the version gate the cohort view reproduces the staged cohort window for window")
+    spark.sql(COHORT_VIEW_SQL)
+    spark.sql(COHORT_DAYS_SQL)
+    for statement in _sql_statements(BRAND_VIEWS_SQL):
         spark.sql(statement)
     spark.sql(WINDOWS_SQL)
-    cohort_ids = set(spark.sql("SELECT _userId FROM lex_cohort_windows").toPandas()["_userId"])
-    from utils.data_loading import load_transition_endpoints  # noqa: E402 (FDA_ANALYSIS_DIR on sys.path)
-    loader_ids = set(load_transition_endpoints(spark)["_userId"])
-    if cohort_ids != loader_ids:
-        raise AssertionError(f"cohort view ({len(cohort_ids)} users) != load_transition_endpoints ({len(loader_ids)} users): "
-                             f"{len(cohort_ids - loader_ids)} only in view, {len(loader_ids - cohort_ids)} only in loader")
-    print(f"   hard check passed: the cohort view reproduces load_transition_endpoints ({len(cohort_ids)} users)")
+    by_group = spark.sql("SELECT diagnosis_group, COUNT(*) AS users, SUM(CASE WHEN passes_loop_version_gate THEN 0 ELSE 1 END) "
+                         "AS users_the_version_gate_excludes FROM lex_cohort_windows GROUP BY 1 ORDER BY 1").toPandas()
+    print("   cohort users by diagnosis group:")
+    print(by_group.to_string(index=False))
 
     print(f"2. stage table {STAGE_TABLE} (every cohort user's rows)")
     spark.sql(f"DROP TABLE IF EXISTS {STAGE_TABLE}")
@@ -1091,7 +1191,7 @@ def build_cohort(spark):
     flags = spark.sql(FLAGS_SQL).toPandas()
     flags = assign_tier(flags)
     flags["user_alias"] = flags["_userId"].map(user_alias)
-    labels = spark.sql("SELECT _userId, insulin_type AS insulin_label_rfai FROM rfai_transition_labelled").toPandas()
+    labels = spark.sql("SELECT _userId, insulin_type AS insulin_label_rfai FROM lex_transition_labelled").toPandas()
     flags = flags.merge(labels, on="_userId", how="left")
     flags["insulin_type_preset"] = flags["insulin_label_rfai"].map(preset_for_label)
     counts = flags["tier"].value_counts().to_dict()
@@ -1177,6 +1277,8 @@ def export_users(etl, tier_frame, run_root, provenance, workers=WORKERS):
         try:
             counts = etl.export_donor(row["_userId"], etl_start, etl_end, outdir, insulin_type=preset)
             ok, detail = verify_export_files(outdir)
+            if ok:
+                remove_time_zone_names(os.path.join(outdir, "therapy.json"))
             if not ok:
                 record.update(export_status="failed", export_detail=f"verification: {detail}")
             else:
@@ -1187,6 +1289,7 @@ def export_users(etl, tier_frame, run_root, provenance, workers=WORKERS):
                 record.update(carb_visibility_lag_median_min=lag_median, carb_visibility_lag_p90_min=lag_p90)
                 rewrite_manifest(os.path.join(outdir, "_export_manifest.json"), {
                     "user_alias": row["user_alias"], "tier": row["tier"],
+                    "diagnosis_group": row.get("diagnosis_group"),
                     "insulin_label_rfai": row["insulin_label_rfai"],
                     "insulin_type_preset": preset or "(ETL's own read)",
                     "segment_dates": {"seg1_start": row["tb_to_ab_seg1_start"], "seg1_end": row["tb_to_ab_seg1_end"],
@@ -1201,13 +1304,19 @@ def export_users(etl, tier_frame, run_root, provenance, workers=WORKERS):
         return record
 
     records = []
-    with contextlib.redirect_stdout(Scrubber(sys.stdout, alias_by_raw)):
+    log = Scrubber(sys.stdout, alias_by_raw)
+    started = time.time()
+    with contextlib.redirect_stdout(_Discard() if QUIET_ETL else log):
         with ThreadPoolExecutor(max_workers=workers) as pool:
             futures = {pool.submit(one, row): row["user_alias"] for row in tier_frame.to_dict("records")}
             for future in as_completed(futures):
                 record = future.result()
                 records.append(record)
-                print(f"   {record['user_alias']}: {record['export_status']} {record['export_detail']} ({record['seconds']}s)")
+                if record["export_status"] != "ok":
+                    log.write(f"   {record['user_alias']}: {record['export_status']} {record['export_detail']}\n")
+                failed = sum(r["export_status"] != "ok" for r in records)
+                log.write(progress_line(len(records), len(futures), failed, time.time() - started) + "\n")
+                log.flush()
     return pd.DataFrame(records)
 
 
@@ -1234,7 +1343,8 @@ def reconcile(spark, tier_frame, results, run_root):
 def write_outputs(flags, merged, coverage, bridge_stats, run_root, provenance, started_at):
     """Step 6: per-alias windows CSV, aggregate summary, run manifest, raw-id scan, zip."""
     print("6. outputs")
-    windows_cols = ["user_alias", "tier", "exclusion_reason", "tb_to_ab_seg1_start", "tb_to_ab_seg1_end",
+    windows_cols = ["user_alias", "diagnosis_group", "loop_version_int", "passes_loop_version_gate",
+                    "tier", "exclusion_reason", "tb_to_ab_seg1_start", "tb_to_ab_seg1_end",
                     "tb_to_ab_seg2_start", "tb_to_ab_seg2_end", "export_start", "export_end",
                     "insulin_label_rfai", "insulin_type_preset", "upload_route", "n_loop_decisions",
                     "plural_staleness_days", "every_plural_row_first_schedule_active",
@@ -1263,6 +1373,12 @@ def write_outputs(flags, merged, coverage, bridge_stats, run_root, provenance, s
         diagnostic.to_csv(os.path.join(run_root, "bolus_diagnostic.csv"), index=False)
     summary = [
         {"metric": "cohort users", "value": len(flags)},
+        *[{"metric": f"cohort users, diagnosis group: {group}", "value": n}
+          for group, n in flags["diagnosis_group"].fillna("unknown").value_counts().sort_index().items()],
+        {"metric": "cohort users the Loop version gate would exclude",
+         "value": int((~flags["passes_loop_version_gate"].fillna(False).astype(bool)).sum())},
+        *[{"metric": f"exported users, diagnosis group: {group}", "value": n}
+          for group, n in merged.loc[merged.export_status == "ok", "diagnosis_group"].fillna("unknown").value_counts().sort_index().items()],
         *[{"metric": f"tier: {tier}", "value": n} for tier, n in flags["tier"].value_counts().items()],
         *[{"metric": f"excluded: {reason}", "value": n}
           for reason, n in flags.loc[flags.tier == "excluded", "exclusion_reason"].value_counts().items()],
@@ -1301,8 +1417,11 @@ def write_outputs(flags, merged, coverage, bridge_stats, run_root, provenance, s
         "source_table": SOURCE_TABLE, "bridge_table": BRIDGE_TABLE, "stage_table": STAGE_TABLE,
         "salt_name": "RFAI project salt", "window_lead_days": EXPORT_LEAD_DAYS, "window_trail_days": EXPORT_TRAIL_DAYS,
         "extended_tier_max_staleness_days": EXTENDED_TIER_MAX_STALENESS_DAYS, "tiers_exported": list(TIERS_TO_EXPORT),
+        "cohort_table": COHORT_TABLE, "loop_version_gate_applied": APPLY_LOOP_VERSION_GATE,
+        "primary_diagnosis_only": PRIMARY_DIAGNOSIS_ONLY,
         "bridge_sql_sha256": hashlib.sha256(BRIDGE_SQL.encode("utf-8")).hexdigest(),
-        "rfai_shared_views_sha256": hashlib.sha256(RFAI_SHARED_VIEWS_SQL.encode("utf-8")).hexdigest(),
+        "cohort_view_sha256": hashlib.sha256(COHORT_VIEW_SQL.encode("utf-8")).hexdigest(),
+        "brand_views_sha256": hashlib.sha256(BRAND_VIEWS_SQL.encode("utf-8")).hexdigest(),
         **provenance,
     }
     json.dump(manifest, open(os.path.join(run_root, "run_manifest.json"), "w", encoding="utf-8"), indent=2, sort_keys=True)

@@ -51,6 +51,12 @@ DATE_COLUMNS_OF_COHORT_TABLE = ("tb_to_ab_seg1_start", "tb_to_ab_seg1_end", "tb_
 ISO_MS = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z")
 BARE_DATE = re.compile(r"(?<![\dT:-])\d{4}-\d{2}-\d{2}(?![T\d-])")
 REVISION_KEY_EPOCH_MS = re.compile(r'("revisionKey":\s*"[a-z]+-)(\d{13})(")')
+# Time zone names (a city, so a location; and a zone with daylight saving would
+# put the clock changes on the wrong shifted dates). The export removes them
+# since 2026-12-15 (export_loopeval_transition_cohort.TIME_ZONE_NAME_FIELDS);
+# this removes them from bundles made before, and the output may hold none.
+TIME_ZONE_NAME_FIELDS = ("scheduleTimeZoneIdentifier", "timeZoneTimeline")
+TIME_ZONE_NAME = re.compile(r"\b(Africa|America|Antarctica|Asia|Atlantic|Australia|Europe|Indian|Pacific|US|Canada|Mexico|Brazil|Chile)/[A-Za-z_]+")
 
 
 def offset_days_for(export_start):
@@ -81,6 +87,14 @@ def shift_cohort_table(text):
     return out.getvalue()
 
 
+def without_time_zone_names(therapy_text):
+    """therapy.json text with the time zone name fields removed (key order and spacing kept)."""
+    therapy = json.loads(therapy_text)
+    for field in TIME_ZONE_NAME_FIELDS:
+        therapy.pop(field, None)
+    return json.dumps(therapy)
+
+
 def shift_bundle(source, out=None):
     out = out or source.rstrip("/") + SHIFTED_SUFFIX
     if os.path.exists(out):
@@ -107,7 +121,11 @@ def shift_bundle(source, out=None):
             else:
                 if alias not in offsets:
                     raise KeyError(f"{alias} has no row in cohort_windows.csv")
+                if name == "therapy.json":
+                    text = without_time_zone_names(text)
                 text = shift_text(text, offsets[alias])
+            if TIME_ZONE_NAME.search(text):
+                raise AssertionError(f"a time zone name remains in {os.path.join(rel, name)}")
             open(dst, "w", encoding="utf-8").write(text)
         if alias and alias in offsets and rel == alias:
             users_written += 1
@@ -140,6 +158,8 @@ def check_bundle(source, out):
                 continue
             shifted = open(os.path.join(folder, name), encoding="utf-8", errors="ignore").read()
             original = open(os.path.join(source, rel, name), encoding="utf-8", errors="ignore").read()
+            if name == "therapy.json":
+                original = without_time_zone_names(original)        # the removed fields' dates are not expected
             if name == "_export_manifest.json":
                 shifted = re.sub(r'"exported_at":\s*"[^"]*"', "", shifted); original = re.sub(r'"exported_at":\s*"[^"]*"', "", original)
             if name == "cohort_windows.csv":

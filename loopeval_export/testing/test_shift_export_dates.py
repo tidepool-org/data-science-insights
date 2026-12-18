@@ -5,7 +5,9 @@ timestamp with milliseconds, bare date, and revision-key epoch moves by that
 offset while a run time without milliseconds and ordinary text do not; the
 cohort table moves each row by its own offset; a bundle is shifted file by file
 with the note and the run manifest copied, figures left behind, and the manifest
-stamped; the output check accepts the exact shift and rejects a leftover.
+stamped; the output check accepts the exact shift and rejects a leftover; the
+time zone name fields are removed from therapy.json (dates and all), the numeric
+UTC offsets kept, and a zone name left anywhere else halts the shift.
 
 Run locally:
     /Users/mconn/miniconda3/envs/tidepool-data-science-simulator-dev/bin/python \\
@@ -99,9 +101,36 @@ def test_bundle_is_shifted_checked_and_stamped():
             raise AssertionError("shift_bundle overwrote an existing output folder")
 
 
+def test_time_zone_names_are_removed():
+    with tempfile.TemporaryDirectory() as parent:
+        source = os.path.join(parent, "handoff_tz")
+        _bundle(source)
+        therapy = {"basal": [{"startDate": "2023-08-18T00:00:00.000Z", "endDate": "2023-08-19T00:00:00.000Z", "value": 0.6}],
+                   "scheduleTimeZoneIdentifier": "Europe/Rome",
+                   "timeZoneTimeline": [{"start": "2023-08-18T00:00:00.000Z", "identifier": "Europe/Rome"}],
+                   "utcOffsetTimeline": [{"start": "2023-08-18T00:04:00.000Z", "offsetMinutes": 120}], "utcOffsetSource": "dosingDecision"}
+        json.dump(therapy, open(os.path.join(source, "uaaa", "therapy.json"), "w"))
+        out, _n = sh.shift_bundle(source)
+        shifted = json.load(open(os.path.join(out, "uaaa", "therapy.json")))
+        assert "scheduleTimeZoneIdentifier" not in shifted and "timeZoneTimeline" not in shifted, sorted(shifted)
+        assert shifted["utcOffsetTimeline"] == [{"start": "2026-01-01T00:04:00.000Z", "offsetMinutes": 120}], shifted["utcOffsetTimeline"]
+        assert shifted["basal"][0]["startDate"] == "2026-01-01T00:00:00.000Z"
+        offenders, _c, _e, _l = sh.check_bundle(source, out)
+        assert offenders == [], offenders
+        # a zone name anywhere else halts the shift
+        open(os.path.join(source, "uaaa", "cgm_quality.csv"), "w").write("start,notes\n2023-08-18T01:00:00.000Z,America/Denver\n")
+        try:
+            sh.shift_bundle(source, os.path.join(parent, "again"))
+        except AssertionError as error:
+            assert "time zone name" in str(error)
+        else:
+            raise AssertionError("a time zone name in cgm_quality.csv was not caught")
+
+
 if __name__ == "__main__":
     test_offset_moves_the_export_start_onto_the_anchor()
     test_shift_text_moves_every_date_form_and_nothing_else()
     test_cohort_table_rows_move_by_their_own_offset()
     test_bundle_is_shifted_checked_and_stamped()
+    test_time_zone_names_are_removed()
     print("test_shift_export_dates: all checks passed")

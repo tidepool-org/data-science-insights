@@ -1,8 +1,13 @@
 """Select the clean users of an export bundle and build the hand-off (local).
 
-"Clean" means every criterion below holds, each measured from the bundle
-itself (cohort_windows.csv and each user's decision_times.csv), so the list is
-reproducible from the files a collaborator receives:
+A user is selected ("clean") when every criterion in REQUIRED_CRITERIA holds.
+Since 2026-12-15 (MC: the replay's aim is the change in endpoints when the
+temporary-basal period is replayed with automated boluses, not a record-exact
+reproduction) those are criteria 6 and 7; the other five are measured and
+reported for every user, and all_criteria_pass keeps the stricter definition
+the October hand-off used. Every criterion is measured from the bundle itself
+(cohort_windows.csv and each user's decision_times.csv and doses.json), so the
+list is reproducible from the files a collaborator receives:
 
   1. exported (core tier: settings inside the window, Loop's decisions present);
   2. decision coverage: at least MIN_DECISIONS_PER_DAY loop decisions per window day
@@ -55,6 +60,15 @@ MAX_AB_DAYS_IN_TB_PERIOD = 2         # the validity box allows at most 20% of 14
 MIN_AB_DAYS_IN_AB_PERIOD = 12        # and at least 80%
 MIN_CARBS = 20
 MAX_CARB_LAG_P90_MIN = 240.0
+# The criteria a user must pass to be selected (MC, 2026-12-15); the rest are reported.
+REQUIRED_CRITERIA = ("periods_as_classified", "carbs_usable")
+
+
+def verdict(checks):
+    """(selected, failed required criteria, failed reported criteria) for one user's checks."""
+    failed_required = [name for name in REQUIRED_CRITERIA if not checks[name]]
+    failed_reported = [name for name, passed in checks.items() if not passed and name not in REQUIRED_CRITERIA]
+    return not failed_required, failed_required, failed_reported
 
 
 def period_mode_shares(user_dir, manifest):
@@ -106,7 +120,9 @@ def evaluate(run_folder):
             "periods_as_classified": ab_days_tb <= MAX_AB_DAYS_IN_TB_PERIOD and ab_days_ab >= MIN_AB_DAYS_IN_AB_PERIOD,
             "carbs_usable": float(r.n_carbs) >= MIN_CARBS and float(r.carb_visibility_lag_p90_min or 0) <= MAX_CARB_LAG_P90_MIN,
         }
-        rows.append(dict(user_alias=r.user_alias, tier=r.tier, insulin_type_preset=r.insulin_type_preset,
+        selected, failed_required, failed_reported = verdict(checks)
+        rows.append(dict(user_alias=r.user_alias, diagnosis_group=getattr(r, "diagnosis_group", None),
+                         tier=r.tier, insulin_type_preset=r.insulin_type_preset,
                          decisions_per_day=round(float(r.n_loop_decisions) / window_days, 1),
                          cgm_ratio_vs_pipeline=r.cgm_ratio_vs_pipeline,
                          max_inactive_row_pct=round(max(float(r.pct_bolus_rows_inactive or 0), float(r.pct_basal_rows_inactive or 0), float(r.pct_food_rows_inactive or 0)), 2),
@@ -114,8 +130,8 @@ def evaluate(run_folder):
                          autobolus_days_in_tb_period=ab_days_tb, autobolus_days_in_ab_period=ab_days_ab,
                          temp_mode_share_tb_period=round(temp_share, 3), bolus_mode_share_ab_period=round(bolus_share, 3),
                          n_carbs=int(r.n_carbs), carb_lag_p90_min=round(float(r.carb_visibility_lag_p90_min or 0), 1),
-                         **checks, clean=all(checks.values()),
-                         reasons="; ".join(k for k, v in checks.items() if not v)))
+                         **checks, clean=selected, all_criteria_pass=all(checks.values()),
+                         reasons="; ".join(failed_required), reported_criteria_failed="; ".join(failed_reported)))
     return pd.DataFrame(rows)
 
 
@@ -143,7 +159,8 @@ def main(argv=None):
     verdicts = evaluate(a.run_folder)
     verdicts.sort_values(["clean", "user_alias"], ascending=[False, True]).to_csv(os.path.join(a.run_folder, "clean_users.csv"), index=False)
     n_clean = int(verdicts["clean"].sum())
-    print(f"{n_clean} clean of {len(verdicts)} exported")
+    print(f"{n_clean} selected of {len(verdicts)} exported (required: {', '.join(REQUIRED_CRITERIA)}); "
+          f"{int(verdicts['all_criteria_pass'].sum())} pass every criterion")
     for reason, n in verdicts[~verdicts["clean"]]["reasons"].str.split("; ").explode().value_counts().items():
         print(f"  excluded by {reason}: {n}")
     out_dir = a.out or os.path.join(os.path.dirname(a.run_folder.rstrip("/")), "handoff_" + os.path.basename(a.run_folder.rstrip("/")))
