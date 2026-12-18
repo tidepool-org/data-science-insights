@@ -10,6 +10,7 @@ data are invented (tools/report/example/data), as are the values of the bold fix
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -246,7 +247,7 @@ table(
 | Outcome | p (paired t-test) |
 |---|---|
 | first | `{python} cell("tests", "first", "p_t", "p")` |
-| **second** | **`{python} cell("tests", "second", "p_t", "p")`** |
+| second | `{python} cell("tests", "second", "p_t", "p")` |
 """
 BOLD_FIXTURE_A = "outcome,difference,p_t,p_w\nfirst,1.20,0.0400,0.00000032\nsecond,0.40,0.2000,0.0612\nthird,,,\n"
 BOLD_FIXTURE_B = "outcome,difference,p_t,p_w\nfirst,1.25,0.0100,0.00000032\nsecond,0.90,0.0120,0.0612\nthird,,,\n"
@@ -279,10 +280,12 @@ def test_a_changed_and_significant_value_is_coloured_and_bold_in_every_profile()
             in_tables, in_sentences = _bold_by_text(document, True), _bold_by_text(document, False)
             assert in_sentences["0.010"] == [False], profile
             assert in_tables["0.010"] == [True, True], "significant before and now: coloured and bold, in table() and in the typed table"
-            assert '<w:rPr><w:rStyle w:val="CellValue" /><w:b /><w:bCs /><w:color w:val="%s" /></w:rPr><w:t xml:space="preserve">0.010</w:t>' % grey in document, profile
-            # The crossing is a tracked change: the previous value plain, the new value bold. In the
-            # typed table the author's own bold covers both, written once.
-            assert in_tables["0.200"] == [False, True] and in_tables["0.012"] == [True, True], (profile, in_tables)
+            # A table value's run also carries the table text size, which differs by profile.
+            assert re.search(r'<w:rPr><w:rStyle w:val="CellValue" /><w:b /><w:bCs /><w:color w:val="%s" />(<w:sz w:val="\d+" /><w:szCs w:val="\d+" />)?</w:rPr><w:t xml:space="preserve">0\.010</w:t>' % grey, document), profile
+            # The crossing is a tracked change: the previous value plain, the new value bold, in table()
+            # and in the typed table alike. Bold is never typed (STYLE.md), and the issue checks stop a
+            # render whose p-value column is bold above the significance level.
+            assert in_tables["0.200"] == [False, False] and in_tables["0.012"] == [True, True], (profile, in_tables)
             assert in_tables["3.20e-07"] == [True] and in_tables["0.061"] == [False] and in_tables["—"] == [False, False, False]
             assert in_tables["+1.25"] == [False], "no row emphasis was asked for"
             kept = read_file(os.path.join(scratch, "bold_fixture.render", "kept.md"))
