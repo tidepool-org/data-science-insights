@@ -140,7 +140,7 @@ from utils.data_loading import (  # noqa: E402
     prepare_nma_day_level,
     restrict_nma_comparator,
 )
-from utils.figures import connect_band_boundaries, full_page_figsize, mean_bands_by_user, stacked_bar_with_callouts  # noqa: E402
+from utils.figures import connect_band_boundaries, full_page_figsize, mean_bands_by_user, save_figure, set_stacked_bar_ylim, stacked_bar_with_callouts  # noqa: E402
 from utils.nma_plotting import (  # noqa: E402
     DAY_TYPE_ORDER,
     GRAY,
@@ -178,7 +178,6 @@ from utils.strata import (  # noqa: E402
 ROLL_WINDOW_DAYS = 30    # rolling TDD reference window (§7.5)
 ROLL_MIN_DAYS = 7        # min eligible days in the window for a usable rolling reference
 BOOTSTRAP_SEED = 20260520
-FIGURE_DPI = 300         # every figure is saved at this resolution with a tight bounding box (STYLE.md §4)
 # Half-width of the spread of the five day types' markers around each tercile in the trend panels
 # (Figures 8.3g and 12.3i). Narrowed from 0.30 (MC, 2026-12-08: "The stagger in this figure can be narrowed").
 TERCILE_MARKER_SPREAD = 0.16
@@ -223,9 +222,10 @@ def figure_8_3b_paired_delta(strata_by_cls, cmp_strata, hma_strata):
 
 # Figures 8.3d (the binary split, file figure_8_3c_stacked_ranges.png) and 8.3k (the terciles): one
 # panel for each day type, three rows of two at page proportions (utils.figures.full_page_figsize),
-# the legend in the place of the sixth panel, and no in-bar label above 250 mg/dL.
+# the legend in the place of the sixth panel, and time above 250 mg/dL called out above each bar
+# instead of labeled in it (MC, 2026-12-15, on compiled draft 30: "The annotation for time above 250
+# needs to be added like the below range numbers").
 STACKED_BY_DAY_TYPE_DRAWING_WIDTH_INCHES = 11
-STACKED_BY_DAY_TYPE_UNLABELED_BANDS = (">250",)
 
 
 def stacked_ranges_by_day_type(sections, order, xlabel):
@@ -247,14 +247,14 @@ def stacked_ranges_by_day_type(sections, order, xlabel):
             user_counts.append(n_users)
             tops.append(stacked_bar_with_callouts(ax, position, means, width,
                                                   legend=(panel_index == 0 and position == 0),
-                                                  unlabeled_bands=STACKED_BY_DAY_TYPE_UNLABELED_BANDS))
+                                                  call_out_very_high=True))
         for position in range(len(order) - 1):
             connect_band_boundaries(ax, position, position + 1, tops[position], tops[position + 1], width)
         ax.set_xticks(range(len(order)))
         ax.set_xticklabels([f"{stratum}\n(n={n_users})" for stratum, n_users in zip(order, user_counts)])
         ax.set_xlabel(xlabel)
         ax.set_xlim(-0.6, len(order) - 0.4)
-        ax.set_ylim(0, 105)
+        set_stacked_bar_ylim(ax)
         ax.set_title(day_type, fontsize=TITLE_FS)
         if panel_index % axes.shape[1] == 0:
             ax.set_ylabel("Mean time in range (%)")
@@ -283,8 +283,9 @@ def figure_8_3k_tercile_stacked(sections, order=("Low", "Mid", "High")):
     each a frame of days labeled Low/Mid/High and gated to the users with days in all three. It is the
     first figure of the tercile results: stacked ranges come before the violins and the trends
     (STYLE.md section 4; MC, 2026-12-08: "Can we not have a stacked bar for the terciles?"). Three rows
-    of two panels and no in-bar label above 250 mg/dL (MC, 2026-12-11, on compiled draft 25: "Didn't
-    think we would need an annotation for time above 250", "Also this can be 2,2,1 + legend")."""
+    of two panels (MC, 2026-12-11, on compiled draft 25: "Also this can be 2,2,1 + legend"), and time
+    above 250 mg/dL called out above each bar like the low-band numbers (MC, 2026-12-15, on compiled
+    draft 30: "The annotation for time above 250 needs to be added like the below range numbers")."""
     return stacked_ranges_by_day_type(sections, order, "within-user TDD tercile")
 
 
@@ -297,8 +298,11 @@ def figure_8_3d_r_dist(ce0_strata, comparator_strata):
     """Within-user R = tdd/mean_tdd distribution on the headline CE=0/BE≤1 days and on the primary
     comparator's CE>0 days, each normalized to a density on shared bins, with the R=1.0 cut. The
     comparator was added at MC's request (2026-12-11, on compiled draft 25: "Can we add a (probably
-    normalized) distribution for the primary comparator?"). No title in the image: the axis labels
-    name the ratio, and the legend gives each day classification with its number of days."""
+    normalized) distribution for the primary comparator?"). The mean ratio of the CE=0/BE≤1 days is
+    drawn as a line beside the R=1.0 cut (MC, 2026-12-15, on compiled draft 30: "Should show the mean
+    of the CE=0 days too"), taken over the days before the clip; its legend entry is the plain word, the
+    value being a statistic that the figure does not print. No title in the image: the axis
+    labels name the ratio, and the legend gives each day classification with its number of days."""
     fig, ax = plt.subplots(figsize=(9, 5))
     no_announcement = ce0_strata["tdd_ratio"].dropna().clip(0, R_DISTRIBUTION_CLIP)
     comparator = comparator_strata["tdd_ratio"].dropna().clip(0, R_DISTRIBUTION_CLIP)
@@ -307,6 +311,9 @@ def figure_8_3d_r_dist(ce0_strata, comparator_strata):
     ax.hist(comparator, bins=R_DISTRIBUTION_BINS, density=True, histtype="step", color="#333333",
             lw=2, label=f"{COMPARATOR_LABEL} (n={len(comparator):,} days)")
     ax.axvline(R_CUT, color="#E03830", ls="--", lw=2, label="R = 1.0 (Low | High)")
+    no_announcement_mean = float(ce0_strata["tdd_ratio"].dropna().mean())
+    ax.axvline(no_announcement_mean, color="#281946", ls=":", lw=2,
+               label="Mean, CE=0/BE≤1")  # the plain word, no value on the figure (STYLE.md section 4)
     ax.set_xlabel(f"R = day TDD / user mean TDD (clipped at {R_DISTRIBUTION_CLIP:g})")
     ax.set_ylabel("Density of user-days")
     ax.legend(loc="upper right")
@@ -854,7 +861,7 @@ def run(
         if figs_filter and figs_filter not in key:
             continue
         for fname, fig in build().items():
-            fig.savefig(os.path.join(output_dir, fname), dpi=FIGURE_DPI, bbox_inches="tight")
+            save_figure(fig, os.path.join(output_dir, fname))
             plt.close(fig)
             n += 1
 

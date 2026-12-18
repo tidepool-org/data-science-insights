@@ -90,7 +90,7 @@ from utils.data_loading import (  # noqa: E402
     prepare_nma_day_level,
     restrict_nma_comparator,
 )
-from utils.figures import BANDS, full_page_figsize, mean_bands_by_user, stacked_bar_with_callouts  # noqa: E402
+from utils.figures import BANDS, full_page_figsize, mean_bands_by_user, save_figure, set_stacked_bar_ylim, stacked_bar_with_callouts  # noqa: E402
 from utils.nma_plotting import (  # noqa: E402
     DAY_TYPE_ORDER,
     GRIDS,
@@ -121,7 +121,6 @@ VIOLIN_ALPHA = 0.72   # day-type fill alpha (the distinct day-type colours separ
 # In 8.2a the AB/TB pair of a day type sits adjacent (same day-type colour), so the strategy is cued
 # by alpha — autobolus_on darker, temp_basal_only lighter.
 STRATEGY_ALPHA = {"autobolus_on": 0.78, "temp_basal_only": 0.40}
-FIGURE_DPI = 300      # every figure is saved at this resolution with a tight bounding box (STYLE.md §4)
 
 
 def build_day_type_frame(pdf, treatment_flag, treatment_label=NMA_LABEL):
@@ -484,7 +483,7 @@ def make_figure_8_2d(display_frames):
                 user_ns.append(n_users)
         ax.set_xticks(range(len(bar_labels)))
         ax.set_xticklabels(bar_labels, fontsize=TICK_FS)
-        ax.set_ylim(0, 108)
+        set_stacked_bar_ylim(ax, 108)
         ax.set_title(cls_label, fontsize=TITLE_FS)
         for xi, u in enumerate(user_ns):
             ax.text(xi, 101, f"users={u}", ha="center", va="bottom", fontsize=11)
@@ -604,7 +603,7 @@ def run(
         if figs_filter and figs_filter not in key:
             continue
         for fname, fig in build().items():
-            fig.savefig(os.path.join(output_dir, fname), dpi=FIGURE_DPI, bbox_inches="tight")
+            save_figure(fig, os.path.join(output_dir, fname))
             plt.close(fig)
             n += 1
 

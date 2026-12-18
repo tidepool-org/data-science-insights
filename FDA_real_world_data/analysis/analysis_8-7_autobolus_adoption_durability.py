@@ -41,6 +41,7 @@ from scipy.stats import beta as beta_dist
 
 from utils.constants import COLORS_ACCENT, COLORS_PRIMARY, COLORS_SECONDARY, FONT
 from utils.data_loading import load_durability_cohort
+from utils.figures import save_figure
 from utils.spark_frames import to_pandas
 
 OUTPUT_DIR = "outputs/analysis_8_7"
@@ -281,7 +282,7 @@ def create_figure_8_7a(df: pd.DataFrame, filepath: str):
     ax.tick_params(axis="y", labelsize=FONT["tick"])
 
     fig.tight_layout()
-    fig.savefig(filepath, dpi=300, bbox_inches="tight")
+    save_figure(fig, filepath)
     plt.close(fig)
 
 
@@ -327,7 +328,7 @@ def create_figure_8_7b(events: pd.DataFrame, filepath: str):
     ax.legend(fontsize=FONT["legend"], loc="lower left")
 
     fig.tight_layout()
-    fig.savefig(filepath, dpi=300, bbox_inches="tight")
+    save_figure(fig, filepath)
     plt.close(fig)
 
 
@@ -360,7 +361,7 @@ def create_figure_8_7c(events: pd.DataFrame, filepath: str):
     ax.legend(fontsize=FONT["legend"], loc="lower left")
 
     fig.tight_layout()
-    fig.savefig(filepath, dpi=300, bbox_inches="tight")
+    save_figure(fig, filepath)
     plt.close(fig)
 
 
@@ -550,7 +551,7 @@ def create_figure_8_7d(stats_df: pd.DataFrame, filepath: str):
     # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
 
-    plt.savefig(filepath, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), filepath)
     plt.close()
     print(f"  Saved: {filepath}")
 

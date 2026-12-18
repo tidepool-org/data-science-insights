@@ -48,7 +48,7 @@ from utils.constants import (
     FONT, COLORS_PRIMARY, COLORS_SECONDARY, COLORS_ACCENT, COLORS_STACKED_BAR,
     STACKED_BAR_PCT_DECIMALS,
 )
-from utils.figures import connect_band_boundaries, stacked_bar_with_callouts
+from utils.figures import connect_band_boundaries, save_figure, set_stacked_bar_ylim, stacked_bar_with_callouts
 from utils.statistics import test_normality, compute_paired_statistics, hodges_lehmann_ci, format_p, paired_non_inferiority
 from utils.data_loading import (
     DAILY_COVERAGE, DIAGNOSIS_GROUPS, NO_SETTINGS_CRITERION, PERIOD_COVERAGE, PRIMARY_DIAGNOSIS_GROUPS,
@@ -184,12 +184,10 @@ def lay_out_with_cohort_note(fig, cohort_note: str) -> None:
 
 
 def create_figure_8_1a(df: pd.DataFrame, output_path: str, cohort_note: str = ""):
-    labels = [f"({chr(97 + i)})" for i in range(len(ENDPOINTS))]
 
     for part, row_slice in enumerate([slice(0, 4), slice(4, 8)]):
         fig, axes = plt.subplots(2, 2, figsize=(12, 12))
         endpoints_subset = ENDPOINTS[row_slice]
-        labels_subset = labels[row_slice]
 
         for idx, (ax, (title, c1, c2, unit)) in enumerate(zip(axes.flatten(), endpoints_subset)):
             valid = df[c1].notna() & df[c2].notna()
@@ -198,7 +196,7 @@ def create_figure_8_1a(df: pd.DataFrame, output_path: str, cohort_note: str = ""
             if len(v1) == 0:
                 ax.text(0.5, 0.5, "No valid data", ha="center", va="center",
                         fontsize=FONT["annotation"])
-                ax.set_title(f"{labels_subset[idx]} {title}", fontweight="bold",
+                ax.set_title(title, fontweight="bold",
                              fontsize=FONT["title"])
                 continue
 
@@ -222,7 +220,7 @@ def create_figure_8_1a(df: pd.DataFrame, output_path: str, cohort_note: str = ""
             ax.tick_params(axis="y", labelsize=FONT["tick"])
             ax.set_ylabel(unit, fontsize=FONT["axis_label"])
             # the panel label names the endpoint; the p-values are in Table 8.1a
-            ax.set_title(f"{labels_subset[idx]} {title}",
+            ax.set_title(title,
                          fontsize=FONT["title"], fontweight="bold")
             ax.grid(axis="y", alpha=0.3)
 
@@ -231,7 +229,7 @@ def create_figure_8_1a(df: pd.DataFrame, output_path: str, cohort_note: str = ""
         lay_out_with_cohort_note(fig, cohort_note)
 
         path = output_path.replace(".png", f"_{part_label}.png")
-        plt.savefig(path, dpi=300, bbox_inches="tight")
+        save_figure(plt.gcf(), path)
         plt.close()
         print(f"Saved: {path}")
 
@@ -240,12 +238,10 @@ def create_figure_8_1a(df: pd.DataFrame, output_path: str, cohort_note: str = ""
 # =============================================================================
 
 def create_figure_8_1b(df: pd.DataFrame, output_path: str, cohort_note: str = ""):
-    labels = [f"({chr(97 + i)})" for i in range(len(ENDPOINTS))]
 
     for part, row_slice in enumerate([slice(0, 4), slice(4, 8)]):
         fig, axes = plt.subplots(2, 2, figsize=(12, 12))
         endpoints_subset = ENDPOINTS[row_slice]
-        labels_subset = labels[row_slice]
 
         for idx, (ax, (title, c1, c2, _)) in enumerate(zip(axes.flatten(), endpoints_subset)):
             valid = df[c1].notna() & df[c2].notna()
@@ -254,7 +250,7 @@ def create_figure_8_1b(df: pd.DataFrame, output_path: str, cohort_note: str = ""
             if len(diff) == 0:
                 ax.text(0.5, 0.5, "No valid data", ha="center", va="center",
                         fontsize=FONT["annotation"])
-                ax.set_title(f"{labels_subset[idx]} {title}", fontweight="bold",
+                ax.set_title(title, fontweight="bold",
                              fontsize=FONT["title"])
                 continue
 
@@ -267,7 +263,7 @@ def create_figure_8_1b(df: pd.DataFrame, output_path: str, cohort_note: str = ""
             ax.set_ylabel("Number of Users", fontsize=FONT["axis_label"])
             ax.tick_params(axis="both", labelsize=FONT["tick"])
             # the panel label names the endpoint; the p-values are in Table 8.1a
-            ax.set_title(f"{labels_subset[idx]} {title}",
+            ax.set_title(title,
                          fontsize=FONT["title"], fontweight="bold")
             ax.legend(fontsize=FONT["legend"])
             ax.grid(axis="y", alpha=0.3)
@@ -277,7 +273,7 @@ def create_figure_8_1b(df: pd.DataFrame, output_path: str, cohort_note: str = ""
         lay_out_with_cohort_note(fig, cohort_note)
 
         path = output_path.replace(".png", f"_{part_label}.png")
-        plt.savefig(path, dpi=300, bbox_inches="tight")
+        save_figure(plt.gcf(), path)
         plt.close()
         print(f"Saved: {path}")
 
@@ -324,7 +320,7 @@ def create_figure_8_1c(df: pd.DataFrame, output_path: str, cohort_note: str = ""
     ax.set_xticklabels(["Temp Basal", "Autobolus"], fontsize=FONT["tick"])
     ax.tick_params(axis="y", labelsize=FONT["tick"])
     ax.set_ylabel("Percent Time (%)", fontsize=FONT["axis_label"])
-    ax.set_ylim(0, 100)
+    set_stacked_bar_ylim(ax)
 
     # Flip legend to match visual stacking order
     handles, labels = ax.get_legend_handles_labels()
@@ -334,7 +330,7 @@ def create_figure_8_1c(df: pd.DataFrame, output_path: str, cohort_note: str = ""
     ax.grid(axis="y", alpha=0.3)
     # no title in the image: the caption carries it (MC, 2026-12-08)
     lay_out_with_cohort_note(fig, cohort_note)
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"Saved: {output_path}")
 
@@ -426,7 +422,7 @@ def create_figure_8_1c_horizontal(df: pd.DataFrame, output_path: str, cohort_not
     ax.grid(axis="x", alpha=0.3)
     # no title in the image: the caption carries it (MC, 2026-12-08)
     lay_out_with_cohort_note(fig, cohort_note)
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"Saved: {output_path}")
 
@@ -524,7 +520,6 @@ def create_figure_8_1a_by_diagnosis(df_all: pd.DataFrame, output_path: str, coho
     title and no p-values on the figure (STYLE.md §4); the figure has no
     legend, so the caption says what the open markers mean.
     """
-    labels = [f"({chr(97 + i)})" for i in range(len(ENDPOINTS))]
     # a series with no user has nothing to draw; the groups table lists it
     series = [s for s in series_frames(df_all, series) if len(s[2]) > 0]
     gap = 2.5
@@ -570,14 +565,14 @@ def create_figure_8_1a_by_diagnosis(df_all: pd.DataFrame, output_path: str, coho
             ax.tick_params(axis="x", which="minor", length=0, pad=3.4 * FONT["tick"])
             ax.tick_params(axis="y", labelsize=FONT["tick"])
             ax.set_ylabel(unit, fontsize=FONT["axis_label"])
-            ax.set_title(f"{labels[row_slice][idx]} {title}", fontsize=FONT["title"], fontweight="bold")
+            ax.set_title(title, fontsize=FONT["title"], fontweight="bold")
             ax.grid(axis="y", alpha=0.3)
 
         part_label = "i" if part == 0 else "ii"
         # no title in the image: the caption carries it (MC, 2026-12-08)
         lay_out_with_cohort_note(fig, cohort_note)
         path = output_path.replace(".png", f"_{part_label}.png")
-        plt.savefig(path, dpi=300, bbox_inches="tight")
+        save_figure(plt.gcf(), path)
         plt.close()
         print(f"Saved: {path}")
 
@@ -638,14 +633,14 @@ def create_figure_8_1c_by_diagnosis(df_all: pd.DataFrame, output_path: str, coho
     ax.set_xticklabels(series_labels, minor=True, fontsize=FONT["tick"])
     ax.tick_params(axis="x", which="minor", length=0, pad=3.4 * FONT["tick"])
     ax.tick_params(axis="y", labelsize=FONT["tick"])
-    ax.set_ylim(0, 100)
+    set_stacked_bar_ylim(ax)
     ax.grid(axis="y", alpha=0.3)
     ax.set_ylabel("Percent Time (%)", fontsize=FONT["axis_label"])
     handles, labels = ax.get_legend_handles_labels()
     ax.legend(handles[::-1], labels[::-1], loc="upper left", bbox_to_anchor=(1.02, 1), fontsize=FONT["legend"])
     # no title in the image: the caption carries it (MC, 2026-12-08)
     lay_out_with_cohort_note(fig, cohort_note)
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"Saved: {output_path}")
 

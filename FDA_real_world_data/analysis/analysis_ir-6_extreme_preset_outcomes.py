@@ -71,7 +71,7 @@ from utils.data_loading import (  # noqa: E402
     load_extreme_preset_activations,
     load_extreme_preset_cohort,
 )
-from utils.figures import stacked_bar_with_callouts  # noqa: E402
+from utils.figures import save_figure, set_stacked_bar_ylim, stacked_bar_with_callouts  # noqa: E402
 
 # The category bounds live with the staging that applies them
 # (data_staging/export_extreme_preset_cohort.py, 2026-11-05); resolve the
@@ -130,6 +130,11 @@ SEGMENTS = [
     ("tb_to_ab_seg2", "S2 (AB)"),
     ("tb_to_ab_seg3", "S3 (AB)"),
 ]
+
+# The figures name the periods as the report's text does (2026-12-16, the compiled report's review:
+# the S1/S2/S3 codes are not used in the text); the tables keep the labels above, which the report's
+# cell references read.
+SEGMENT_FIGURE_LABELS = {"S1 (TB)": "Temp basal", "S2 (AB)": "Autobolus 1", "S3 (AB)": "Autobolus 2"}
 
 # Glycemic bands for the stacked-range figure (IR-2a conventions).
 RANGE_BANDS = [
@@ -358,12 +363,12 @@ def _stacked_panel(ax, info: dict, label: str):
     for seg in segs:
         f = seg["frame"]
         n_act = int(f["is_active"].sum())
-        labels.append(f"{seg['seg_label']}\nn={len(f)}\n"
+        labels.append(f"{SEGMENT_FIGURE_LABELS[seg['seg_label']]}\nn={len(f)}\n"
                       f"{n_act}A/{len(f) - n_act}C")
     ax.set_xticks(x)
     ax.set_xticklabels(labels, fontsize=FONT["tick"])
     ax.set_xlim(-0.6, len(segs) - 0.4)
-    ax.set_ylim(0, 100)
+    set_stacked_bar_ylim(ax)
     n_members = len(info["members"])
     ax.set_title(f"{label}\n({n_members} user{'s' if n_members != 1 else ''})",
                  fontsize=FONT["title"])
@@ -442,7 +447,7 @@ def _grouped_violin_panel(ax, frames: dict, cats, col: str, title: str):
             seg_positions.append(pos)
             seg_frames.append(seg["frame"])
             tick_positions.append(pos)
-            tick_labels.append(seg["seg_label"].split(" ")[0])
+            tick_labels.append(SEGMENT_FIGURE_LABELS[seg["seg_label"]].replace(" ", "\n"))
             pos += 1.0
 
         # Within-user trajectories across S1/S2/S3, then the points on top.
@@ -549,7 +554,10 @@ def run_analysis(spark, output_dir=None):
         every_group[col] = every_group[col].eq(True)
     flow = count_flow(every_group, extreme_preset_stages(), unit="user_periods")
     assert_monotone(flow)
-    widen_flow(flow).to_csv(f"{output_dir}/table_ir6_cohort_flow_by_diagnosis_group.csv", index=False)
+    # The stages count user-periods, so the table does too (widen_flow's default is users, which
+    # printed a user count under the user-period label; found 2026-12-16 writing the compiled report).
+    widen_flow(flow, value="n_user_periods").to_csv(
+        f"{output_dir}/table_ir6_cohort_flow_by_diagnosis_group.csv", index=False)
     assert int(flow.loc[(flow["stage"] == "CGM coverage filter") & (flow["group"] == "primary"),
                         "n_user_periods"].iloc[0]) == int(endpoints["in_extreme_cohort"].sum()), (
         "the flow's final stage differs from the loaded cohort")
@@ -584,7 +592,7 @@ def run_analysis(spark, output_dir=None):
         (create_figure_violin_ho_grid(frames),
          "figure_ir6f_hyper_overall_grid_cells.png"),
     ]:
-        fig.savefig(f"{output_dir}/{name}", dpi=300, bbox_inches="tight")
+        save_figure(fig, f"{output_dir}/{name}")
         plt.close(fig)
         print(f"  Saved {name}")
 

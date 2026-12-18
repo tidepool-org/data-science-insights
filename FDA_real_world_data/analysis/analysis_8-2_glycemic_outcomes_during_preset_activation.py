@@ -68,7 +68,7 @@ from utils.data_loading import (
     load_activation_cohort, load_override_cbg_traces, load_override_endpoints, aggregate_override_endpoints,
 )
 from utils.diagnosis_series import attach_diagnosis_group, tables_by_diagnosis_series
-from utils.figures import PAIRED_LINE_STYLE
+from utils.figures import PAIRED_LINE_STYLE, save_figure
 from utils.statistics import compute_paired_statistics, format_p
 
 
@@ -359,7 +359,6 @@ def write_by_diagnosis_outputs(
 
 def create_figure_8_2a(datasets: Dict[str, pd.DataFrame], output_dir: str):
     for otype, df in datasets.items():
-        labels = [f"({chr(97 + i)})" for i in range(len(ENDPOINTS))]
 
         for part, row_slice in enumerate([slice(0, 4), slice(4, 8)]):
             endpoints_subset = ENDPOINTS[row_slice]
@@ -369,7 +368,6 @@ def create_figure_8_2a(datasets: Dict[str, pd.DataFrame], output_dir: str):
             nrows = (len(endpoints_subset) + 1) // 2
             fig, axes = plt.subplots(nrows, 2, figsize=(12, 6 * nrows))
             axes = axes.flatten() if nrows > 1 else [axes] if len(endpoints_subset) == 1 else axes.flatten()
-            labels_subset = labels[row_slice]
 
             for idx, (ax, (title, c1, c2, unit)) in enumerate(zip(axes, endpoints_subset)):
                 valid = df[c1].notna() & df[c2].notna()
@@ -378,7 +376,7 @@ def create_figure_8_2a(datasets: Dict[str, pd.DataFrame], output_dir: str):
                 if len(v1) == 0:
                     ax.text(0.5, 0.5, "No valid data", ha="center", va="center",
                             fontsize=FONT["annotation"])
-                    ax.set_title(f"{labels_subset[idx]} {title}", fontweight="bold",
+                    ax.set_title(title, fontweight="bold",
                                  fontsize=FONT["title"])
                     continue
 
@@ -402,7 +400,7 @@ def create_figure_8_2a(datasets: Dict[str, pd.DataFrame], output_dir: str):
                 ax.tick_params(axis="y", labelsize=FONT["tick"])
                 ax.set_ylabel(unit, fontsize=FONT["axis_label"])
                 # the panel label names the endpoint; the p-values are in Table 8.2b
-                ax.set_title(f"{labels_subset[idx]} {title}",
+                ax.set_title(title,
                              fontsize=FONT["title"], fontweight="bold")
                 ax.grid(axis="y", alpha=0.3)
 
@@ -418,7 +416,7 @@ def create_figure_8_2a(datasets: Dict[str, pd.DataFrame], output_dir: str):
             subdir = output_dir if otype == "_all" else f"{output_dir}/by_preset"
             os.makedirs(subdir, exist_ok=True)
             path = f"{subdir}/figure_8_2a_{_safe_filename(otype)}_{part_label}.png"
-            plt.savefig(path, dpi=300, bbox_inches="tight")
+            save_figure(plt.gcf(), path)
             plt.close()
             print(f"Saved: {path}")
 
@@ -508,7 +506,7 @@ def create_figure_8_2b(spark, activations: pd.DataFrame, output_dir: str, suffix
     plt.tight_layout()
     os.makedirs(output_dir, exist_ok=True)
     path = f"{output_dir}/figure_8_2b.png"
-    plt.savefig(path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), path)
     plt.close()
     print(f"Saved: {path}")
 

@@ -71,6 +71,7 @@ SAFETY_OUTCOMES = [
 
 from utils.constants import FONT, COLORS_PRIMARY, COLORS_SECONDARY, COLORS_ACCENT
 from utils.data_loading import load_transition_endpoints
+from utils.figures import save_figure
 from utils.statistics import (
     test_normality, compute_paired_statistics, format_p,
     compute_within_subgroup_stats, compute_between_subgroup_stats, compute_posthoc,
@@ -384,7 +385,7 @@ def create_figure_8_5a(df: pd.DataFrame, output_path: str):
 
     # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"  Saved: {output_path}")
 
@@ -450,7 +451,7 @@ def create_figure_8_5b(df: pd.DataFrame, output_path: str):
 
     # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"  Saved: {output_path}")
 
@@ -496,7 +497,7 @@ def create_figure_8_5c(df: pd.DataFrame, output_path: str):
 
     # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"  Saved: {output_path}")
 

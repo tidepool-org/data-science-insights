@@ -50,7 +50,7 @@ SEG2 = "autobolus"
 from utils.constants import (
     FONT, COLORS_PRIMARY, COLORS_SECONDARY, COLORS_ACCENT,
 )
-from utils.figures import PAIRED_LINE_STYLE
+from utils.figures import PAIRED_LINE_STYLE, save_figure
 from utils.statistics import test_normality, compute_paired_statistics, format_p
 from utils.data_loading import PRIMARY_DIAGNOSIS_GROUPS, load_activation_cohort
 from utils.diagnosis_series import attach_diagnosis_group, tables_by_diagnosis_series
@@ -241,7 +241,6 @@ def create_table_8_3a_by_diagnosis(df_all_groups: pd.DataFrame, series=None) -> 
 
 def create_figure_8_3a(df: pd.DataFrame, output_path: str):
     fig, axes = plt.subplots(1, 3, figsize=(15, 5.5))
-    labels = [f"({chr(97 + i)})" for i in range(len(PARAMETERS))]
 
     for idx, (ax, (title, c1, c2, unit)) in enumerate(zip(axes.flatten(), PARAMETERS)):
         valid = df[c1].notna() & df[c2].notna()
@@ -250,7 +249,7 @@ def create_figure_8_3a(df: pd.DataFrame, output_path: str):
         if len(v1) == 0:
             ax.text(0.5, 0.5, "No valid data", ha="center", va="center",
                     fontsize=FONT["annotation"])
-            ax.set_title(f"{labels[idx]} {title}", fontweight="bold",
+            ax.set_title(title, fontweight="bold",
                          fontsize=FONT["title"])
             continue
 
@@ -274,13 +273,13 @@ def create_figure_8_3a(df: pd.DataFrame, output_path: str):
         ax.tick_params(axis="y", labelsize=FONT["tick"])
         ax.set_ylabel(unit, fontsize=FONT["axis_label"])
         # The panel label names the parameter; the test results are in Table 8.3a.
-        ax.set_title(f"{labels[idx]} {title}",
+        ax.set_title(title,
                      fontsize=FONT["title"], fontweight="bold")
         ax.grid(axis="y", alpha=0.3)
 
     # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"Saved: {output_path}")
 
@@ -290,7 +289,6 @@ def create_figure_8_3a(df: pd.DataFrame, output_path: str):
 # =============================================================================
 
 def create_figure_8_3b(df: pd.DataFrame, output_path: str):
-    labels = [f"({chr(97 + i)})" for i in range(len(PARAMETERS))]
 
     fig, axes = plt.subplots(1, 3, figsize=(15, 5.5))
 
@@ -301,7 +299,7 @@ def create_figure_8_3b(df: pd.DataFrame, output_path: str):
         if len(diff) == 0:
             ax.text(0.5, 0.5, "No valid data", ha="center", va="center",
                     fontsize=FONT["annotation"])
-            ax.set_title(f"{labels[idx]} {title}", fontweight="bold",
+            ax.set_title(title, fontweight="bold",
                          fontsize=FONT["title"])
             continue
 
@@ -313,14 +311,14 @@ def create_figure_8_3b(df: pd.DataFrame, output_path: str):
         ax.set_ylabel("Number of Pairs", fontsize=FONT["axis_label"])
         ax.tick_params(axis="both", labelsize=FONT["tick"])
         # The panel label names the parameter; the mean and the test results are in Table 8.3a.
-        ax.set_title(f"{labels[idx]} {title}",
+        ax.set_title(title,
                      fontsize=FONT["title"], fontweight="bold")
         ax.legend(fontsize=FONT["legend"])
         ax.grid(axis="y", alpha=0.3)
 
     # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"Saved: {output_path}")
 
@@ -393,7 +391,7 @@ def create_figure_8_3c(df: pd.DataFrame, output_path: str):
 
     # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"Saved: {output_path}")
     return pd.DataFrame(rows, columns=["Parameter X", "Parameter Y", "r", "p", "n"])

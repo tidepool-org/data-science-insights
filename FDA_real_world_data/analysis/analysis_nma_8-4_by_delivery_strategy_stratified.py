@@ -126,7 +126,7 @@ from utils.strata import (  # noqa: E402
     _tercile_trend_stats,
     table_8_3a_per_user_by_stratum,
 )
-from utils.figures import connect_band_boundaries, mean_bands_by_user, stacked_bar_with_callouts  # noqa: E402
+from utils.figures import connect_band_boundaries, mean_bands_by_user, save_figure, set_stacked_bar_ylim, stacked_bar_with_callouts  # noqa: E402
 from utils.nma_plotting import (  # noqa: E402
     DAY_TYPE_ORDER,
     GRIDS,
@@ -160,7 +160,6 @@ STRATEGY_LEGEND_LABELS = [("autobolus_on", "Autobolus (darker shade)"),
                           ("temp_basal_only", "Temporary basal (lighter shade)")]
 STRATEGY_LEGEND_COLOR = "#000000"   # neutral swatch: the shade, not the hue, is what the entry keys
 STRATEGY_LEGEND_BOTTOM = 0.025      # fraction of the figure height kept under the grid for that legend
-FIGURE_DPI = 300                    # every figure is saved at this resolution with a tight bounding box (STYLE.md §4)
 
 
 def _order(split):
@@ -478,7 +477,7 @@ def figure_8_4e_strategy_stacked(pdf, arms, *, reference="overall", split="binar
         ax.set_xticks(range(position))
         ax.set_xticklabels(tick_labels)
         ax.set_xlim(-0.6, position - 0.4)
-        ax.set_ylim(0, 105)
+        set_stacked_bar_ylim(ax, 105)
         ax.set_title(arm_label, fontsize=TITLE_FS)
         if panel_index == 0:
             ax.set_ylabel("Mean time in range (%)")
@@ -606,7 +605,7 @@ def run(
         if figs_filter and figs_filter not in key:
             continue
         for fname, fig in build().items():
-            fig.savefig(os.path.join(output_dir, fname), dpi=FIGURE_DPI, bbox_inches="tight")
+            save_figure(fig, os.path.join(output_dir, fname))
             plt.close(fig)
             n += 1
 

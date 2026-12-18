@@ -101,7 +101,7 @@ from utils.data_loading import (  # noqa: E402
 )
 from utils.figures import (  # noqa: E402
     BANDS, LOW_BAND_CALLOUT_DX_WIDE_BARS, disjoint_bands, full_page_figsize, mean_bands_by_user,
-    stacked_bar_with_callouts,
+    save_figure, set_stacked_bar_ylim, stacked_bar_with_callouts,
 )
 from utils.nma_plotting import (  # noqa: E402
     DAY_TYPE_ORDER,
@@ -120,7 +120,6 @@ from utils.nma_plotting import (  # noqa: E402
 # via day_type_colors(<endpoint_col>) — so the arm hue tracks the metric shown and matches the
 # range-coloured bars / Δ-histograms / panel labels. Shared across §8.1–§8.3 via utils.nma_plotting.
 VIOLIN_ALPHA = 0.72   # uniform fill alpha (the distinct day-type colours, not alpha, separate arms)
-FIGURE_DPI = 300      # every figure is saved at this resolution with a tight bounding box (STYLE.md §4)
 # The width the stacked bars are drawn at; the height follows from the page (utils.figures.full_page_figsize).
 STACKED_BAR_DRAWING_WIDTH_INCHES = 10.5
 
@@ -521,7 +520,7 @@ def make_stacked_bar(pdf):
     ax.set_xticks(range(len(SUPPLEMENT_ARMS)))
     ax.set_xticklabels(arm_labels)
     ax.set_ylabel("Mean time in range (%)")
-    ax.set_ylim(0, 108)
+    set_stacked_bar_ylim(ax, 108)
     # the legend sits under the axes in one row, so the bars have the width of the page
     ax.legend(title="Glucose (mg/dL)", loc="upper center", bbox_to_anchor=(0.5, -0.05), ncol=len(BANDS))
     for xi, (u, dd) in enumerate(zip(user_ns, day_ns)):
@@ -775,7 +774,7 @@ def make_windowed_stacked_bar(pdf):
         arm_labels.append(arm_label)
         user_ns.append(len(per_user))
     ax.set_xticks(range(len(SUPPLEMENT_ARMS))); ax.set_xticklabels(arm_labels)
-    ax.set_ylabel("Mean time in range (%)"); ax.set_ylim(0, 108)
+    ax.set_ylabel("Mean time in range (%)"); set_stacked_bar_ylim(ax, 108)
     # the legend sits under the axes in one row, so the bars have the width of the page
     ax.legend(title="Glucose (mg/dL)", loc="upper center", bbox_to_anchor=(0.5, -0.05), ncol=len(BANDS))
     for xi, u in enumerate(user_ns):
@@ -896,7 +895,7 @@ def run(
         if figs_filter and figs_filter not in key:
             continue
         for fname, fig in build().items():
-            fig.savefig(os.path.join(output_dir, fname), dpi=FIGURE_DPI, bbox_inches="tight")
+            save_figure(fig, os.path.join(output_dir, fname))
             plt.close(fig)
             n += 1
 

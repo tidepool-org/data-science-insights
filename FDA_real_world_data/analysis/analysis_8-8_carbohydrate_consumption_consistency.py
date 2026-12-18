@@ -79,7 +79,7 @@ GLYCEMIC_OUTCOMES = [
 ]
 
 from utils.constants import FONT, COLORS_PRIMARY, COLORS_SECONDARY, COLORS_ACCENT
-from utils.figures import full_page_figsize
+from utils.figures import full_page_figsize, save_figure
 from utils.data_loading import CARB_ENTRY_MAX_GRAMS, CARB_ENTRY_MIN_GRAMS, load_transition_endpoints
 from utils.spark_frames import to_pandas
 from utils.statistics import test_normality, compute_paired_statistics, format_p
@@ -556,7 +556,7 @@ def create_figure_8_8a(df: pd.DataFrame, output_path: str):
 
     # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"  Saved: {output_path}")
 
@@ -634,7 +634,7 @@ def create_figure_8_8b(df: pd.DataFrame, output_path: str):
     # no title in the image: the caption carries it (MC, 2026-12-08)
     ax.set_ylim(-0.5, 1.5)
     plt.tight_layout()
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"  Saved: {output_path}")
 
@@ -737,7 +737,7 @@ def create_figure_8_8c(df: pd.DataFrame, output_path: str):
 
     # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"  Saved: {output_path}")
 

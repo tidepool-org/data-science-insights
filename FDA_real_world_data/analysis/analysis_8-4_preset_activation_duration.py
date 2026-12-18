@@ -43,7 +43,7 @@ SEG2 = "autobolus"
 S_PER_HOUR = 3_600   # override duration is stored in seconds
 
 from utils.constants import FONT, COLORS_PRIMARY, COLORS_SECONDARY, COLORS_ACCENT
-from utils.figures import PAIRED_LINE_STYLE
+from utils.figures import PAIRED_LINE_STYLE, save_figure
 from utils.statistics import test_normality, compute_paired_statistics, format_p
 from utils.data_loading import PRIMARY_DIAGNOSIS_GROUPS, load_activation_cohort, load_transition_cohort
 from utils.diagnosis_series import attach_diagnosis_group, tables_by_diagnosis_series
@@ -219,7 +219,6 @@ def create_table_8_4a_by_diagnosis(df_all_groups: pd.DataFrame, series=None) -> 
 # =============================================================================
 
 def create_figure_8_4a(df: pd.DataFrame, output_path: str):
-    labels = [f"({chr(97 + i)})" for i in range(len(OUTCOMES))]
     fig, axes = plt.subplots(1, 3, figsize=(15, 6))
 
     for idx, (ax, (title, col, _, unit)) in enumerate(zip(axes, OUTCOMES)):
@@ -231,7 +230,7 @@ def create_figure_8_4a(df: pd.DataFrame, output_path: str):
         if len(v1) == 0:
             ax.text(0.5, 0.5, "No valid data", ha="center", va="center",
                     fontsize=FONT["annotation"])
-            ax.set_title(f"{labels[idx]} {title}", fontweight="bold",
+            ax.set_title(title, fontweight="bold",
                          fontsize=FONT["title"])
             continue
 
@@ -255,13 +254,13 @@ def create_figure_8_4a(df: pd.DataFrame, output_path: str):
         ax.tick_params(axis="y", labelsize=FONT["tick"])
         ax.set_ylabel(unit, fontsize=FONT["axis_label"])
         # The panel label names the outcome; the test results are in Table 8.4a.
-        ax.set_title(f"{labels[idx]} {title}",
+        ax.set_title(title,
                      fontsize=FONT["title"], fontweight="bold")
         ax.grid(axis="y", alpha=0.3)
 
     # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"Saved: {output_path}")
 
@@ -271,7 +270,6 @@ def create_figure_8_4a(df: pd.DataFrame, output_path: str):
 # =============================================================================
 
 def create_figure_8_4b(df: pd.DataFrame, output_path: str):
-    labels = [f"({chr(97 + i)})" for i in range(len(OUTCOMES))]
     fig, axes = plt.subplots(1, 3, figsize=(15, 6))
 
     for idx, (ax, (title, col, _, unit)) in enumerate(zip(axes, OUTCOMES)):
@@ -282,7 +280,7 @@ def create_figure_8_4b(df: pd.DataFrame, output_path: str):
         if len(diff) == 0:
             ax.text(0.5, 0.5, "No valid data", ha="center", va="center",
                     fontsize=FONT["annotation"])
-            ax.set_title(f"{labels[idx]} {title}", fontweight="bold",
+            ax.set_title(title, fontweight="bold",
                          fontsize=FONT["title"])
             continue
 
@@ -294,14 +292,14 @@ def create_figure_8_4b(df: pd.DataFrame, output_path: str):
         ax.set_ylabel("Number of Users", fontsize=FONT["axis_label"])
         ax.tick_params(axis="both", labelsize=FONT["tick"])
         # The panel label names the outcome; the mean and the test results are in Table 8.4a.
-        ax.set_title(f"{labels[idx]} {title}",
+        ax.set_title(title,
                      fontsize=FONT["title"], fontweight="bold")
         ax.legend(fontsize=FONT["legend"])
         ax.grid(axis="y", alpha=0.3)
 
     # no title in the image: the caption carries it (MC, 2026-12-08)
     plt.tight_layout()
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"Saved: {output_path}")
 

@@ -86,7 +86,7 @@ from utils.data_loading import (  # noqa: E402
     select_nma_cohort,
 )
 from utils.diagnosis_series import MIN_USERS_PER_SERIES  # noqa: E402
-from utils.figures import full_page_figsize  # noqa: E402
+from utils.figures import full_page_figsize, save_figure  # noqa: E402
 from utils.nma_plotting import (  # noqa: E402
     GRIDS,
     LABEL_FS,
@@ -107,7 +107,6 @@ COMPARED_COLUMNS = ("n_pairs", "diff_mean", "diff_ci_low", "diff_ci_hi")
 # The figures of the mean paired differences (MC, 2026-12-10: the sensitivity results "should also
 # include figures"). One file per grid of utils.nma_plotting.GRIDS, the grid's key at the end of its name.
 PAIRED_DIFFERENCES_FIGURE_STEM = "figure_11_6_day_boundary_paired_differences"
-FIGURE_DPI = 300                 # saved at this resolution with a tight bounding box (STYLE.md section 4)
 DRAWING_WIDTH_INCHES = 10.0      # the drawing width; the height follows from the page (utils.figures.full_page_figsize)
 # A build is told apart by the shape of its marker and by its place within a classification (left to
 # right, the day beginning later), never by colour: the colour is the classification's shade of the
@@ -297,7 +296,7 @@ def write_paired_difference_figures(comparison, output_dir):
     """Save the figures of one cohort's comparison table beside it and return their file names."""
     figures = make_paired_difference_figures(comparison)
     for file_name, fig in figures.items():
-        fig.savefig(os.path.join(output_dir, file_name), dpi=FIGURE_DPI, bbox_inches="tight")
+        save_figure(fig, os.path.join(output_dir, file_name))
         plt.close(fig)
     return list(figures)
 

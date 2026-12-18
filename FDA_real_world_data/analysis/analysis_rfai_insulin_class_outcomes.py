@@ -270,7 +270,6 @@ WRITTEN_FIGURES = [
 ]
 # The figures' drawing: resolution, the widths of a stacked bar, a violin, and a box in units of
 # the gap between groups, the gap between the two dosing-strategy blocks, and the jittered points.
-FIGURE_DPI = 300
 BAR_WIDTH = 0.5
 VIOLIN_WIDTH = 0.7
 BOX_WIDTH = 0.25
@@ -802,10 +801,12 @@ def strategy_label(dosing_strategy: str) -> str:
 
 def save_figure(fig, output_dir: str, name: str) -> None:
     """Write one figure. No figure draws its own title: the caption in the document carries it
-    (MC, 2026-12-08). A label above a panel says what that panel holds."""
+    (MC, 2026-12-08). A label above a panel says what that panel holds, lettered by the shared
+    writer (utils.figures.save_figure)."""
     import matplotlib.pyplot as plt
+    from utils import figures
     path = os.path.join(output_dir, name)
-    fig.savefig(path, dpi=FIGURE_DPI, bbox_inches="tight")
+    figures.save_figure(fig, path)
     plt.close(fig)
     print(f"  Saved: {path}")
 
@@ -848,6 +849,7 @@ def band_legend(ax) -> None:
 def figure_8_1a(observations: pd.DataFrame, output_dir: str) -> None:
     """Figure 8.1a: time in the glycemic ranges by insulin group, one panel per dosing strategy,
     all ages. The two panels are not the same users at the same time."""
+    from utils.figures import set_stacked_bar_ylim
     import matplotlib.pyplot as plt
     fig, axes = plt.subplots(1, 2, figsize=(18, 8), sharey=True)
     for ax, dosing_strategy in zip(axes, DOSING_STRATEGIES):
@@ -856,7 +858,7 @@ def figure_8_1a(observations: pd.DataFrame, output_dir: str) -> None:
         ax.set_xticks(positions)
         ax.set_xticklabels(labels, fontsize=FONT["tick"])
         ax.set_title(f"{strategy_label(dosing_strategy)} days", fontsize=FONT["title"], fontweight="bold")
-        ax.set_ylim(0, 100)
+        set_stacked_bar_ylim(ax)
         ax.spines[["top", "right"]].set_visible(False)
     axes[0].set_ylabel("Percent time (%)", fontsize=FONT["axis_label"])
     band_legend(axes[-1])
@@ -916,7 +918,7 @@ def figure_dosing_day_distributions(observations: pd.DataFrame, output_dir: str,
                 tick_labels.append(f"{group[0]}\n{strategy_label(dosing_strategy)}\n{len(subgroup)} users")
         ax.set_xticks(ticks)
         ax.set_xticklabels(tick_labels, fontsize=FONT["tick"])
-        ax.set_title(f"({chr(97 + panel)}) {labels[column]}", fontsize=FONT["title"], fontweight="bold")
+        ax.set_title(labels[column], fontsize=FONT["title"], fontweight="bold")
         ax.grid(axis="y", alpha=0.3)
         ax.spines[["top", "right"]].set_visible(False)
     fig.tight_layout()
@@ -939,7 +941,7 @@ def figure_8_2a(transition: pd.DataFrame, output_dir: str) -> None:
     """Figure 8.2a: time in the glycemic ranges of the temporary-basal period beside the autobolus
     period, one pair per insulin group, dashed connectors between the two bars of a pair."""
     import matplotlib.pyplot as plt
-    from utils.figures import connect_band_boundaries, stacked_bar_with_callouts
+    from utils.figures import connect_band_boundaries, set_stacked_bar_ylim, stacked_bar_with_callouts
     fig, ax = plt.subplots(figsize=(18, 8))
     ticks, tick_labels = [], []
     for index, group in enumerate(REPORTED_GROUPS):
@@ -958,7 +960,7 @@ def figure_8_2a(transition: pd.DataFrame, output_dir: str) -> None:
                    PAIR_LABEL_UNDER_ONE_LINE)
     ax.set_xticks(ticks)
     ax.set_xticklabels(tick_labels, fontsize=FONT["tick"])
-    ax.set_ylim(0, 100)
+    set_stacked_bar_ylim(ax)
     ax.set_ylabel("Percent time (%)", fontsize=FONT["axis_label"])
     ax.spines[["top", "right"]].set_visible(False)
     band_legend(ax)
@@ -1012,7 +1014,7 @@ def figure_8_2c(transition: pd.DataFrame, output_dir: str) -> None:
         ax.set_xticks(range(len(REPORTED_GROUPS)))
         ax.set_xticklabels([f"{group[0]}\n{len(windows_of_group(transition, group))} users" for group in REPORTED_GROUPS],
                            fontsize=FONT["tick"])
-        ax.set_title(f"({chr(97 + panel)}) {label}", fontsize=FONT["title"], fontweight="bold")
+        ax.set_title(label, fontsize=FONT["title"], fontweight="bold")
         ax.set_ylabel("Autobolus − temp basal", fontsize=FONT["axis_label"])
         ax.grid(axis="y", alpha=0.3)
     fig.tight_layout()
@@ -1023,6 +1025,7 @@ def figure_8_3a(observations: pd.DataFrame, output_dir: str) -> None:
     """Figure 8.3a: Figure 8.1a's bars for pediatric users beside adults, one panel per age
     group, each insulin group a pair of bars (temporary basal, autobolus). A group below
     SMALL_SUBGROUP_USERS users in a strategy gets no bar, only its counts."""
+    from utils.figures import set_stacked_bar_ylim
     import matplotlib.pyplot as plt
     fig, axes = plt.subplots(1, len(PEDIATRIC_AND_ADULT), figsize=(30, 9), sharey=True)
     for ax, (age_group_level, age_group) in zip(axes, PEDIATRIC_AND_ADULT):
@@ -1037,7 +1040,7 @@ def figure_8_3a(observations: pd.DataFrame, output_dir: str) -> None:
         ax.set_xticks(ticks)
         ax.set_xticklabels(tick_labels, fontsize=FONT["tick"] - 1)
         ax.set_title(f"Ages {age_group}", fontsize=FONT["title"], fontweight="bold")
-        ax.set_ylim(0, 100)
+        set_stacked_bar_ylim(ax)
         ax.spines[["top", "right"]].set_visible(False)
     axes[0].set_ylabel("Percent time (%)", fontsize=FONT["axis_label"])
     band_legend(axes[-1])

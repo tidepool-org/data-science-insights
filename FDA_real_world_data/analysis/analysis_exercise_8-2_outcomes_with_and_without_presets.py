@@ -65,7 +65,7 @@ from utils.exercise import (
     pair_groups,
     paired_comparison,
 )
-from utils.figures import connect_band_boundaries, mean_bands_by_user, stacked_bar_with_callouts
+from utils.figures import connect_band_boundaries, mean_bands_by_user, set_stacked_bar_ylim, stacked_bar_with_callouts
 from utils.statistics import summarize_distribution
 
 # ---------------------------------------------------------------------------
@@ -247,7 +247,7 @@ def figure_8_2a(windows: pd.DataFrame, path: str) -> None:
             legend_pending = False
         connect_band_boundaries(ax, 0, 1, tops[0], tops[1], width)
     axes[0].set_ylabel("Percent time (%)", fontsize=FONT["axis_label"])
-    axes[0].set_ylim(0, 100)
+    set_stacked_bar_ylim(axes[0])
     handles, labels = axes[0].get_legend_handles_labels()
     if handles:
         fig.legend(handles[::-1], labels[::-1], loc="center right", bbox_to_anchor=(1.12, 0.5), fontsize=FONT["legend"])

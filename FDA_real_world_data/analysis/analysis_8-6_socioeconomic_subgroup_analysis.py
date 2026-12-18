@@ -42,6 +42,7 @@ import pandas as pd
 
 from utils.constants import COLORS_PRIMARY, COLORS_SECONDARY, FONT
 from utils.data_loading import load_stable_cohort
+from utils.figures import save_figure
 
 OUTPUT_DIR = "outputs/analysis_8_6"
 
@@ -189,7 +190,7 @@ def create_figure_8_6(
     plt.tight_layout()
 
     path = os.path.join(output_dir, fname)
-    plt.savefig(path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), path)
     plt.close()
     print(f"  Saved: {path}")
 

@@ -106,6 +106,7 @@ sys.path.append(_SUBPROJECT_ROOT)
 # this analysis reads through the loaders. The geometry constants are the
 # staging's.
 from data_staging.export_dose_response_episodes import READING_MINUTES  # noqa: E402
+from utils.figures import save_figure  # noqa: E402
 from utils.cohort_flow import (  # noqa: E402
     assert_monotone,
     count_flow,
@@ -160,9 +161,9 @@ ALL_BINS = "all"              # the pooled row the primary figures render from
 
 METRICS = [
     # (key, numerator count column, display label)
-    ("tb70", "n_below", "TB70 — time below 70 mg/dL (%)"),
-    ("tir",  "n_in",    "TIR — time in range 70–180 mg/dL (%)"),
-    ("tar",  "n_above", "TAR — time above 180 mg/dL (%)"),
+    ("tb70", "n_below", "Time below 70 mg/dL (%)"),
+    ("tir",  "n_in",    "Time in range 70–180 mg/dL (%)"),
+    ("tar",  "n_above", "Time above 180 mg/dL (%)"),
 ]
 
 # Series keys are the plan's grain codes (kept in code and CSV columns for
@@ -850,7 +851,7 @@ def _reference_lines(ax, metric_key, axis, annotate_ada=False):
         ax.axhline(ADA_REFERENCE[metric_key], color="#888888", linestyle=":",
                    linewidth=1.1, zorder=1)
         if annotate_ada:
-            ax.annotate(f"ADA {ADA_REFERENCE[metric_key]:g}%",
+            ax.annotate(f"Consensus target {ADA_REFERENCE[metric_key]:g}%",
                         xy=(0.98, ADA_REFERENCE[metric_key]),
                         xycoords=("axes fraction", "data"),
                         ha="right", va="bottom",
@@ -1152,7 +1153,8 @@ def create_combined_figure(cells, metric_key, metric_label, axis):
     return fig
 
 
-C1_PHASE_TITLES = {"C1a": "Temp-basal phase", "C1b": "Autobolus phase"}
+# The periods as the compiled report's text names them (2026-12-16 review of the figures).
+C1_PHASE_TITLES = {"C1a": "Temp basal period", "C1b": "Autobolus period"}
 
 
 def create_c1_dose_response_figure(cells, metric_key, metric_label, axis):
@@ -1264,8 +1266,8 @@ def create_c1_comparison_figure(episodes):
         # n lives in the tick labels — as a line above the panels it collided
         # with the panel labels
         ax.set_xticklabels(
-            [f"Temp-basal phase\n(n={group_counts['C1a']} users)",
-             f"Autobolus phase\n(n={group_counts['C1b']} users)"],
+            [f"{C1_PHASE_TITLES['C1a']}\n(n={group_counts['C1a']} users)",
+             f"{C1_PHASE_TITLES['C1b']}\n(n={group_counts['C1b']} users)"],
             fontsize=FONT["tick"])
         ax.set_xlim(-0.5, 1.5)
         ax.set_title(metric_label, fontsize=FONT["title"])
@@ -1396,7 +1398,7 @@ def write_figures(episodes, cells, summary, output_dir):
                     f"{output_dir}/table_line_buckets_{axis}.csv", index=False)
                 print(f"   table_line_buckets_{axis}.csv")
     for fig, name in figures:
-        fig.savefig(f"{output_dir}/{name}", dpi=300, bbox_inches="tight")
+        save_figure(fig, f"{output_dir}/{name}")
         plt.close(fig)
         print(f"   {name}")
 

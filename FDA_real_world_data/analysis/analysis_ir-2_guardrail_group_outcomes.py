@@ -75,7 +75,7 @@ from utils.data_loading import (  # noqa: E402
     load_guardrail_flags,
     load_guardrail_group_cohort,
 )
-from utils.figures import stacked_bar_with_callouts  # noqa: E402
+from utils.figures import save_figure, set_stacked_bar_ylim, stacked_bar_with_callouts  # noqa: E402
 from utils.spark_frames import to_pandas  # noqa: E402
 from utils.preset_characterization import (  # noqa: E402
     dist_row,
@@ -99,8 +99,16 @@ GROUPS = [
     ("both",         "Both"),
 ]
 
-# Shorter x-axis display for the figures (crowding); tables keep the full label.
-FIG_LABELS = {"Compliant preset user": "Compliant user"}
+# The figures name the groups as the report's text does (MC's review of the compiled report, draft 32,
+# 2026-12-16: the figure labels did not match the text); the tables keep the labels above, which the
+# report's cell references read.
+FIG_LABELS = {
+    "Never-preset": "No preset use",
+    "Compliant preset user": "Within both\nguardrails",
+    "P-only": "Outside preset\nguardrail only",
+    "M-only": "Outside\nmitigation only",
+    "Both": "Outside both",
+}
 
 # (display label, column, decimal places) — the PLN §4 endpoint stack.
 ENDPOINTS = [
@@ -428,15 +436,14 @@ def create_figure_ir2a(users: pd.DataFrame):
     ax.set_xticks(x)
     ax.set_xticklabels(labels, fontsize=FONT["axis_label"])
     ax.tick_params(axis="y", labelsize=FONT["annotation"])
-    ax.set_ylabel("Mean time in each glycemic range (% of CGM time)",
-                  fontsize=FONT["axis_label"])
-    ax.set_ylim(0, 100)
+    ax.set_ylabel("Mean time in range (%)", fontsize=FONT["axis_label"])
+    set_stacked_bar_ylim(ax)
     # no title in the image: the caption carries it (MC, 2026-12-08)
     # Horizontal legend below the axis, ordered >250 first (matching the
     # bars top-to-bottom), tightened spacing.
     handles, legend_labels = ax.get_legend_handles_labels()
-    ax.legend(handles[::-1], legend_labels[::-1], title="mg/dL",
-              loc="upper center", bbox_to_anchor=(0.5, -0.13),
+    ax.legend(handles[::-1], legend_labels[::-1], title="Glucose (mg/dL)",
+              loc="upper center", bbox_to_anchor=(0.5, -0.2),
               ncol=len(RANGE_BANDS), fontsize=FONT["annotation"],
               title_fontsize=FONT["annotation"], frameon=False,
               columnspacing=1.2, handletextpad=0.5, borderaxespad=0.2)
@@ -545,7 +552,7 @@ def run_analysis(spark, output_dir=None):
         (create_figure_ir2b(users), "figure_ir2b_target_safety.png"),
         (create_figure_ir2c(users), "figure_ir2c_hyper_overall.png"),
     ]:
-        fig.savefig(f"{output_dir}/{name}", dpi=300, bbox_inches="tight")
+        save_figure(fig, f"{output_dir}/{name}")
         plt.close(fig)
         print(f"  Saved {name}")
 

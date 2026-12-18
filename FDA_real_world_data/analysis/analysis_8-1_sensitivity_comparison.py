@@ -48,7 +48,7 @@ from matplotlib.lines import Line2D
 import utils.constants
 from utils.constants import COLORS_PRIMARY, COLORS_STACKED_BAR, FONT
 from utils.data_loading import DAILY_COVERAGE, NO_SETTINGS_CRITERION, SETTINGS_RECORD_REQUIRED, load_transition_endpoints
-from utils.figures import connect_band_boundaries, full_page_figsize, stacked_bar_with_callouts
+from utils.figures import connect_band_boundaries, full_page_figsize, save_figure, set_stacked_bar_ylim, stacked_bar_with_callouts
 from utils.statistics import compute_paired_statistics
 
 # Analysis 8.1 itself: its endpoints, its band means, and its non-inferiority margin are read from it, never copied.
@@ -195,7 +195,7 @@ def create_figure_stacked_bars(cohorts, range_means, output_path: str):
     ax.set_xticklabels(pair_labels, minor=True, fontsize=FONT["tick"])
     ax.tick_params(axis="x", which="minor", length=0, pad=3.4 * FONT["tick"])
     ax.tick_params(axis="y", labelsize=FONT["tick"])
-    ax.set_ylim(0, 100)
+    set_stacked_bar_ylim(ax)
     ax.grid(axis="y", alpha=0.3)
     ax.set_ylabel("Percent Time (%)", fontsize=FONT["axis_label"])
     # the legend under the axes in one row, in the order the bands stack, so it takes no width from the bars
@@ -204,7 +204,7 @@ def create_figure_stacked_bars(cohorts, range_means, output_path: str):
               fontsize=FONT["legend"], frameon=False)
     # no title in the image: the caption carries it (MC, 2026-12-08)
     fig.tight_layout()
-    plt.savefig(output_path, dpi=300, bbox_inches="tight")
+    save_figure(plt.gcf(), output_path)
     plt.close()
     print(f"Saved: {output_path}")
 
@@ -214,13 +214,12 @@ def create_figure_paired_differences(table: pd.DataFrame, cohorts, endpoints, ma
     endpoint and one marker per analysis, in two 2×2 grids: target and safety (i), then high glucose
     and overall (ii). A line marks zero in every panel, and the negative of the non-inferiority
     margin in the panel of time in range. The values are those of `table`."""
-    panel_labels = [f"({chr(97 + i)})" for i in range(len(endpoints))]
     positions = list(range(len(cohorts)))
     for part, part_slice in (("i", slice(0, 4)), ("ii", slice(4, 8))):
         fig, axes = plt.subplots(2, 2, figsize=full_page_figsize(DRAWING_WIDTH_INCHES))
         # the legend's marker is black: a panel's colour is that of its endpoint and says nothing more
         legend_entries = {INTERVAL_LABEL: Line2D([], [], marker="o", color="black", ms=9, lw=2.2)}
-        for ax, panel_label, (name, first_period, _, unit) in zip(axes.flatten(), panel_labels[part_slice], endpoints[part_slice]):
+        for ax, (name, first_period, _, unit) in zip(axes.flatten(), endpoints[part_slice]):
             rows = table[table["endpoint"] == name].set_index("analysis")
             rows = rows.loc[[table_label for _, table_label, _ in cohorts]]
             means = rows["mean_paired_difference"].to_numpy(dtype=float)
@@ -236,7 +235,7 @@ def create_figure_paired_differences(table: pd.DataFrame, cohorts, endpoints, ma
             ax.tick_params(axis="y", labelsize=FONT["tick"])
             ax.set_ylabel(f"Autobolus minus temp basal ({unit})", fontsize=FONT["axis_label"])
             # the panel label names the endpoint; the values are in the tables
-            ax.set_title(f"{panel_label} {name}", fontsize=FONT["title"], fontweight="bold")
+            ax.set_title(name, fontsize=FONT["title"], fontweight="bold")
             ax.grid(axis="y", alpha=0.3)
         # one legend for the figure, under the panels: what a marker and each line mean
         ordered = [label for label in (INTERVAL_LABEL, ZERO_LABEL, MARGIN_LABEL) if label in legend_entries]
@@ -244,7 +243,7 @@ def create_figure_paired_differences(table: pd.DataFrame, cohorts, endpoints, ma
         fig.legend([legend_entries[label] for label in ordered], ordered, loc="lower center", ncol=len(ordered),
                    fontsize=FONT["legend"], frameon=False)
         path = output_path.replace(".png", f"_{part}.png")
-        plt.savefig(path, dpi=300, bbox_inches="tight")
+        save_figure(plt.gcf(), path)
         plt.close()
         print(f"Saved: {path}")
 
